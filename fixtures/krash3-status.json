@@ -62,7 +62,7 @@
           "name": "pearlhash",
           "pool": {
             "pool": "prl-us.kryptex.network:7048",
-            "wallet": "krxxvnvmm7/v259573e58",
+            "wallet": "krxexample/w000000x00",
             "time_connected": "2026-10-16 06:00:02",
             "uptime": 10100,
             "difficulty": 2097152.0,
@@ -349,7 +349,7 @@
   },
   "session": {
     "active": true,
-    "user": "krash",
+    "user": "player",
     "idle_seconds": null,
     "state": "Active"
   },

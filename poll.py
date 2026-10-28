@@ -934,6 +934,35 @@ def query_k8s_deploy_state():
     return state
 
 
+
+BROKER_STATUS_URL = os.environ.get("MINER_PAUSE_BROKER", "http://nexus.lan:21570") + "/status"
+DEPLOY_TO_GPU = {
+    "peakminer-nexus-3060ti": "nexus-3060ti",
+    "peakminer-zephyr-3090": "zephyr-3090",
+    "peakminer-zephyr-3060ti": "zephyr-3060ti",
+    "peakminer-forge-4060-0": "forge-4060-0",
+    "peakminer-forge-4060-1": "forge-4060-1",
+}
+GPU_TO_DEPLOY = {v: k for k, v in DEPLOY_TO_GPU.items()}
+
+
+def query_broker_holds():
+    """Return {deploy: hold_dict} from miner-pause-broker /status. Empty on failure."""
+    try:
+        req = urllib.request.Request(BROKER_STATUS_URL, method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    out = {}
+    for gpu in data.get("gpus") or []:
+        hold = gpu.get("hold") or {}
+        deploy = GPU_TO_DEPLOY.get(gpu.get("gpu") or "")
+        if deploy and hold:
+            out[deploy] = hold
+    return out
+
+
 def query_k8s_deploy_replicas():
     """Spec replicas per mining Deployment — the user-intent signal, in the
     flat {deploy: replicas} shape callers have always used. The richer
@@ -943,7 +972,7 @@ def query_k8s_deploy_replicas():
 
 
 def miner_record(host, config, entry, index, summary, reachable, paused,
-                 host_nvidia, session_text=""):
+                 host_nvidia, session_text="", hold=None):
     """One display-ready miner row from its summary.
 
     The record cannot tell which transport produced the summary — that is the
@@ -958,8 +987,12 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     if not isinstance(gpus, list):
         gpus = []
     online = bool(summary and gpus)
+    hold = hold if isinstance(hold, dict) else {}
+    held = bool(hold.get("held"))
 
-    if paused:
+    if held:
+        state = "held"
+    elif paused:
         state = "paused"
     elif online:
         state = "mining"
@@ -998,9 +1031,12 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
         "label": gpu_entry.get("name") or entry["label"],
         "powerLimit": number(entry.get("powerLimit")),
         "online": online,
-        # paused = user intent (deployment scaled to 0); state folds
-        # both signals for everything that reads the JSON.
-        "paused": paused,
+        # paused = user intent (deployment scaled to 0 or panel HOLD).
+        "paused": paused or held,
+        "held": held,
+        "heldSince": hold.get("since"),
+        "heldBy": hold.get("actor"),
+        "heldReason": hold.get("reason"),
         # managed = a k3s Deployment owns this miner, so its spec is
         # the DESIRED state the panel's checkbox shows (checked =
         # replicas != 0, even while a transient fault is being
@@ -1152,6 +1188,7 @@ def poll_fleet():
     # coverage check has always used.
     deploy_state = query_k8s_deploy_state()
     deploy_replicas = {name: state.get("spec") for name, state in deploy_state.items()}
+    broker_holds = query_broker_holds()
     covered = broker_covered(vm_summaries, deploy_replicas)
 
     # Remote hosts are probed in parallel: each is one ssh round trip, and doing
@@ -1239,12 +1276,18 @@ def poll_fleet():
             # never a failure. Falls back to online/offline when kubectl
             # cannot answer.
             k8s = entry.get("k8s") or {}
-            paused = bool(k8s) and deploy_replicas.get(k8s.get("deploy", "")) == 0
+            deploy_name = k8s.get("deploy", "")
+            hold = broker_holds.get(deploy_name) if k8s else None
+            paused = bool(k8s) and (
+                deploy_replicas.get(deploy_name) == 0
+                or bool((hold or {}).get("held"))
+            )
 
             # One record builder for every transport (contract §5): the
             # collector and the ssh probes hand over the same shapes.
             record = miner_record(host, config, entry, i, summary, reachable,
-                                  paused, host_nvidia, session_text=session_state)
+                                  paused, host_nvidia, session_text=session_state,
+                                  hold=hold)
             miners.append(record)
 
             if record["online"]:

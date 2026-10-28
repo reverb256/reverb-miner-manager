@@ -8,9 +8,10 @@ The panel never builds a control command itself: it calls
 and this script resolves the host, checks the unit against the fleet
 definition, and runs the right control path:
 
-  * k3s (the five Linux miners since 2026-09-21): kubectl scale /
-    rollout restart on deployment <k8s.deploy> in namespace <k8s.ns>.
-    Runtime control only — config lives in git (reverb256/mining-k8s) + ArgoCD.
+  * k3s (the five Linux miners since 2026-09-21): pause/resume goes through
+    miner-pause-broker HOLD/release (POST /hold, POST /release). restart still
+    uses kubectl rollout restart. status reads the Deployment. Break-glass
+    sticky scale remains behind --sticky. Config lives in git + ArgoCD.
   * systemd (rollback path, and any miner without a k8s mapping): systemctl
     locally or over ssh.
   * Windows NSSM (krash2): nssm over ssh.
@@ -38,6 +39,70 @@ from fleet import FLEET  # noqa: E402
 ACTIONS = ("start", "stop", "restart", "status")
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 KUBECONFIG = str(Path.home() / ".kube" / "config")
+BROKER_URL = os.environ.get("MINER_PAUSE_BROKER", "http://nexus.lan:21570")
+
+# deploy name -> pause-scheduler GPU id
+DEPLOY_TO_GPU = {
+    "peakminer-nexus-3060ti": "nexus-3060ti",
+    "peakminer-zephyr-3090": "zephyr-3090",
+    "peakminer-zephyr-3060ti": "zephyr-3060ti",
+    "peakminer-forge-4060-0": "forge-4060-0",
+    "peakminer-forge-4060-1": "forge-4060-1",
+}
+
+
+def broker_post(path, payload):
+    """POST JSON to miner-pause-broker. Returns (ok, body_dict_or_error)."""
+    import urllib.error
+    import urllib.request
+
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        BROKER_URL.rstrip("/") + path,
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read().decode("utf-8")
+            try:
+                body = json.loads(raw) if raw else {}
+            except ValueError:
+                body = {"raw": raw}
+            return True, body
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw) if raw else {"error": str(err)}
+        except ValueError:
+            body = {"error": raw or str(err)}
+        return False, body
+    except Exception as err:  # noqa: BLE001
+        return False, {"error": str(err)}
+
+
+def broker_hold_or_release(action, k8s):
+    """Map start/stop to /release or /hold. Returns a fake Completed-like result."""
+    deploy = k8s["deploy"]
+    gpu = DEPLOY_TO_GPU.get(deploy)
+    if not gpu:
+        fail(f"no pause-broker GPU id mapped for deploy {deploy}")
+    if action == "stop":
+        ok, body = broker_post("/hold", {"gpu": gpu, "actor": "omarchy-panel", "reason": "user-hold"})
+    elif action == "start":
+        ok, body = broker_post("/release", {"gpu": gpu})
+    else:
+        fail(f"broker path does not handle action={action}")
+    # Mimic subprocess.CompletedProcess fields used below.
+    class Result:
+        pass
+    result = Result()
+    result.returncode = 0 if ok else 1
+    result.stdout = json.dumps(body)
+    result.stderr = "" if ok else str(body.get("error") or body)
+    return result
+
 
 # --- k8s API endpoint failover -------------------------------------------------
 # The kubeconfig pins ONE apiserver (nexus on this host). During the 2026-09-24
@@ -46,12 +111,11 @@ KUBECONFIG = str(Path.home() / ".kube" / "config")
 # failure, probe the peers in order and retry the action once against the first
 # live one. Probe = "does anything answer TLS on 6443": the apiserver requires
 # auth even for /readyz, so ANY HTTP response (401 included) proves it is up.
-# Test override: MINER_K8S_ENDPOINTS="10.1.1.199:6443,10.1.1.100:6443"
+# Test override: MINER_K8S_ENDPOINTS="sentry.lan:6443,nexus.lan:6443"
 K8S_API_CANDIDATES = (
-    "10.1.1.100:6443",  # DNS_VIP - whichever control-plane holds it
-    "10.1.1.140:6443",  # sentry
-    "10.1.1.130:6443",  # forge
-    "10.1.1.120:6443",  # nexus
+    "sentry.lan:6443",
+    "forge.lan:6443",
+    "nexus.lan:6443",
 )
 K8S_PROBE_TIMEOUT = 2.0
 UNREACHABLE_MARKERS = (
@@ -221,6 +285,11 @@ def main():
     parser.add_argument("action", choices=ACTIONS)
     parser.add_argument("host")
     parser.add_argument("unit")
+    parser.add_argument(
+        "--sticky",
+        action="store_true",
+        help="break-glass: kubectl scale instead of broker HOLD/release",
+    )
     args = parser.parse_args()
 
     config = FLEET.get(args.host)
@@ -241,7 +310,11 @@ def main():
         env["KUBECONFIG"] = env.get("KUBECONFIG") or KUBECONFIG
 
     try:
-        if mode == "k8s":
+        if mode == "k8s" and args.action in ("start", "stop") and not args.sticky:
+            # Default: broker HOLD / release. Resume clears the hold; pause opens one.
+            completed = broker_hold_or_release(args.action, miner["k8s"])
+            mode = "broker"
+        elif mode == "k8s":
             completed = run_k8s(command, env)
         else:
             completed = subprocess.run(
@@ -288,7 +361,7 @@ def main():
             else:
                 state = "unknown"
 
-    print(json.dumps({
+    payload = {
         "ok": ok,
         "action": args.action,
         "host": args.host,
@@ -296,7 +369,18 @@ def main():
         "mode": mode,
         "state": state,
         "error": "" if ok else (error or f"exit {completed.returncode}"),
-    }))
+    }
+    if mode == "broker" and ok:
+        try:
+            body = json.loads(output) if output else {}
+        except ValueError:
+            body = {}
+        hold = body.get("hold") or {}
+        if hold:
+            payload["hold"] = hold
+            if hold.get("held"):
+                payload["state"] = "held"
+    print(json.dumps(payload))
     sys.exit(0 if ok else completed.returncode)
 
 

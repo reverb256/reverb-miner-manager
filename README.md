@@ -167,7 +167,7 @@ figures stay per-coin; the price caption lists both pool rates.
   hosts (`control: "none"` — both Windows rigs) refuse every control verb;
   only the read-only `status` answers there. If the kubeconfig's
   pinned apiserver is unreachable, `miner-control` probes the other cluster
-  endpoints (10.1.1.100 VIP → sentry → forge → nexus) and retries the
+  endpoints (sentry.lan → forge.lan → nexus.lan) and retries the
   action once against the first that answers. A status read against an
   unreachable API reports `state: unknown`, never a fake `inactive`.
 - **Stopping requires an explicit click plus a confirmation**: flipping a
@@ -253,3 +253,7 @@ What remains after removal:
   running untouched. Your `~/.ssh/config` aliases (`zephyr`, `nexus`,
   `forge`, `sentry`, `krash2`, `krash3`) used for remote reads are not
   modified by this plugin.
+
+## Pause / HOLD (2026-10-28)
+
+Miner pause opens a broker HOLD (`POST /hold`) that lasts until Resume (`POST /release`). No TTL. The row shows HELD with since/by.

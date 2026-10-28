@@ -51,6 +51,9 @@ Item {
   // rendered differently from a failure. Read from the poller's spec-derived
   // flag, never inferred from "not online".
   readonly property bool paused: !!miner && miner.paused === true
+  readonly property bool held: !!miner && miner.held === true
+  readonly property string heldBy: root.miner && root.miner.heldBy ? String(root.miner.heldBy) : ""
+  readonly property string heldSince: root.miner && root.miner.heldSince ? String(root.miner.heldSince) : ""
   // Its host could not be reached, so this row's state is unknown rather than
   // stopped — offering "Resume" would imply we know it is not running.
   readonly property bool unknown: !!miner && miner.hostReachable === false && !online && !paused
@@ -67,9 +70,24 @@ Item {
   readonly property bool tempAlarming: facts.hot
   readonly property bool lowHashrate: facts.low
 
-  readonly property string stateLabel: root.paused
-    ? "paused"
-    : (root.online ? "active" : (root.unknown ? "unknown" : "inactive"))
+  readonly property string stateLabel: {
+    if (root.held) {
+      var since = root.heldSince
+      var when = ""
+      if (since !== "") {
+        // RFC3339 -> local HH:MM when possible
+        var d = Date.fromLocaleString(Qt.locale(), since, "yyyy-MM-ddTHH:mm:ss.zzzzzz")
+        if (isNaN(d)) d = new Date(since)
+        if (!isNaN(d)) when = " since " + Qt.formatTime(d, "HH:mm")
+      }
+      var by = root.heldBy !== "" ? root.heldBy : "panel"
+      return "HELD" + when + " by " + by
+    }
+    if (root.paused) return "paused"
+    if (root.online) return "active"
+    if (root.unknown) return "unknown"
+    return "inactive"
+  }
   // paused is stated (dim), not flagged: the user did it. A card that is not
   // mining and is not paused — or a host we cannot reach — is the failure.
   readonly property color stateColor: root.online ? root.foreground : (root.paused ? root.dim : root.urgent)
@@ -393,7 +411,7 @@ Item {
         + "  ·  port " + String(root.miner.port))
       lines.push(root.online
         ? root.miner.hashrateText + " · " + Format.formatPower(root.power) + " · " + root.temp.toFixed(0) + "°C"
-        : root.stateLabel + (root.paused ? " (deployment scaled to 0)" : ""))
+        : root.stateLabel + (root.held ? " (broker HOLD until Resume)" : (root.paused ? " (deployment scaled to 0)" : "")))
       // Collector facts, when the Windows host's payload carries them: who is
       // on the box, and the SRB window ratio that flags a throttled miner.
       if (String(root.miner.sessionText || "") !== "")

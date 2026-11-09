@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // One model-server / media / transcode workload: name, where it runs, its
@@ -18,8 +19,8 @@ Item {
   // failure — the same vocabulary the miner rows use for a user pause.
   property bool stateDimmed: false
   property string detailText: ""
-  property color foreground: Color.foreground
-  property color urgent: Color.urgent
+  property color foreground: Commons.Color.foreground
+  property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
 
   readonly property color dim: Qt.darker(foreground, 1.55)

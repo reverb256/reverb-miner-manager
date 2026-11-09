@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "util/format.js" as Format
 import "Model.js" as Model
@@ -55,8 +56,8 @@ Panel {
     errorTimer.restart()
   }
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -430,7 +431,7 @@ Panel {
     contentWidth: panel.fittedContentWidth(Style.space(430))
     // Sized to the content, capped by what the screen allows — never by a
     // height that would clip a row: there is no scrolling to recover it.
-    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(1000))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight)
 
     PanelKeyCatcher {
       id: keyCatcher

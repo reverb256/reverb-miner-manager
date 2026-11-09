@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 import "util/format.js" as Format
@@ -31,8 +32,8 @@ Item {
   // The GPU record this miner drives (Model.matchGpu); null when the host
   // reports no such card.
   property var gpu: null
-  property color foreground: Color.foreground
-  property color urgent: Color.urgent
+  property color foreground: Commons.Color.foreground
+  property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
   property int tempWarnC: 70
   property int tempAlarmC: 80
@@ -226,7 +227,7 @@ Item {
           width: Math.round(parent.width * 0.44)
           height: Math.max(Style.space(4), Math.round(Style.spacing.controlHeight * 0.14))
           radius: height / 2
-          color: Style.selectedFillFor(root.foreground, Color.accent)
+          color: Style.selectedFillFor(root.foreground, Commons.Color.accent)
         }
 
         Rectangle {
@@ -288,11 +289,11 @@ Item {
           anchors.fill: parent
           radius: Style.cornerRadius > 0 ? Math.round(control.boxSize * 0.28) : 0
           color: control.checked
-            ? Style.selectedFillFor(root.foreground, Color.accent)
-            : Style.normalFillFor(root.foreground, Color.accent)
+            ? Style.selectedFillFor(root.foreground, Commons.Color.accent)
+            : Style.normalFillFor(root.foreground, Commons.Color.accent)
           borderSpec: root.stopConfirm
             ? Border.flat(root.alpha(root.urgent, 0.5), 1)
-            : Border.controlSpec(control.checked ? "selected" : "normal", root.foreground, Color.accent)
+            : Border.controlSpec(control.checked ? "selected" : "normal", root.foreground, Commons.Color.accent)
           opacity: root.busy ? 0.55 : 1
 
           Behavior on color { ColorAnimation { duration: Style.duration(120) } }
@@ -305,7 +306,7 @@ Item {
             text: root.busy ? "…" : (root.stopConfirm ? "!" : (control.checked ? "\u{F012C}" : ""))
             color: root.stopConfirm
               ? root.urgent
-              : (control.checked ? Style.selectedStateColor(root.foreground, Color.accent) : root.dim)
+              : (control.checked ? Style.selectedStateColor(root.foreground, Commons.Color.accent) : root.dim)
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             textFormat: Text.PlainText

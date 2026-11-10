@@ -45,7 +45,7 @@ Item {
   readonly property bool unknown: root.stateLabel === "unknown"
   readonly property bool controllable: !!root.workload
     && root.workload.controllable !== false && !root.unknown
-  readonly property bool chipVisible: root.switchTo !== null && !root.unknown
+  readonly property bool chipVisible: root.switchTo !== null && !root.unknown && root.controllable
 
   // MinerRow's wording and colours: paused is stated (dim), not flagged; a
   // row that should run and does not — or one nobody could be asked about —
@@ -303,6 +303,8 @@ Item {
       if (root.chipVisible && root.switchTo)
         lines.push((root.switchConfirm ? "click again to switch — " : "switch: ")
           + "stop " + String(root.workload.id || "") + ", start " + String(root.switchTo.id || ""))
+      else if (!root.controllable && !root.unknown)
+        lines.push("read-only: GPU workloads start/stop only through the k3s miner-pause-broker")
       else if (root.controllable)
         lines.push(root.stopConfirm
           ? "click again to stop — stopping a model server needs confirmation"

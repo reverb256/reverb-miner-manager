@@ -32,9 +32,29 @@ printf 'G10 reads real unit        : '
 python3 ./miner-control status zephyr peakminer-3090.service |
   python3 -c "import sys,json;print(json.load(sys.stdin)['ok'])"
 
-printf 'G10b reads win unit       : '
+# 2026-11-09: no host-level control path. A unit without a k3s mapping is
+# refused for every action (prints False); poll.py reads it instead.
+printf 'G10b refuses win unit (F)  : '
 python3 ./miner-control status krash2 pearlhash |
   python3 -c "import sys,json;print(json.load(sys.stdin)['ok'])"
+# Pause/resume of a k3s miner is the broker's job, never kubectl scale; and
+# AI workloads are read-only (status only). Pure checks, no cluster calls.
+printf 'G10c pause via broker only : '
+python3 - <<'PY'
+import importlib.machinery, importlib.util, json, subprocess
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec); loader.exec_module(mod); return mod
+mc = load("miner_control", "./miner-control")
+cfg, miner = mc.find_miner("zephyr", "peakminer-3090.service")
+modes = {a: mc.build_command("zephyr", "peakminer-3090.service", a, miner)[1] for a in ("start", "stop")}
+code = open("./miner-control").read().split(chr(34) * 3, 2)[2]
+ok = modes == {"start": "broker", "stop": "broker"} and '"scale"' not in code and "systemctl" not in code
+out = subprocess.run(["python3", "./ai-control", "stop", "llama-zephyr-3090"], capture_output=True, text=True)
+ok = ok and json.loads(out.stdout)["mode"] == "read-only"
+print(ok)
+PY
 
 printf 'G12 in shell.json          : '
 grep -c io.github.jkro.miners ~/.config/omarchy/shell.json
@@ -81,7 +101,7 @@ printf 'G21 control failover       : '
 # via a peer. 2026-09-24 nexus-k3s outage regression lock. paused is a valid
 # state here: the point is that the FAILOVER answered, not what the miner does.
 BADCFG=$(mktemp)
-sed 's|https://[0-9.]*:6443|https://10.1.1.199:6443|' ~/.kube/config > "$BADCFG"
+sed 's|https://[0-9.]*:6443|https://192.0.2.1:6443|' ~/.kube/config > "$BADCFG"
 KUBECONFIG="$BADCFG" python3 ./miner-control status zephyr peakminer-3060ti.service 2>/dev/null |
   python3 -c "import sys,json;d=json.load(sys.stdin);print('ok (failover)' if d.get('ok') and d.get('state') in ('active','paused') else 'FAIL:'+str(d))"
 rm -f "$BADCFG"
@@ -410,7 +430,7 @@ if ai.K8S_PROBE_TIMEOUT != miner.K8S_PROBE_TIMEOUT:
     failures.append("probe timeouts drifted")
 
 config = Path.home() / ".kube" / "config"
-patched = re.sub(r"https://[0-9.]+:6443", "https://10.1.1.199:6443", config.read_text())
+patched = re.sub(r"https://[0-9.]+:6443", "https://192.0.2.1:6443", config.read_text())
 with tempfile.NamedTemporaryFile("w", suffix="-kubeconfig", delete=False) as handle:
     handle.write(patched)
     bad_config = handle.name

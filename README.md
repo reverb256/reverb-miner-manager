@@ -31,7 +31,10 @@ existing installs and pins keep working.
   transcode), earnings, k8s GPU, and models-on-disk each cost exactly one
   line (`9 LLM · 3 media · 1 transcode · 1 down`) and expand on click into
   their row lists. Read-only.
-- **AI models (controllable)**: one row per k3s AI workload — llama.cpp
+- **AI models (read-only since 2026-11-09)**: start/stop/restart and the
+  model-switch chip are disabled — GPU workloads are started and stopped only
+  by the k3s miner-pause-broker, which checks what the card and node can hold
+  first; `ai-control` answers `status` only. One row per k3s AI workload — llama.cpp
   servers (forge 4060s + 5700 XT, nexus 3060 Ti, zephyr 3090 + its pq2
   quant), ComfyUI and YuE2 on the zephyr 3090. Each row carries the SAME
   desired-state checkbox as the miner rows (checked = the Deployment spec
@@ -88,10 +91,9 @@ the CLIs:
 - `AI_WORKLOADS` — the AI model servers the panel can control (k3s
   Deployments in ns `mining`): workload id, host + card, human label, the
   workload probe it answers as, and `switchGroup`/`variant` for variants
-  that share one GPU. The control surface is `ai-control`
-  (`start|stop|restart|status|switch <id>`): kubectl scale / rollout restart,
-  the same apiserver failover as `miner-control`. Runtime control only —
-  config changes go through git (reverb256/mining-k8s) + ArgoCD.
+  that share one GPU. `ai-control` is READ-ONLY (2026-11-09): every action
+  but `status` is refused until a broker-mediated path exists. Config changes
+  go through git (reverb256/mining-k8s) + ArgoCD.
 
 Miners by host (unchanged):
 
@@ -159,15 +161,19 @@ figures stay per-coin; the price caption lists both pool rates.
   path, or a unit name. Gate G32 locks this with oversized / wrong-type /
   bad-host / `readonly: false` bodies served over a real HTTP endpoint.
 - **Service management — miners only, unchanged**: the plugin manages miners
-  through `miner-control` (start/stop/restart/status). The five Linux miners
-  are k3s Deployments (namespace `mining`) — control routes through kubectl
-  (runtime only; config = git + ArgoCD, repo `reverb256/mining-k8s`).
-  Non-migrated units fall back to systemd/NSSM. Targets are validated
+  through `miner-control` (start/stop/restart/status). The Linux miners
+  are k3s Deployments (namespace `mining`); pause/resume goes through the
+  miner-pause-broker (`POST /hold` / `POST /release`, actor `omarchy-panel`),
+  never `kubectl scale`, so the broker can also free/re-admit the resident
+  model lane and never resumes under another owner. restart is a kubectl
+  rollout restart. There is no host-level (ssh systemd/NSSM) control path any
+  more (2026-11-09). Targets are validated
   against the fleet definition before any control call, and monitor-only
   hosts (`control: "none"` — both Windows rigs) refuse every control verb;
   only the read-only `status` answers there. If the kubeconfig's
   pinned apiserver is unreachable, `miner-control` probes the other cluster
-  endpoints (10.1.1.100 VIP → sentry → forge → nexus) and retries the
+  endpoints (cluster VIP → sentry → forge → nexus, read from the untracked
+  `~/.config/omarchy/miners-k8s-endpoints`) and retries the
   action once against the first that answers. A status read against an
   unreachable API reports `state: unknown`, never a fake `inactive`.
 - **Stopping requires an explicit click plus a confirmation**: flipping a

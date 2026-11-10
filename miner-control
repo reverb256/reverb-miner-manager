@@ -6,18 +6,24 @@ The panel never builds a control command itself: it calls
     miner-control <start|stop|restart|status> <host> <unit>
 
 and this script resolves the host, checks the unit against the fleet
-definition, and runs the right control path:
+definition, and runs the ONE allowed control path:
 
-  * k3s (the five Linux miners since 2026-09-21): kubectl scale /
-    rollout restart on deployment <k8s.deploy> in namespace <k8s.ns>.
-    Runtime control only — config lives in git (reverb256/mining-k8s) + ArgoCD.
-  * systemd (rollback path, and any miner without a k8s mapping): systemctl
-    locally or over ssh.
-  * Windows NSSM (krash2): nssm over ssh.
+  * k3s miners (every Linux miner): pause/resume go through the
+    miner-pause-broker (mining-k8s gpu-scheduling chart), never kubectl scale.
+    stop  = POST /hold    {"gpu", "actor": "omarchy-panel", "reason"}
+    start = POST /release {"gpu", "owner": "omarchy-panel"}
+    The broker owns the card: it also evicts / re-admits the resident model
+    lane and refuses to resume under another owner's lease. restart is a
+    `kubectl rollout restart` (no change to what holds the card); status reads
+    the Deployment.
+  * Anything without a k3s mapping (krash2, krash3 - Windows, monitor-only):
+    status only. The old ssh systemctl/nssm control path is gone (2026-11-09:
+    host-level miner services are banned; k3s + broker is the only path).
 
 Refusing an unknown host/unit pair keeps a bad panel binding from reaching
 any control surface at all.
 """
+
 
 from __future__ import annotations
 
@@ -29,6 +35,8 @@ import shutil
 import ssl
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,7 +44,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fleet import FLEET  # noqa: E402
 
 ACTIONS = ("start", "stop", "restart", "status")
-SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 KUBECONFIG = str(Path.home() / ".kube" / "config")
 
 # --- k8s API endpoint failover -------------------------------------------------
@@ -46,13 +53,23 @@ KUBECONFIG = str(Path.home() / ".kube" / "config")
 # failure, probe the peers in order and retry the action once against the first
 # live one. Probe = "does anything answer TLS on 6443": the apiserver requires
 # auth even for /readyz, so ANY HTTP response (401 included) proves it is up.
-# Test override: MINER_K8S_ENDPOINTS="10.1.1.199:6443,10.1.1.100:6443"
-K8S_API_CANDIDATES = (
-    "10.1.1.100:6443",  # DNS_VIP - whichever control-plane holds it
-    "10.1.1.140:6443",  # sentry
-    "10.1.1.130:6443",  # forge
-    "10.1.1.120:6443",  # nexus
-)
+# Test override: MINER_K8S_ENDPOINTS="192.0.2.1:6443,<vip>:6443"
+# The candidates are LAN addresses, so they live OUTSIDE git (leakguard):
+# ~/.config/omarchy/miners-k8s-endpoints, one host:port per line in failover
+# order (VIP, sentry, forge, nexus), `#` comments allowed. No file = no
+# failover; the kubeconfig's own server is still used.
+K8S_ENDPOINTS_FILE = Path.home() / ".config" / "omarchy" / "miners-k8s-endpoints"
+
+
+def _load_k8s_candidates():
+    try:
+        lines = K8S_ENDPOINTS_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ()
+    return tuple(c for c in (line.split("#", 1)[0].strip() for line in lines) if c)
+
+
+K8S_API_CANDIDATES = _load_k8s_candidates()
 K8S_PROBE_TIMEOUT = 2.0
 UNREACHABLE_MARKERS = (
     "connection refused",
@@ -170,50 +187,89 @@ def build_k8s_command(k8s, action):
         return [kubectl, "-n", ns, "get", "deploy", deploy, "-o", "json"]
     if action == "restart":
         return [kubectl, "-n", ns, "rollout", "restart", f"deploy/{deploy}"]
-    replicas = "1" if action == "start" else "0"
-    return [kubectl, "-n", ns, "scale", f"deploy/{deploy}", f"--replicas={replicas}"]
+    # start/stop never reach here: they go through the broker (broker_control).
+    fail(f"{action} on {deploy} must go through the miner-pause-broker")
+
+
+# --- miner-pause-broker --------------------------------------------------------
+# The broker Service is ClusterIP; every desktop that runs this panel is a k3s
+# node, so the ClusterIP is routable from the host. Resolved per call (one
+# kubectl get) so a re-created Service never strands the panel; override with
+# MINER_BROKER_URL.
+BROKER_SVC = ("mining", "miner-pause-broker", 21570)
+BROKER_ACTOR = "omarchy-panel"
+
+
+def broker_url():
+    url = os.environ.get("MINER_BROKER_URL")
+    if url:
+        return url.rstrip("/")
+    ns, name, port = BROKER_SVC
+    env = dict(os.environ)
+    env["KUBECONFIG"] = env.get("KUBECONFIG") or KUBECONFIG
+    done = run_k8s([kubectl_bin(), "-n", ns, "get", "svc", name, "-o",
+                    "jsonpath={.spec.clusterIP}"], env)
+    ip = (done.stdout or "").strip()
+    if done.returncode != 0 or not ip or ip == "None":
+        fail(f"miner-pause-broker Service not found ({(done.stderr or '').strip()[:120]})")
+    return f"http://{ip}:{port}"
+
+
+def broker_call(base, method, path, body=None, timeout=60):
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        try:
+            payload = json.loads(error.read() or b"{}")
+        except ValueError:
+            payload = {}
+        return error.code, payload
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        return 0, {"error": str(error)}
+
+
+def broker_gpu(base, deploy):
+    """The broker GPU id whose miner is this Deployment, or fail."""
+    code, status = broker_call(base, "GET", "/status", timeout=8)
+    if code != 200:
+        fail(f"miner-pause-broker /status HTTP {code}: {status.get('error', '')}")
+    for gpu in status.get("gpus") or []:
+        if gpu.get("miner") == deploy:
+            return gpu.get("gpu") or gpu.get("id")
+    fail(f"{deploy} is not managed by the miner-pause-broker; change it in git (mining-k8s)")
+
+
+def broker_control(k8s, action):
+    """stop -> /hold, start -> /release. Returns (ok, state, error)."""
+    base = broker_url()
+    gpu = broker_gpu(base, k8s["deploy"])
+    if action == "stop":
+        code, payload = broker_call(base, "POST", "/hold", {
+            "gpu": gpu, "actor": BROKER_ACTOR, "owner": BROKER_ACTOR, "reason": "panel-pause"})
+    else:
+        code, payload = broker_call(base, "POST", "/release", {
+            "gpu": gpu, "owner": BROKER_ACTOR, "actor": BROKER_ACTOR})
+    if code == 200:
+        if payload.get("deferred"):
+            return True, "deferred", ""
+        return True, "paused" if action == "stop" else "resuming", ""
+    return False, "unknown", f"broker {action} {gpu}: HTTP {code} {payload.get('error', '')}".strip()
 
 
 def build_command(host, unit, action, miner):
-    config = FLEET.get(host)
-
     k8s = miner.get("k8s")
     if k8s:
+        if action in ("start", "stop"):
+            return None, "broker"
         return build_k8s_command(k8s, action), "k8s"
-
-    # Monitor-only hosts (the Kryptex app rig, and krash2 now that it is
-    # report-only): no control verb may reach the host — a stray panel binding
-    # must fail here. `status` is a READ, the same fact the fallback read path
-    # uses, so it stays available.
-    if config.get("control") == "none" and action != "status":
-        fail(f"{host} is monitor-only — {action} is refused; only status can be read")
-
-    is_windows = config.get("platform") == "windows"
-
-    if is_windows:
-        # Windows NSSM services: nssm <action> <service>
-        if action == "status":
-            remote = ["cmd", "/c", f"nssm status {unit}"]
-        else:
-            remote = ["cmd", "/c", f"nssm {action} {unit}"]
-    else:
-        if action == "status":
-            remote = ["systemctl", "is-active", unit]
-        else:
-            remote = ["systemctl", action, unit]
-
-    if config.get("local"):
-        return remote, "systemd"
-    # Remote hosts have no local session to authorize against, so they do need
-    # sudo. Target the ssh ALIAS, not the IP: ~/.ssh/config maps the aliases to
-    # the touchless key, while the raw IP falls through to `Host *` and fails
-    # with "Permission denied (publickey)".
-    target = config.get("ssh") or f"{config['user']}@{config['ip']}"
-    if is_windows:
-        return ["ssh", *SSH_OPTIONS, target, " ".join(remote)], "nssm"
-    if action == "status":
-        return ["ssh", *SSH_OPTIONS, target, " ".join(remote)], "systemd"
-    return ["ssh", *SSH_OPTIONS, target, "sudo " + " ".join(remote)], "systemd"
+    # No k3s mapping: monitor-only. The old ssh host-service control path was
+    # removed 2026-11-09; even `status` is answered by poll.py's read path.
+    fail(f"{host}/{unit} has no k3s mapping - monitor-only; {action} is refused "
+         "(host-level miner control is disabled; k3s + miner-pause-broker only)")
 
 
 def main():
@@ -237,21 +293,16 @@ def main():
     command, mode = build_command(args.host, unit, args.action, miner)
 
     env = dict(os.environ)
-    if mode == "k8s":
-        env["KUBECONFIG"] = env.get("KUBECONFIG") or KUBECONFIG
+    env["KUBECONFIG"] = env.get("KUBECONFIG") or KUBECONFIG
+
+    if mode == "broker":
+        ok, state, error = broker_control(miner["k8s"], args.action)
+        print(json.dumps({"ok": ok, "action": args.action, "host": args.host,
+                          "unit": unit, "mode": mode, "state": state, "error": error}))
+        sys.exit(0 if ok else 1)
 
     try:
-        if mode == "k8s":
-            completed = run_k8s(command, env)
-        else:
-            completed = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-                env=env,
-            )
+        completed = run_k8s(command, env)
     except subprocess.TimeoutExpired:
         fail(f"Timed out running {args.action} on {args.host}")
     except FileNotFoundError as error:

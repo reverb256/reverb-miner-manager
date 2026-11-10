@@ -1111,7 +1111,10 @@ def build_ai_rows(deploy_state, workloads=None):
             # the DESIRED state the panel's checkbox shows (checked =
             # replicas != 0, even while a transient fault is being healed).
             "managed": True,
-            "controllable": True,
+            # READ-ONLY since 2026-11-09: GPU workloads are started/stopped
+            # only by the miner-pause-broker (k3s scheduling), never by a
+            # desktop kubectl scale. Flip back only for a broker-mediated path.
+            "controllable": False,
             "desired": desired,
             "ready": ready,
             "paused": desired == 0,

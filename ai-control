@@ -6,6 +6,9 @@ The panel never builds a control command itself: it calls
 
     ai-control <start|stop|restart|status|switch> <workload-id>
 
+READ-ONLY since 2026-11-09: every action except `status` is refused (see
+main()); the paths below are kept for a future broker-mediated control.
+
 and this script resolves the workload against the fleet definition
 (fleet.py AI_WORKLOADS), checks it is a k3s Deployment, and runs the right
 control path:
@@ -58,14 +61,24 @@ KUBECONFIG = str(Path.home() / ".kube" / "config")
 # once against the first live one. Probe = "does anything answer TLS on 6443":
 # the apiserver requires auth even for /readyz, so ANY HTTP response (401
 # included) proves it is up.
-# Test override: MINER_K8S_ENDPOINTS="10.1.1.199:6443,10.1.1.100:6443"
-# (the same hook miner-control uses — one test surface for both scripts).
-K8S_API_CANDIDATES = (
-    "10.1.1.100:6443",  # DNS_VIP - whichever control-plane holds it
-    "10.1.1.140:6443",  # sentry
-    "10.1.1.130:6443",  # forge
-    "10.1.1.120:6443",  # nexus
-)
+# Test override: MINER_K8S_ENDPOINTS="192.0.2.1:6443,<vip>:6443"
+# (the same hook and file miner-control uses: one test surface for both).
+# The candidates are LAN addresses, so they live OUTSIDE git (leakguard):
+# ~/.config/omarchy/miners-k8s-endpoints, one host:port per line in failover
+# order (VIP, sentry, forge, nexus), `#` comments allowed. No file = no
+# failover; the kubeconfig's own server is still used.
+K8S_ENDPOINTS_FILE = Path.home() / ".config" / "omarchy" / "miners-k8s-endpoints"
+
+
+def _load_k8s_candidates():
+    try:
+        lines = K8S_ENDPOINTS_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ()
+    return tuple(c for c in (line.split("#", 1)[0].strip() for line in lines) if c)
+
+
+K8S_API_CANDIDATES = _load_k8s_candidates()
 K8S_PROBE_TIMEOUT = 2.0
 UNREACHABLE_MARKERS = (
     "connection refused",
@@ -214,6 +227,16 @@ def main():
     args = parser.parse_args()
 
     entry = find_workload(args.workload)
+
+    # READ-ONLY (2026-11-09, Reverb): no desktop may scale a GPU workload.
+    # Start/stop/restart/switch of model servers and renderers belong to the
+    # miner-pause-broker (k3s scheduling), which checks what the card and node
+    # can hold first. Only `status` remains until a broker-mediated path exists.
+    if args.action != "status":
+        print(json.dumps({"ok": False, "action": args.action, "workload": args.workload,
+                          "mode": "read-only",
+                          "error": "AI workload control is read-only; use the miner-pause-broker (k3s)"}))
+        sys.exit(2)
 
     env = dict(os.environ)
     env["KUBECONFIG"] = env.get("KUBECONFIG") or KUBECONFIG

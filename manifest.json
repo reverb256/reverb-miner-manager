@@ -5,7 +5,7 @@
   "version": "2.3.0",
   "author": "j_kro",
   "license": "MIT",
-  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings; LLM, image/audio and Jellyfin transcode workloads; k3s GPU pods; on-disk model inventory. Read-only by default — the only control (miner pause/resume) needs an explicit click plus confirmation.",
+  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings; LLM, image/audio and Jellyfin transcode workloads; k3s GPU pods; on-disk model inventory. Read-only by default — the only control (miner pause/resume, through the k3s miner-pause-broker) needs an explicit click plus confirmation; AI workloads are read-only.",
   "homepage": "https://github.com/reverb256/omarchy-miners",
   "repository": "https://github.com/reverb256/omarchy-miners",
   "keywords": ["mining", "gpu", "hashrate", "peakminer", "fleet", "nvidia", "amd", "prl", "earnings", "llm", "vram"],

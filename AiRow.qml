@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -29,8 +30,8 @@ Item {
   // Tooltip detail, formatted by the Panel (llmDetail/mediaDetail over the
   // workload probe record) so number/state formatting stays in one place.
   property string detailText: ""
-  property color foreground: Color.foreground
-  property color urgent: Color.urgent
+  property color foreground: Commons.Color.foreground
+  property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
   property bool busy: false
   // What the in-flight action is ("Stopping…"), so the row can say it.
@@ -193,10 +194,10 @@ Item {
         BorderSurface {
           anchors.fill: parent
           radius: Style.cornerRadius > 0 ? Math.round(control.boxSize * 0.28) : 0
-          color: Style.normalFillFor(root.foreground, Color.accent)
+          color: Style.normalFillFor(root.foreground, Commons.Color.accent)
           borderSpec: root.switchConfirm
             ? Border.flat(root.alpha(root.urgent, 0.5), 1)
-            : Border.controlSpec("normal", root.foreground, Color.accent)
+            : Border.controlSpec("normal", root.foreground, Commons.Color.accent)
 
           Text {
             id: chipText
@@ -237,11 +238,11 @@ Item {
           anchors.fill: parent
           radius: Style.cornerRadius > 0 ? Math.round(control.boxSize * 0.28) : 0
           color: control.checked
-            ? Style.selectedFillFor(root.foreground, Color.accent)
-            : Style.normalFillFor(root.foreground, Color.accent)
+            ? Style.selectedFillFor(root.foreground, Commons.Color.accent)
+            : Style.normalFillFor(root.foreground, Commons.Color.accent)
           borderSpec: root.stopConfirm
             ? Border.flat(root.alpha(root.urgent, 0.5), 1)
-            : Border.controlSpec(control.checked ? "selected" : "normal", root.foreground, Color.accent)
+            : Border.controlSpec(control.checked ? "selected" : "normal", root.foreground, Commons.Color.accent)
           opacity: root.busy ? 0.55 : 1
 
           Behavior on color { ColorAnimation { duration: Style.duration(120) } }
@@ -254,7 +255,7 @@ Item {
             text: root.busy ? "…" : (root.stopConfirm ? "!" : (control.checked ? "\u{F012C}" : ""))
             color: root.stopConfirm
               ? root.urgent
-              : (control.checked ? Style.selectedStateColor(root.foreground, Color.accent) : root.dim)
+              : (control.checked ? Style.selectedStateColor(root.foreground, Commons.Color.accent) : root.dim)
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             textFormat: Text.PlainText

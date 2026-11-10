@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // A banner surface for poller/action failures.
@@ -9,8 +10,8 @@ BorderSurface {
   id: root
 
   property string message: ""
-  property color urgent: Color.urgent
-  property color foreground: Color.foreground
+  property color urgent: Commons.Color.urgent
+  property color foreground: Commons.Color.foreground
   property string fontFamily: Style.font.family
 
   color: Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.10)

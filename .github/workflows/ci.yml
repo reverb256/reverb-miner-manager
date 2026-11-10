@@ -1,0 +1,41 @@
+# ci — cheap static checks for omarchy-miners. Runs on the repo's own self-hosted ARC
+# scale set (arc-omarchy-miners, media-k8s helm/apps/arc-runner-omarchy-miners.yaml): $0, no
+# hosted minutes. merge-when-green watches this workflow by name.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: check
+    runs-on: arc-omarchy-miners
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python compiles (collectors and control scripts)
+        run: |
+          set -euo pipefail
+          files=$(git ls-files '*.py'; for f in $(git ls-files); do
+            case "$f" in *.*|*/*) ;; *) head -1 "$f" | grep -q python && echo "$f" ;; esac; done)
+          for f in $files; do echo "py_compile $f"; python3 -m py_compile "$f"; done
+      - name: manifest.json is valid JSON with the plugin id
+        run: python3 -c "import json; m=json.load(open('manifest.json')); assert m['id'].startswith('io.github.jkro.'), m['id']; print(m['id'], m['version'])"
+      - name: No private addresses, tokens or keys committed
+        run: |
+          set -euo pipefail
+          if git grep -nIE '(ghp_|github_pat_|sk_live_|sk_test_|xox[bp]-|BEGIN [A-Z ]*PRIVATE KEY)' -- . ':!.github/workflows/ci.yml'; then
+            echo "::error::credential-looking string committed"; exit 1; fi

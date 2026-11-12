@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "io.github.jkro.miners",
+  "id": "io.github.reverb256.miners",
   "name": "GPU Fleet",
   "version": "2.3.0",
   "author": "j_kro",

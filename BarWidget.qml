@@ -18,9 +18,9 @@ import "util/format.js" as Format
 // fails, leaving every binding undefined.
 BarWidget {
   id: root
-  moduleName: "io.github.jkro.miners"
+  moduleName: "io.github.reverb256.miners"
 
-  readonly property string pluginId: "io.github.jkro.miners"
+  readonly property string pluginId: "io.github.reverb256.miners"
 
   // The single source of fleet data, owned by the bar widget.
   readonly property alias fleet: fleetData

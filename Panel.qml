@@ -27,7 +27,7 @@ import "components"
 Panel {
   id: root
 
-  readonly property string pluginId: "io.github.jkro.miners"
+  readonly property string pluginId: "io.github.reverb256.miners"
 
   moduleName: pluginId
   ipcTarget: pluginId

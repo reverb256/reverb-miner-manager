@@ -57,7 +57,7 @@ print(ok)
 PY
 
 printf 'G12 in shell.json          : '
-grep -c io.github.jkro.miners ~/.config/omarchy/shell.json
+grep -c io.github.reverb256.miners ~/.config/omarchy/shell.json
 
 printf 'G13 shell discovers it     : '
 # Target the RUNNING shell's config path: this box runs a custom clone
@@ -66,7 +66,7 @@ printf 'G13 shell discovers it     : '
 QS_PATH=$(pgrep -a quickshell 2>/dev/null | sed -n 's/.*-p \([^ ]*\).*/\1/p' | head -1)
 [ -z "$QS_PATH" ] && QS_PATH=/usr/share/omarchy/shell
 quickshell ipc -p "$QS_PATH" call shell listPlugins 2>/dev/null |
-  grep -c io.github.jkro.miners
+  grep -c io.github.reverb256.miners
 
 # G15/G16: a user pause (deployment scaled to 0) is a NORMAL state; the gates
 # accept active OR paused and fail only on unknown/malformed answers.
@@ -162,7 +162,7 @@ printf 'G24 workload sections     : '
 python3 ./poll.py | python3 -c "import sys,json;d=json.load(sys.stdin);w=d.get('workloads') or {};ok=all(k in w for k in ('llm','image','audio','transcode')) and isinstance(w.get('llm'),list);print('ok' if ok else 'FAIL:'+str(sorted(w.keys())))"
 
 printf 'G25 identity kept         : '
-python3 -c "import json;m=json.load(open('manifest.json'));ok=m['id']=='io.github.jkro.miners' and m['name']=='GPU Fleet';print('ok' if ok else 'FAIL:'+str(m.get('id'))+' '+str(m.get('name')))"
+python3 -c "import json;m=json.load(open('manifest.json'));ok=m['id']=='io.github.reverb256.miners' and m['name']=='GPU Fleet';print('ok' if ok else 'FAIL:'+str(m.get('id'))+' '+str(m.get('name')))"
 
 # G26/G27: stopping a miner must never be possible without an explicit click
 # plus a confirmation. Static markers: the row's armed-stop state (stopConfirm)

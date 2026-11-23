@@ -71,6 +71,11 @@ def _load_k8s_candidates():
 
 K8S_API_CANDIDATES = _load_k8s_candidates()
 K8S_PROBE_TIMEOUT = 2.0
+# POST /hold is synchronous end to end: write the Lease, tear down the resident
+# model lane, then scale the miner and wait for its replicas to reach 0. That is
+# bounded by the broker's PAUSE_WAIT (60s), so a client timeout at 60s races it
+# and reports a failure for a pause that actually landed.
+BROKER_HOLD_TIMEOUT = 150
 UNREACHABLE_MARKERS = (
     "connection refused",
     "dial tcp",
@@ -249,7 +254,8 @@ def broker_control(k8s, action):
     gpu = broker_gpu(base, k8s["deploy"])
     if action == "stop":
         code, payload = broker_call(base, "POST", "/hold", {
-            "gpu": gpu, "actor": BROKER_ACTOR, "owner": BROKER_ACTOR, "reason": "panel-pause"})
+            "gpu": gpu, "actor": BROKER_ACTOR, "owner": BROKER_ACTOR, "reason": "panel-pause"},
+            timeout=BROKER_HOLD_TIMEOUT)
     else:
         code, payload = broker_call(base, "POST", "/release", {
             "gpu": gpu, "owner": BROKER_ACTOR, "actor": BROKER_ACTOR})

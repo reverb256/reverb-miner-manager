@@ -3,7 +3,7 @@
 Fleet-wide GPU work management for the Omarchy bar: mining, local LLMs,
 image/audio services, Jellyfin transcodes and k3s GPU pods in one panel.
 
-Formerly "Omarchy Miners". The plugin id stays `io.github.jkro.miners` so
+Formerly "Omarchy Miners". The plugin id stays `io.github.reverb256.miners` so
 existing installs and pins keep working.
 
 ## What it does
@@ -245,7 +245,7 @@ MIT — see [LICENSE](./LICENSE)
 To uninstall:
 
 ```bash
-omarchy plugin remove io.github.jkro.miners
+omarchy plugin remove io.github.reverb256.miners
 ```
 
 What remains after removal:

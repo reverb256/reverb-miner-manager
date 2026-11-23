@@ -215,8 +215,44 @@ jobs:
 
           TITLE=$(jq -r .title <<<"$META")
           echo "Everything green on $SHA; squash-merging #$PR."
-          GH_TOKEN="${GATE_TOKEN:-$GH_TOKEN}" gh pr merge "$PR" --repo "$GH_REPO" --squash --delete-branch \
-            --match-head-commit "$SHA" --subject "$TITLE (#$PR)"
+          # --- gate-merge-retry begin ---
+          # Treat 'Base branch was modified' like the behind path
+          # (update-branch, merge-style, never rebase). After a successful
+          # merge, a --delete-branch 404 'Reference does not exist' is success.
+          # Other merge failures still fail the job.
+          set +e
+          MERGE_OUT=$(GH_TOKEN="${GATE_TOKEN:-$GH_TOKEN}" gh pr merge "$PR" --repo "$GH_REPO" --squash --delete-branch \
+            --match-head-commit "$SHA" --subject "$TITLE (#$PR)" 2>&1)
+          MERGE_RC=$?
+          set -e
+          if [[ -n "$MERGE_OUT" ]]; then
+            printf '%s\n' "$MERGE_OUT"
+          fi
+          if [[ "$MERGE_RC" -ne 0 ]]; then
+            if grep -qiF 'Base branch was modified' <<<"$MERGE_OUT"; then
+              note "base branch was modified while merging #$PR; updating branch once so the next check completion re-arms the gate."
+              UPDATE_TOKEN="${GATE_TOKEN:-$GH_TOKEN}"
+              if [[ -n "$GATE_TOKEN" ]]; then note "using the merge-gate app token for update-branch."
+              else note "no app token; using GITHUB_TOKEN for update-branch."; fi
+              if GH_TOKEN="$UPDATE_TOKEN" gh api -X PUT "repos/$GH_REPO/pulls/$PR/update-branch" -f expected_head_sha="$SHA"; then
+                note "updated #$PR onto $BASE; checks will re-run and re-arm the gate."
+              else
+                note "update-branch failed for #$PR; resolve manually; label stays."
+              fi
+              exit 0
+            fi
+            if grep -qiF 'Reference does not exist' <<<"$MERGE_OUT"; then
+              MERGED_AT=$(GH_TOKEN="${GATE_TOKEN:-$GH_TOKEN}" gh pr view "$PR" --repo "$GH_REPO" --json mergedAt --jq '.mergedAt // empty' || true)
+              if [[ -n "${MERGED_AT:-}" ]]; then
+                note "merged #$PR; head ref already deleted (delete-branch 404)."
+              else
+                echo "::error::gh pr merge failed for #$PR (not a post-merge delete-branch 404)."; exit 1
+              fi
+            else
+              echo "::error::gh pr merge failed for #$PR."; exit 1
+            fi
+          fi
+          # --- gate-merge-retry end ---
           note "merged #$PR at $SHA via the '$LABEL' gate."
           { echo "pr=$PR"; echo "sha=$SHA"; } >> "$GITHUB_OUTPUT"
 

@@ -1,0 +1,35 @@
+# AGENTS.md — omarchy-miners
+
+Omarchy bar plugin: miner and local-AI control/status for the fleet GPUs.
+
+Standing rules for every agent working here (Grok Bot fleet, Hermes profiles, OpenHands workers). Short on purpose; keep it accurate.
+
+## Owner
+
+- Owner bot: **Infra**. The owner reviews and gates merges; other agents open PRs.
+- Default branch: `master`.
+
+## Build and test
+
+```bash
+for f in $(git ls-files '*.py'); do python3 -m py_compile "$f"; done
+python3 -c "import json; m=json.load(open('manifest.json')); assert m['id'].startswith('io.github.reverb256.')"
+bash run-gates.sh        # desktop only (needs the Wayland session); see GATES.md
+```
+
+- Miner start/stop/pause changes affect live mining: they need the owner's review, and live actions need Reverb's yes.
+
+## Merging
+
+- Never push to `master`. Work on a branch and open a PR.
+- Merges happen only through the `merge-when-green` workflow: the owner adds the `ready-to-merge` label after reading the diff, and the workflow squash-merges once every check on the head commit is green.
+- Agents never add labels and never run `gh pr merge`.
+- No force-push, rebase, amend or `--no-verify`. If a PR is behind, merge `master` into the branch (the gate does this itself with a merge-style update-branch).
+- Builds and tests run in CI or on zephyr (niced, CPU only). Never on sentry or forge.
+
+## Secrets and personal details
+
+- No secrets, tokens, keys, `.env` files, databases or tool/session state (`.hermes/`, `.cursor/`, `.claude/` and the like) in any commit. Stage explicit paths; never `git add -A` or `git add .`.
+- No personal details: real names, addresses, city, phone numbers, or home network layout.
+- Commit as `Reverb <129622142+reverb256@users.noreply.github.com>`.
+- A leakguard block is a finding to report, never something to work around.

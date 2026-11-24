@@ -10,16 +10,17 @@ import "util/format.js" as Format
 import "Model.js" as Model
 import "components"
 
-// Panel content for the mining fleet: ONE pane, no scrolling.
+// Panel content for the mining fleet: ONE pane, scrollable when content
+// exceeds the screen.
 //
 // The fleet runs one miner per GPU, so the old layout — a "GPUs" list and a
 // "Miners" list, side by side — was the same seven cards drawn twice, and it
-// was taller than any screen: the panel needed a Flickable and a scrollbar to
-// be read at all. This version pairs each miner with its card (Model.matchGpu),
-// renders one row per GPU, and keeps every secondary section (workloads,
-// revenue, k8s, models on disk) to exactly one collapsed line. The natural
-// height now fits the screen, so the panel is a fixed-geometry HUD: anomalies
-// first, colour only on anomalies, and nothing off-screen.
+// was taller than any screen. This version pairs each miner with its card
+// (Model.matchGpu), renders one row per GPU, and keeps every secondary section
+// (workloads, revenue, k8s, models on disk) to exactly one collapsed line.
+// The pane fits the screen when collapsed; expanding any section grows the
+// scroll range so nothing is ever off-screen. Anomalies first, colour only on
+// anomalies.
 //
 // BarWidget.qml owns the bar button AND the Main data instance; this file is
 // presentation and keyboard handling only. `data` resolves through hostWidget,
@@ -437,8 +438,10 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
 
-      // No scrolling: vertical keys walk the miner rows, and every row is on
-      // screen at once, so the cursor is always visible.
+      // Scrollable: vertical keys walk the miner rows (cursor always visible),
+      // while the Flickable above lets the pane scroll when content is taller
+      // than the screen. Expanding secondary sections grows the content and
+      // the scroll range accordingly.
       onMoveRequested: function(dx, dy) {
         if (dy !== 0) root.moveCursor(dy)
       }
@@ -449,10 +452,19 @@ Panel {
         if ((text === "r" || text === "R") && root.fleet) root.fleet.refresh()
       }
 
-      Column {
-        id: column
-        width: parent.width
-        spacing: Style.spacing.md
+      Flickable {
+        id: columnFlick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: true
+
+        Column {
+          id: column
+          width: parent.width
+          spacing: Style.spacing.md
 
         PanelHero {
           width: parent.width
@@ -970,7 +982,8 @@ Panel {
           elide: Text.ElideRight
           textFormat: Text.PlainText
         }
-      }
-    }
-  }
+      }   // close Column
+    }     // close Flickable
+    }     // close keyCatcher
+  }       // close KeyboardPanel
 }

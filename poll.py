@@ -942,6 +942,165 @@ def query_k8s_deploy_replicas():
     return {name: state.get("spec") for name, state in query_k8s_deploy_state().items()}
 
 
+def kubectl_bin():
+    """Locate the kubectl binary, same lookup as query_k8s_deploy_state()."""
+    found = shutil.which("kubectl")
+    if found:
+        return found
+    candidates = sorted(Path.home().glob(".local/share/mise/installs/kubectl/*/kubectl"))
+    if candidates:
+        return str(candidates[-1])
+    for fallback in ("/usr/local/bin/kubectl", "/usr/bin/kubectl"):
+        if os.path.exists(fallback):
+            return fallback
+    return None
+
+
+# --- broker audit -----------------------------------------------------------
+# Best-effort read of the miner-pause-broker's /audit ledger. The broker is
+# hostNetwork on its node, so it's reachable at <node>:21570. Falls back to
+# kubectl-discovered ClusterIP, then to BROKER_AUDIT_URL env override.
+# Returns a list of audit entries (newest first), or [] on any failure.
+BROKER_AUDIT_URL = os.environ.get("BROKER_AUDIT_URL", "")
+
+
+def _discover_broker_url():
+    kubectl = shutil.which("kubectl")
+    if not kubectl:
+        candidates = sorted(Path.home().glob(".local/share/mise/installs/kubectl/*/kubectl"))
+        if candidates:
+            kubectl = str(candidates[-1])
+        else:
+            for fallback in ("/usr/local/bin/kubectl", "/usr/bin/kubectl"):
+                if os.path.exists(fallback):
+                    kubectl = fallback
+                    break
+    if not kubectl:
+        return None
+    env = dict(os.environ)
+    env.setdefault("KUBECONFIG", str(Path.home() / ".kube" / "config"))
+    try:
+        completed = subprocess.run(
+            [kubectl, "-n", "mining", "get", "svc", "miner-pause-broker",
+             "-o", "jsonpath={.spec.clusterIP}"],
+            capture_output=True, text=True, timeout=5, check=False, env=env,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if completed.returncode != 0:
+        return None
+    ip = (completed.stdout or "").strip()
+    if ip and ip != "None":
+        return "http://%s:21570" % ip
+    return None
+
+
+def fetch_broker_audit():
+    url = BROKER_AUDIT_URL or _discover_broker_url()
+    if not url:
+        return []
+    try:
+        request = urllib.request.Request(url + "/audit",
+                                         headers={"Accept": "application/json"})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            payload = json.loads(response.read().decode())
+            if isinstance(payload, dict):
+                return payload.get("audit", [])
+    except Exception:
+        pass
+    return []
+
+
+def _k8s_endpoints_alive(hostport, timeout=2.0):
+    """True when the apiserver at <hostport> can serve requests (401 = healthy)."""
+    host, _, port = hostport.partition(":")
+    connection = None
+    try:
+        import ssl as _ssl
+        connection = http.client.HTTPSConnection(
+            host, int(port), timeout=timeout,
+            context=_ssl._create_unverified_context(),
+        )
+        connection.request("GET", "/readyz")
+        response = connection.getresponse()
+        response.read()
+        return response.status < 500
+    except Exception:
+        return False
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+
+def _load_k8s_endpoints():
+    try:
+        lines = Path.home().joinpath(".config", "omarchy", "miners-k8s-endpoints").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ()
+    return tuple(c for c in (line.split("#", 1)[0].strip() for line in lines) if c)
+
+
+def query_k8s_deploy_state_with_failover():
+    """Like query_k8s_deploy_state(), but retries once via peer apiservers
+    when the pinned endpoint is unreachable. Mirrors miner-control's failover
+    so pause-vs-failure never collapses during an outage."""
+    kubectl = kubectl_bin()
+    if not kubectl:
+        return {}
+    try:
+        completed = subprocess.run(
+            [kubectl, "-n", "mining", "get", "deploy", "-o", "json"],
+            capture_output=True, text=True, timeout=6, check=False,
+            env=dict(os.environ, KUBECONFIG=str(Path.home() / ".kube" / "config")),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        completed = None
+
+    if completed is not None and completed.returncode == 0:
+        try:
+            state = {}
+            for item in json.loads(completed.stdout).get("items", []):
+                name = item["metadata"]["name"]
+                state[name] = {
+                    "spec": item.get("spec", {}).get("replicas", 1),
+                    "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
+                }
+            return state
+        except (ValueError, KeyError, TypeError):
+            pass
+
+    # Pinned endpoint failed or returned non-zero: try peers.
+    reason = ""
+    if completed is not None:
+        lines = (completed.stderr or "").strip().splitlines()
+        reason = lines[-1] if lines else "kubectl exit %d" % completed.returncode
+    for endpoint in _load_k8s_endpoints():
+        if not _k8s_endpoints_alive(endpoint):
+            continue
+        try:
+            retry = [kubectl, "--server", "https://%s" % endpoint,
+                     "-n", "mining", "get", "deploy", "-o", "json"]
+            completed2 = subprocess.run(
+                retry, capture_output=True, text=True, timeout=6, check=False,
+                env=dict(os.environ, KUBECONFIG=str(Path.home() / ".kube" / "config")),
+            )
+            if completed2.returncode == 0:
+                state = {}
+                for item in json.loads(completed2.stdout).get("items", []):
+                    name = item["metadata"]["name"]
+                    state[name] = {
+                        "spec": item.get("spec", {}).get("replicas", 1),
+                        "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
+                    }
+                return state
+        except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError):
+            continue
+    return {}
+
+
 def miner_record(host, config, entry, index, summary, reachable, paused,
                  host_nvidia, session_text=""):
     """One display-ready miner row from its summary.
@@ -1152,8 +1311,9 @@ def poll_fleet():
     # Fresh user-intent state: spec + ready replicas for every Deployment in
     # ns mining — the miners' paused flags AND the AI rows read the one
     # answer. deploy_replicas keeps the flat {deploy: spec} shape the broker
-    # coverage check has always used.
-    deploy_state = query_k8s_deploy_state()
+    # coverage check has always used. Failover to peer apiservers when the
+    # pinned endpoint is down, so pause-vs-failure never collapses.
+    deploy_state = query_k8s_deploy_state_with_failover()
     deploy_replicas = {name: state.get("spec") for name, state in deploy_state.items()}
     covered = broker_covered(vm_summaries, deploy_replicas)
 
@@ -1278,6 +1438,47 @@ def poll_fleet():
         fleet_hashrate += host_hashrate
         fleet_power += host_power
 
+    # --- broker audit merge: who paused each GPU and when -------------------
+    # Best-effort: read the broker's /audit ledger and fold the most recent
+    # hold/release into the matching miner row. Matching is by GPU ID, which
+    # is the deploy name with the "peakminer-" prefix stripped.
+    _audit_entries = fetch_broker_audit()
+    _gpu_audit: dict[str, dict] = {}
+    for _entry in _audit_entries:
+        _gpu_id = _entry.get("gpu")
+        if not _gpu_id:
+            continue
+        _slot = _gpu_audit.setdefault(_gpu_id, {"holds": [], "releases": []})
+        _action = _entry.get("action", "")
+        if _action in ("hold", "preempt"):
+            _slot["holds"].append(_entry)
+        elif _action in ("release", "resume"):
+            _slot["releases"].append(_entry)
+    for _record in miners:
+        _k8s = _record.get("k8s") or {}
+        _deploy = _k8s.get("deploy", "")
+        _gpu_id = _deploy[len("peakminer-"):] if _deploy.startswith("peakminer-") else ""
+        _slot = _gpu_audit.get(_gpu_id)
+        if not _slot:
+            continue
+        _holds = sorted(_slot["holds"], key=lambda e: e.get("ts", ""), reverse=True)
+        _releases = sorted(_slot["releases"], key=lambda e: e.get("ts", ""), reverse=True)
+        if _holds:
+            _latest = _holds[0]
+            _record["pausedBy"] = _latest.get("actor")
+            _record["pausedReason"] = _latest.get("reason")
+            _record["pausedSince"] = _latest.get("ts")
+        if _releases:
+            _latest = _releases[0]
+            _record["lastReleasedBy"] = _latest.get("actor")
+            _record["lastReleasedAt"] = _latest.get("ts")
+        # Expose the full audit trail for this GPU so the panel can render a
+        # pause history list.
+        _record["auditTrail"] = {
+            "holds": _holds[:10],
+            "releases": _releases[:10],
+        }
+
     # GPU + workload view: read-only, cached ~20 s inside gpu.py. A failure
     # here must never take the miners down with it — the panel renders the
     # sections it gets.
@@ -1308,6 +1509,36 @@ def poll_fleet():
             "counts": {"active": 0, "paused": 0, "inactive": 0, "unknown": 0},
             "error": str(error),
         }
+
+    # --- ComfyUI degraded detection -----------------------------------------
+    # A pod can be Running while its endpoint answers nothing (ComfyUI stuck
+    # mid-start, port not bound yet). k8s says active, the probe says down.
+    # Cross-reference: desired=1 + paused=False + endpoint down + pod Running
+    # => degraded, not down. Prevents false-red on a workload that is coming
+    # up or temporarily wedged.
+    try:
+        _k8s_pods = (gpu_view.get("k8s") or {}).get("pods", []) if isinstance(gpu_view, dict) else []
+        _pod_phase = {}
+        for _pod in _k8s_pods:
+            if isinstance(_pod, dict):
+                _pod_phase[_pod.get("name", "")] = _pod.get("phase", "")
+        for _row in ai_view.get("rows", []):
+            if _row.get("desired") != 1 or _row.get("paused"):
+                continue
+            _probe = _row.get("probe") or {}
+            if _probe.get("state") != "down":
+                continue
+            _deploy = _row.get("deploy", "")
+            _pod_name = None
+            for _pn, _phase in _pod_phase.items():
+                if _deploy in _pn:
+                    _pod_name = _pn
+                    break
+            if _pod_name and _pod_phase.get(_pod_name) == "Running":
+                _row["state"] = "degraded"
+                _row["degradedReason"] = "pod running but endpoint not answering"
+    except Exception:  # noqa: BLE001 - additive, never fatal
+        pass
 
     totals = {
         "hashrate": fleet_hashrate,

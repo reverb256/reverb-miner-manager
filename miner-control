@@ -265,7 +265,8 @@ def broker_gpu(base, deploy):
 
 
 def broker_control(k8s, action):
-    """stop -> /hold, start -> /release. Returns (ok, state, error)."""
+    """stop -> /hold, start -> /start (reconcile_start, resumes regardless
+    of who paused). Returns (ok, state, error)."""
     base = broker_url()
     gpu = broker_gpu(base, k8s["deploy"])
     if action == "stop":
@@ -273,8 +274,9 @@ def broker_control(k8s, action):
             "gpu": gpu, "actor": BROKER_ACTOR, "owner": BROKER_ACTOR, "reason": "panel-pause"},
             timeout=BROKER_HOLD_TIMEOUT)
     else:
-        code, payload = broker_call(base, "POST", "/release", {
-            "gpu": gpu, "owner": BROKER_ACTOR, "actor": BROKER_ACTOR})
+        code, payload = broker_call(base, "POST", "/start", {
+            "gpu": gpu, "actor": BROKER_ACTOR},
+            timeout=BROKER_HOLD_TIMEOUT)
     if code == 200:
         if payload.get("deferred"):
             return True, "deferred", ""

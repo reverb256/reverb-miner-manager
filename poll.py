@@ -1569,6 +1569,9 @@ def poll_fleet():
 CACHE_PATH = f"/run/user/{os.getuid()}/miners-poll-cache.json"
 LOCK_PATH = f"/run/user/{os.getuid()}/miners-poll.lock"
 CACHE_MAX_AGE_SECONDS = 5.0
+# Gates and tests set MINERS_NO_CACHE=1: they must exercise this code, not the
+# live panel's /run/user cache (which can hold an older registry).
+NO_CACHE = os.environ.get("MINERS_NO_CACHE") == "1"
 SIBLING_WAIT_SECONDS = 16.0
 
 
@@ -1579,6 +1582,8 @@ def _read_cache(max_age, born_after=None):
     timestamp, so a waiter never mistakes an older cycle's result for the
     sibling poller's fresh one.
     """
+    if NO_CACHE:
+        return None
     try:
         mtime = os.path.getmtime(CACHE_PATH)
         if time.time() - mtime < max_age and (born_after is None or mtime >= born_after):
@@ -1603,6 +1608,8 @@ def _try_lock():
 
 
 def _write_cache(text):
+    if NO_CACHE:
+        return
     try:
         tmp = CACHE_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as handle:

@@ -942,6 +942,80 @@ def query_k8s_deploy_replicas():
     return {name: state.get("spec") for name, state in query_k8s_deploy_state().items()}
 
 
+PAUSING_EVENTS = ("hold", "pause", "borrow")
+PAUSE_BROKER_URL = os.environ.get("PAUSE_BROKER_URL", "http://127.0.0.1:21570")
+BROKER_TIMEOUT_SECONDS = 2.5
+
+
+def _broker_get(path):
+    """Read-only broker call. Any failure is an empty answer, never an exception:
+    the panel must render miners even when the broker is down or older than this
+    poller (a broker without /audit simply contributes nothing)."""
+    try:
+        with urllib.request.urlopen(PAUSE_BROKER_URL.rstrip("/") + path,
+                                    timeout=BROKER_TIMEOUT_SECONDS) as r:
+            if getattr(r, "status", 200) != 200:
+                return {}
+            body = json.loads(r.read() or b"{}")
+            return body if isinstance(body, dict) else {}
+    except (OSError, ValueError, urllib.error.URLError):
+        return {}
+
+
+def pause_audit_index(limit=200):
+    """Newest ledger event per subject, keyed by both gpu id and miner name."""
+    index = {}
+    for event in reversed(_broker_get("/audit?limit=%d" % limit).get("events") or []):
+        if not isinstance(event, dict):
+            continue
+        for key in (event.get("miner"), event.get("gpu")):
+            if key and key not in index:
+                index[key] = event
+    return index
+
+
+def attach_pause_audit(rows, index):
+    """Answer "what paused this row, who, when" on the row itself."""
+    if not index:
+        return rows
+    for row in rows:
+        unit = str(row.get("unit") or "")
+        key = unit[:-len(".service")] if unit.endswith(".service") else unit
+        event = index.get(key) or index.get(row.get("label") or "")
+        if not event:
+            continue
+        row["lastPauseEvent"] = event.get("event")
+        row["lastPauseEventAt"] = event.get("ts")
+        if event.get("event") in PAUSING_EVENTS:
+            row["pausedSince"] = event.get("ts")
+            row["pausedBy"] = event.get("actor")
+            row["pausedReason"] = event.get("reason") or event.get("event")
+    return rows
+
+
+def broker_gpu_state():
+    """Per-gpu lease/hold truth from the broker, keyed by the broker's gpu id."""
+    out = {}
+    for gpu in _broker_get("/status").get("gpus") or []:
+        if not isinstance(gpu, dict) or not gpu.get("gpu"):
+            continue
+        holders = gpu.get("holders_detail") or {}
+        holder = next(iter(holders), None)
+        hold = gpu.get("hold") or {}
+        out[gpu["gpu"]] = {
+            "paused": gpu.get("paused"),
+            "pausedSince": hold.get("since") or gpu.get("paused_since"),
+            "pausedBy": hold.get("actor"),
+            "pausedReason": hold.get("reason"),
+            "leaseHolder": holder,
+            "leaseSince": holders.get(holder) if holder else None,
+            "holders": gpu.get("holders") or [],
+            "artResident": gpu.get("art_resident"),
+            "activityBusy": gpu.get("activity_busy"),
+        }
+    return out
+
+
 def miner_record(host, config, entry, index, summary, reachable, paused,
                  host_nvidia, session_text=""):
     """One display-ready miner row from its summary.
@@ -1309,6 +1383,17 @@ def poll_fleet():
             "error": str(error),
         }
 
+    # Pause provenance: read-only, additive, and optional — an older broker or a
+    # down broker yields empty maps and the rows render exactly as before.
+    try:
+        audit_index = pause_audit_index()
+    except Exception:  # noqa: BLE001 - additive section, never fatal
+        audit_index = {}
+    try:
+        broker_gpus = broker_gpu_state()
+    except Exception:  # noqa: BLE001 - additive section, never fatal
+        broker_gpus = {}
+
     totals = {
         "hashrate": fleet_hashrate,
         "power": fleet_power,
@@ -1324,13 +1409,14 @@ def poll_fleet():
     return {
         "schemaVersion": 3,
         "hosts": hosts,
-        "miners": miners,
+        "miners": attach_pause_audit(miners, audit_index),
         "gpus": gpu_view.get("gpus") or [],
         "gpuHosts": gpu_view.get("gpuHosts") or {},
         "workloads": gpu_view.get("workloads") or {},
         "k8s": gpu_view.get("k8s") or {},
         "models": gpu_view.get("models") or [],
         "ai": ai_view,
+        "brokerGpus": broker_gpus,
         "totals": totals,
     }
 

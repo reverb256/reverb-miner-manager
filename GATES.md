@@ -43,6 +43,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G37 | AI rows contract | poll `ai.rows` == registry (managed/desired/paused/state present; `paused == (desired == 0)`; 3090 switch pair symmetric; unmanaged endpoints marked `managed:false`) | `ok (8 rows, 1 switch pair, N managed + M unmanaged endpoints)` |
 | G38 | Switch stops sibling | pure `switch_plan()` check: siblings stopped FIRST, then the picked variant started; non-group workloads refuse a switch | `ok (...)` |
 
+| G39 | Pause provenance | poll.py maps `/audit` events onto miner rows (hold → pausedSince/pausedBy/pausedReason; release → history only) and `/status` `holders_detail` onto `brokerGpus[].leaseHolder`; a broker without `/audit` degrades to empty | `ok (hold: actor+reason+ts, release: history only, lease holder from /status)` |
 ## Windows read-only collector (contract §5)
 
 krash2 (virus-quarantined) and krash3 run a read-only collector at

@@ -599,3 +599,47 @@ if ai.switch_plan('comfyui-zephyr', ai.AI_WORKLOADS['comfyui-zephyr']) is not No
 print("ok (siblings stopped first, then the pick; non-group refused)"
       if not failures else "FAIL:" + "; ".join(failures))
 PY
+
+# G39: pause provenance is a READ, and it degrades to the pre-ledger output.
+# Pure check with a stubbed broker client: a hold lands actor+reason+ts on its
+# row, a release is history rather than a pause reason, the per-GPU lease holder
+# comes from /status holders_detail, and a broker with no /audit (the currently
+# deployed one) contributes nothing instead of breaking the poll.
+printf 'G39 pause provenance      : '
+python3 - <<'PY'
+import importlib.util, sys
+
+spec = importlib.util.spec_from_file_location("pm", "poll.py")
+m = importlib.util.module_from_spec(spec)
+sys.argv = ["poll.py"]
+spec.loader.exec_module(m)
+failures = []
+
+m._broker_get = lambda path: {}
+if m.pause_audit_index() != {} or m.broker_gpu_state() != {}:
+    failures.append("a broker without /audit did not degrade to empty")
+
+hold = {"events": [{"event": "hold", "ts": "T1", "actor": "omarchy-panel", "reason": "render",
+                    "gpu": "forge-4060-0", "miner": "peakminer-forge-4060-0"}]}
+m._broker_get = lambda path: hold if path.startswith("/audit") else {}
+row = m.attach_pause_audit([{"unit": "peakminer-forge-4060-0.service"}], m.pause_audit_index())[0]
+if (row.get("pausedBy"), row.get("pausedReason"), row.get("pausedSince")) != ("omarchy-panel", "render", "T1"):
+    failures.append("hold provenance %r" % (row,))
+
+release = {"events": [{"event": "release", "ts": "T2", "actor": "job-a",
+                       "gpu": "forge-4060-0", "miner": "peakminer-forge-4060-0"}]}
+m._broker_get = lambda path: release if path.startswith("/audit") else {}
+row = m.attach_pause_audit([{"unit": "peakminer-forge-4060-0.service"}], m.pause_audit_index())[0]
+if "pausedBy" in row or row.get("lastPauseEvent") != "release":
+    failures.append("release treated as a pause reason %r" % (row,))
+
+status = {"gpus": [{"gpu": "forge-4060-1", "paused": True, "holders_detail": {"job-render": "T3"},
+                    "holders": ["job-render"], "hold": {}}]}
+m._broker_get = lambda path: status if path.startswith("/status") else {}
+gpu = m.broker_gpu_state().get("forge-4060-1") or {}
+if (gpu.get("leaseHolder"), gpu.get("leaseSince")) != ("job-render", "T3"):
+    failures.append("lease view %r" % (gpu,))
+
+print("ok (hold: actor+reason+ts, release: history only, lease holder from /status)"
+      if not failures else "FAIL:" + "; ".join(failures))
+PY

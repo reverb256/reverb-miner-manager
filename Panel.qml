@@ -225,11 +225,23 @@ Panel {
   readonly property int downCount: root.fleet
     ? Math.max(0, root.fleet.configuredCount - root.fleet.onlineCount - root.fleet.pausedCount)
     : 0
+  // Miners paused by another actor (borrow-art, game watch, etc.) — stranded
+  // holds that need a manual start to recover. Computed from the audit ledger
+  // fields on each miner row.
+  readonly property int holdCount: {
+    if (!root.fleet || !root.fleet.initialized) return 0
+    var n = 0
+    var miners = root.fleet.miners || []
+    for (var i = 0; i < miners.length; i++)
+      if (String(miners[i].pausedBy || "") !== "") n++
+    return n
+  }
 
   readonly property string countsText: {
     if (!root.fleet || !root.fleet.initialized) return "—"
     var text = root.okCount + " ok"
     if (root.pausedCount > 0) text += "  ·  " + root.pausedCount + " paused"
+    if (root.holdCount > 0) text += "  ·  " + root.holdCount + " held"
     if (root.downCount > 0) text += "  ·  " + root.downCount + " down"
     return text
   }
@@ -494,7 +506,7 @@ Panel {
             : "—"
           countsText: root.countsText
           ageText: root.pollAgeText
-          countsAlarming: root.downCount > 0
+          countsAlarming: root.downCount > 0 || root.holdCount > 0
           ageAlarming: root.pollStale
           foreground: root.foreground
           urgent: root.urgent
@@ -570,28 +582,34 @@ Panel {
           model: root.rows
 
           MinerRow {
-            required property var modelData
+          required property var modelData
 
-            // Not parent.width: a Repeater delegate's parent is null while it
-            // is being created, and the rows array is rebuilt on every poll.
-            width: column.width
-            miner: modelData.miner
-            gpu: modelData.gpu
-            foreground: root.foreground
-            urgent: root.urgent
-            fontFamily: root.fontFamily
-            tempWarnC: root.tempWarnC
-            tempAlarmC: root.tempAlarmC
-            busy: root.dataBusy(modelData.miner ? modelData.miner.unit : "")
-            earningsText: root.fleet && root.fleet.revenueReady && modelData.miner && modelData.miner.online
-              ? Format.formatFiat(root.fleet.earningsDayFiat(modelData.miner.hashrate), root.fleet.revenueCurrency) + "/day"
-              : ""
-            extraText: root.fleet && modelData.miner && modelData.miner.online
-              && Number(modelData.miner.xmrigHashrate || 0) > 0
-              ? "XMR " + modelData.miner.xmrigText + "  ·  " + Number(modelData.miner.xmrigShares || 0).toFixed(0)
-                + "/" + Number(modelData.miner.xmrigSharesTotal || 0).toFixed(0) + " shares"
-              : ""
-            onToggleRequested: if (root.fleet && modelData.miner) root.fleet.toggle(modelData.miner)
+          // Not parent.width: a Repeater delegate's parent is null while it
+          // is being created, and the rows array is rebuilt on every poll.
+          width: column.width
+          miner: modelData.miner
+          gpu: modelData.gpu
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          tempWarnC: root.tempWarnC
+          tempAlarmC: root.tempAlarmC
+          busy: root.dataBusy(modelData.miner ? modelData.miner.unit : "")
+          earningsText: root.fleet && root.fleet.revenueReady && modelData.miner && modelData.miner.online
+            ? Format.formatFiat(root.fleet.earningsDayFiat(modelData.miner.hashrate), root.fleet.revenueCurrency) + "/day"
+            : ""
+          extraText: root.fleet && modelData.miner && modelData.miner.online
+            && Number(modelData.miner.xmrigHashrate || 0) > 0
+            ? "XMR " + modelData.miner.xmrigText + "  ·  " + Number(modelData.miner.xmrigShares || 0).toFixed(0)
+              + "/" + Number(modelData.miner.xmrigSharesTotal || 0).toFixed(0) + " shares"
+            : ""
+          // Who holds the pause, why, and since when — from the broker audit
+          // ledger. Shown inline on the row so a stranded hold is visible at
+          // a glance.
+          pausedBy: modelData.miner ? String(modelData.miner.pausedBy || "") : ""
+          pausedReason: modelData.miner ? String(modelData.miner.pausedReason || "") : ""
+          pausedSince: modelData.miner ? String(modelData.miner.pausedSince || "") : ""
+          onToggleRequested: if (root.fleet && modelData.miner) root.fleet.toggle(modelData.miner)
           }
         }
 

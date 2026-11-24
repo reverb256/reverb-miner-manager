@@ -45,6 +45,13 @@ Item {
   // One extra trailing fact on the second line — the krash3 rig's xmrig
   // readout. Empty for peakminer rows.
   property string extraText: ""
+  // Who holds the pause (from the broker audit ledger), why, and when the
+  // hold started. Empty when the user paused it themselves or it is not
+  // paused. Shown inline on the row so a stranded hold is visible at a
+  // glance — no expansion, no tooltip needed.
+  property string pausedBy: ""
+  property string pausedReason: ""
+  property string pausedSince: ""
 
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property bool online: !!miner && miner.online === true
@@ -69,11 +76,13 @@ Item {
   readonly property bool lowHashrate: facts.low
 
   readonly property string stateLabel: root.paused
-    ? "paused"
+    ? (root.pausedBy !== "" ? "paused · " + root.pausedBy : "paused")
     : (root.online ? "active" : (root.unknown ? "unknown" : "inactive"))
   // paused is stated (dim), not flagged: the user did it. A card that is not
   // mining and is not paused — or a host we cannot reach — is the failure.
-  readonly property color stateColor: root.online ? root.foreground : (root.paused ? root.dim : root.urgent)
+  // A hold opened by another actor (borrow-art, game watch) is NOT a user
+  // choice: it uses the urgent colour so a stranded hold stands out.
+  readonly property color stateColor: root.online ? root.foreground : (root.paused ? (root.pausedBy !== "" ? root.urgent : root.dim) : root.urgent)
   readonly property bool stateFlagged: !root.online && !root.paused
 
   readonly property string rateText: root.online
@@ -96,6 +105,25 @@ Item {
     if (value < 90) return Math.round(value) + "s ago"
     if (value < 5400) return Math.round(value / 60) + "m ago"
     return Math.round(value / 3600) + "h ago"
+  }
+
+  // The age of the hold, computed from pausedSince (epoch ms). Empty when
+  // not held by another actor.
+  readonly property string holdAgeText: {
+    if (!root.pausedBy || !root.pausedSince) return ""
+    var ts = Number(root.pausedSince)
+    if (!ts || ts <= 0) return ""
+    var ageSec = (Date.now() - ts) / 1000
+    return "held " + root.ageText(ageSec)
+  }
+
+  // One-line hold detail: who holds it, why, and how long ago. Shown on the
+  // second row only when another actor holds the pause.
+  readonly property string holdDetailText: {
+    if (!root.pausedBy || root.pausedReason === "") return ""
+    var parts = [root.holdAgeText]
+    if (root.pausedReason !== "") parts.push(root.pausedReason)
+    return parts.join("  ·  ")
   }
 
   signal toggleRequested()
@@ -322,6 +350,51 @@ Item {
       }
     }
 
+    // Force-release button: appears only when another actor holds the pause
+    // (pausedBy set). Clicking it calls miner-control force-release to clear
+    // any stranded hold regardless of who owns it.
+    Item {
+      id: forceRelease
+      anchors.right: control.left
+      anchors.rightMargin: Style.space(4)
+      anchors.verticalCenter: parent.verticalCenter
+      visible: !root.unknown && root.controllable && root.pausedBy !== ""
+      readonly property int boxSize: Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
+      implicitWidth: boxSize
+      implicitHeight: boxSize
+
+      BorderSurface {
+        id: forceBox
+        anchors.fill: parent
+        radius: Style.cornerRadius > 0 ? Math.round(forceRelease.boxSize * 0.28) : 0
+        color: root.urgent
+        borderSpec: Border.flat(root.alpha(root.urgent, 0.6), 1)
+        opacity: root.busy ? 0.55 : 1
+
+        Text {
+          anchors.centerIn: parent
+          text: "\u{F0E47}"
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          textFormat: Text.PlainText
+        }
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: if (root.fleet) root.fleet.forceRelease(root.miner)
+        ToolTip {
+          visible: forceBox.containsMouse
+          text: "Force-release hold by " + root.pausedBy
+          + (root.pausedReason !== "" ? " · " + root.pausedReason : "")
+          + (root.pausedSince !== "" ? " · held " + root.ageText((Date.now() - Number(root.pausedSince || 0)) / 1000) : "")
+        }
+      }
+    }
+
     // ---- The readings that only appear when they mean something -------
     // Temperature (urgent only at/above the alarm threshold), power, share
     // throughput, and the row's one extra fact when it has one.
@@ -355,7 +428,11 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         elide: Text.ElideRight
         text: {
-          if (!root.online) return ""
+          if (!root.online) {
+            var parts = []
+            if (root.holdDetailText !== "") parts.push(root.holdDetailText)
+            return parts.join("  ·  ")
+          }
           var parts = []
           if (root.power > 0) parts.push(Format.formatPower(root.power))
           if (root.shareText !== "") parts.push(root.shareText)
@@ -395,6 +472,20 @@ Item {
       lines.push(root.online
         ? root.miner.hashrateText + " · " + Format.formatPower(root.power) + " · " + root.temp.toFixed(0) + "°C"
         : root.stateLabel + (root.paused ? " (deployment scaled to 0)" : ""))
+      // Hold detail from the broker audit ledger: who holds the pause, why,
+      // and since when. Only meaningful when another actor holds it.
+      if (root.pausedBy !== "") {
+        var holdLine = "hold by " + root.pausedBy
+        if (root.pausedReason !== "") holdLine += " · " + root.pausedReason
+        if (root.pausedSince !== "") {
+          var ts = Number(root.pausedSince)
+          if (ts && ts > 0) {
+            var ageSec = (Date.now() - ts) / 1000
+            holdLine += " · held " + root.ageText(ageSec)
+          }
+        }
+        lines.push(holdLine)
+      }
       // Collector facts, when the Windows host's payload carries them: who is
       // on the box, and the SRB window ratio that flags a throttled miner.
       if (String(root.miner.sessionText || "") !== "")

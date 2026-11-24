@@ -90,12 +90,16 @@ UNREACHABLE_MARKERS = (
     "connection reset by peer",
     "tls handshake timeout",
     "network is unreachable",
+    # 5xx from the apiserver means the listener is up but cannot serve.
+    # Seen on the dead VIP/nexus during the 2026-11-23 outage while other
+    # control-planes were healthy; without these the failover never fires.
+    "serviceunavailable",
+    "the server is currently unable to handle the request",
 )
 
 
 def k8s_api_alive(hostport, timeout=K8S_PROBE_TIMEOUT):
-    """True when https://<hostport> answers at all (a 401 counts - it proves
-    an apiserver is listening; a dead one refuses or times out)."""
+    """True when the apiserver can serve requests; 401 means healthy."""
     host, _, port = hostport.partition(":")
     connection = None
     try:
@@ -104,8 +108,9 @@ def k8s_api_alive(hostport, timeout=K8S_PROBE_TIMEOUT):
             context=ssl._create_unverified_context(),
         )
         connection.request("GET", "/readyz")
-        connection.getresponse().read()
-        return True
+        response = connection.getresponse()
+        response.read()
+        return response.status < 500
     except Exception:  # noqa: BLE001 - any failure means "endpoint dead"
         return False
     finally:

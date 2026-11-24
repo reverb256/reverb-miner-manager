@@ -518,6 +518,15 @@ Item {
     else resume(miner)
   }
 
+  // Force-release any hold on this miner's card regardless of who owns it.
+  // Used when a stranded hold (borrow-art, game watch, gone owner) will not
+  // clear through the normal pause/resume path.
+  function forceRelease(miner) {
+    if (!miner) return
+    if (miner.controllable === false) return
+    runAction("force-release", miner)
+  }
+
   // ------------------------------------------------------------- AI control
   // The model servers' privilege boundary, exactly like miner-control is the
   // miners': ai-control takes one action + one workload id and resolves

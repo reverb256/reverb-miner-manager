@@ -12,6 +12,9 @@ definition, and runs the ONE allowed control path:
     miner-pause-broker (mining-k8s gpu-scheduling chart), never kubectl scale.
     stop  = POST /hold    {"gpu", "actor": "omarchy-panel", "reason"}
     start = POST /release {"gpu", "owner": "omarchy-panel"}
+    holds = GET  /holds   (lists all active holds: actor, reason, timestamps)
+    force-release = POST /force-release {"gpu", "actor", "reason"}
+                              (releases ANY hold regardless of owner)
     The broker owns the card: it also evicts / re-admits the resident model
     lane and refuses to resume under another owner's lease. restart is a
     `kubectl rollout restart` (no change to what holds the card); status reads
@@ -43,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fleet import FLEET  # noqa: E402
 
-ACTIONS = ("start", "stop", "restart", "status")
+ACTIONS = ("start", "stop", "restart", "status", "holds", "force-release")
 KUBECONFIG = str(Path.home() / ".kube" / "config")
 
 # --- k8s API endpoint failover -------------------------------------------------
@@ -283,11 +286,29 @@ def broker_control(k8s, action):
         return True, "paused" if action == "stop" else "resuming", ""
     return False, "unknown", f"broker {action} {gpu}: HTTP {code} {payload.get('error', '')}".strip()
 
+def broker_holds():
+    """GET /holds - list all active holds with actor, reason, timestamps."""
+    base = broker_url()
+    code, payload = broker_call(base, "GET", "/holds", None, timeout=10)
+    if code == 200:
+        return True, payload.get("holds", []), ""
+    return False, [], f"broker holds: HTTP {code} {payload.get('error', '')}".strip()
+
+def broker_force_release(gpu, actor, reason):
+    """POST /force-release - release any hold regardless of owner."""
+    base = broker_url()
+    code, payload = broker_call(base, "POST", "/force-release", {
+        "gpu": gpu, "actor": actor, "reason": reason},
+        timeout=BROKER_HOLD_TIMEOUT)
+    if code == 200:
+        return True, payload.get("state", "released"), ""
+    return False, "unknown", f"broker force-release {gpu}: HTTP {code} {payload.get('error', '')}".strip()
+
 
 def build_command(host, unit, action, miner):
     k8s = miner.get("k8s")
     if k8s:
-        if action in ("start", "stop"):
+        if action in ("start", "stop", "holds", "force-release"):
             return None, "broker"
         return build_k8s_command(k8s, action), "k8s"
     # No k3s mapping: monitor-only. The old ssh host-service control path was
@@ -320,6 +341,21 @@ def main():
     env["KUBECONFIG"] = env.get("KUBECONFIG") or KUBECONFIG
 
     if mode == "broker":
+        if args.action == "holds":
+            ok, data, error = broker_holds()
+            print(json.dumps({"ok": ok, "action": "holds", "host": args.host,
+                              "mode": mode, "holds": data, "error": error}))
+            sys.exit(0 if ok else 1)
+        if args.action == "force-release":
+            # Derive the broker GPU id from the k8s deploy name:
+            # peakminer-zephyr-3090 -> zephyr-3090
+            deploy = miner["k8s"]["deploy"]
+            gpu = deploy.replace("peakminer-", "", 1)
+            ok, state, error = broker_force_release(gpu, BROKER_ACTOR, "panel-force-release")
+            print(json.dumps({"ok": ok, "action": "force-release", "host": args.host,
+                              "unit": unit, "gpu": gpu, "mode": mode,
+                              "state": state, "error": error}))
+            sys.exit(0 if ok else 1)
         ok, state, error = broker_control(miner["k8s"], args.action)
         print(json.dumps({"ok": ok, "action": args.action, "host": args.host,
                           "unit": unit, "mode": mode, "state": state, "error": error}))

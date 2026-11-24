@@ -350,6 +350,51 @@ Item {
       }
     }
 
+    // Force-release button: appears only when another actor holds the pause
+    // (pausedBy set). Clicking it calls miner-control force-release to clear
+    // any stranded hold regardless of who owns it.
+    Item {
+      id: forceRelease
+      anchors.right: control.left
+      anchors.rightMargin: Style.space(4)
+      anchors.verticalCenter: parent.verticalCenter
+      visible: !root.unknown && root.controllable && root.pausedBy !== ""
+      readonly property int boxSize: Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
+      implicitWidth: boxSize
+      implicitHeight: boxSize
+
+      BorderSurface {
+        id: forceBox
+        anchors.fill: parent
+        radius: Style.cornerRadius > 0 ? Math.round(forceRelease.boxSize * 0.28) : 0
+        color: root.urgent
+        borderSpec: Border.flat(root.alpha(root.urgent, 0.6), 1)
+        opacity: root.busy ? 0.55 : 1
+
+        Text {
+          anchors.centerIn: parent
+          text: "\u{F0E47}"
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          textFormat: Text.PlainText
+        }
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: if (root.fleet) root.fleet.forceRelease(root.miner)
+        ToolTip {
+          visible: forceBox.containsMouse
+          text: "Force-release hold by " + root.pausedBy
+          + (root.pausedReason !== "" ? " · " + root.pausedReason : "")
+          + (root.pausedSince !== "" ? " · held " + root.ageText((Date.now() - Number(root.pausedSince || 0)) / 1000) : "")
+        }
+      }
+    }
+
     // ---- The readings that only appear when they mean something -------
     // Temperature (urgent only at/above the alarm threshold), power, share
     // throughput, and the row's one extra fact when it has one.

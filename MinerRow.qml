@@ -52,6 +52,9 @@ Item {
   property string pausedBy: ""
   property string pausedReason: ""
   property string pausedSince: ""
+  // Reference to the fleet (Main instance) so the force-release button can
+  // call fleet.forceRelease(). Set by the panel when creating each row.
+  property var fleet: null
 
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property bool online: !!miner && miner.online === true

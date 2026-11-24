@@ -609,6 +609,7 @@ Panel {
           pausedBy: modelData.miner ? String(modelData.miner.pausedBy || "") : ""
           pausedReason: modelData.miner ? String(modelData.miner.pausedReason || "") : ""
           pausedSince: modelData.miner ? String(modelData.miner.pausedSince || "") : ""
+          fleet: root.fleet
           onToggleRequested: if (root.fleet && modelData.miner) root.fleet.toggle(modelData.miner)
           }
         }

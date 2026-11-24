@@ -47,6 +47,20 @@ from __future__ import annotations
 
 import os
 
+# Host-specific addresses are NOT stored here. A tracked file cannot carry the
+# home LAN or tailnet layout (AGENTS.md: no personal details; the leakguard
+# refuses a commit that does), so they come from a local, untracked file:
+#
+#   {"nexus": {"ip": "..."},
+#    "krash2": {"ip": "...", "collector": {"url": "http://.../status.json"}}}
+#
+# Path: $OMARCHY_MINERS_HOSTS or ~/.config/omarchy/miners-hosts.json.
+# Merged field-by-field per host. With no file the fleet still reads correctly
+# wherever ~/.ssh/config names the hosts, because every probe targets `ssh`
+# before `ip`.
+HOSTS_CONFIG_ENV = "OMARCHY_MINERS_HOSTS"
+HOSTS_CONFIG_PATH = "~/.config/omarchy/miners-hosts.json"
+
 # host -> connection facts + configured miners.
 #   local     run systemctl here instead of over ssh
 #   unit      the EXACT systemd unit, verified on the host
@@ -61,7 +75,37 @@ import os
 #   collector {"url", "timeout"}: endpoint facts for source=collector
 #   auxPorts  ports the host's probe reads beyond its row miners (data, like
 #             unit names — never derived from anything else)
-FLEET = {
+def _host_overrides_path() -> str:
+    """Return the local, untracked file holding host-specific addresses."""
+    return os.environ.get(HOSTS_CONFIG_ENV) or os.path.expanduser(HOSTS_CONFIG_PATH)
+
+
+def _load_host_overrides() -> dict:
+    """Read the overrides file; {} when absent or unreadable."""
+    import json
+
+    try:
+        with open(_host_overrides_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _apply_host_overrides(fleet: dict) -> dict:
+    """Merge local host overrides into the fleet table, per host and field."""
+    for host, values in _load_host_overrides().items():
+        if host not in fleet or not isinstance(values, dict):
+            continue
+        for key, value in values.items():
+            if isinstance(value, dict) and isinstance(fleet[host].get(key), dict):
+                fleet[host][key].update(value)
+            else:
+                fleet[host][key] = value
+    return fleet
+
+
+FLEET = _apply_host_overrides({
     "zephyr": {
         "ip": "localhost",
         "local": True,
@@ -88,8 +132,9 @@ FLEET = {
         ],
     },
     "nexus": {
-        "ip": "10.1.1.120",
-        # The ssh alias, not the IP: ~/.ssh/config maps it to the touchless key.
+        # Address lives in the local overrides file (never in this repo).
+        # The ssh alias carries the transport: ~/.ssh/config maps it to the
+        # touchless key.
         "ssh": "nexus",
         "local": False,
         "user": "j_kro",
@@ -106,9 +151,9 @@ FLEET = {
         ],
     },
     "forge": {
-        # Tailnet address since the Omarchy install: LAN :22 refuses and the
-        # old 10.1.1.130 path no longer answers.
-        "ip": "100.85.63.36",
+        # Reached by ssh alias: LAN :22 refuses on this box, so the alias
+        # carries whichever address currently answers (the address itself
+        # lives in the local overrides file, never in this repo).
         "ssh": "forge",
         "local": False,
         "user": "j_kro",
@@ -133,7 +178,6 @@ FLEET = {
         ],
     },
     "krash2": {
-        "ip": "10.1.1.79",
         "ssh": "krash2",
         "local": False,
         "user": "krash",
@@ -143,7 +187,8 @@ FLEET = {
         # before use and never interpolated into a shell, a path, or a unit
         # name. Any collector failure falls back to the ssh probe below.
         "source": "collector",
-        "collector": {"url": "http://10.1.1.79:9700/status.json", "timeout": 2.5},
+        # Collector endpoint: host-specific, from the local overrides file.
+        # Declared so a payload's ports are checked against a known set.
         # Monitor-only: the collector is report-only by contract and this box's
         # NSSM unit is a host-side fact the panel must not offer a control for.
         "control": "none",
@@ -157,7 +202,6 @@ FLEET = {
         ],
     },
     "krash3": {
-        "ip": "10.1.1.150",
         "ssh": "krash3",
         "local": False,
         "user": "j_kro",
@@ -169,7 +213,7 @@ FLEET = {
         # Read-only collector first (same rules as krash2), ssh read as the
         # fallback.
         "source": "collector",
-        "collector": {"url": "http://10.1.1.150:9700/status.json", "timeout": 2.5},
+        # Collector endpoint: host-specific, from the local overrides file.
         # The bundled CPU xmrig's API port: the probe reads it over ssh today,
         # and the collector carries it verbatim as miners."12000". Declared so
         # a collector payload's ports are checked against a known set.
@@ -185,7 +229,7 @@ FLEET = {
             },
         ],
     },
-}
+})
 
 
 # Same mux options as poll.py: every bar on every monitor runs its own copy,
@@ -368,13 +412,14 @@ AI_WORKLOADS = {
         "ns": "mining", "deploy": "llama-nexus-3060ti",
         "host": "nexus", "gpu": "RTX 3060 Ti",
         "label": "llama.cpp · 3060 Ti", "kind": "llm",
-        # This card is ARBITRATED by the pause machinery (miner-pause-watchdog,
-        # ns mining): the miner and this member cannot share the card, the
-        # miner wins, and a member scaled up while peakminer-nexus-3060ti runs
-        # is force-scaled back to 0 within one 30 s sweep (reason=miner-running,
-        # seen 2026-10-16). Not a plugin rule — the panel only says so.
-        "hint": "arbitrated card: the pause machinery scales this back to 0 "
-                "while peakminer-nexus-3060ti runs (miner wins)",
+        # This card is arbitrated by the pause machinery (miner-pause-watchdog,
+        # ns mining): the miner wins contention, and a member scaled up while
+        # peakminer-nexus-3060ti runs is force-scaled back to 0 within one
+        # 30 s sweep (reason=miner-running, seen 2026-10-16). Not a plugin
+        # rule — the panel only says so.
+        "hint": "arbitrated card: the miner wins contention; the pause "
+                "machinery force-scales llama back to 0 while "
+                "peakminer-nexus-3060ti runs",
     },
     # The 3090 hosts two llama.cpp variants (the pq2 quant is the second).
     # One card: they share a switch group, so the panel starts the picked
@@ -403,6 +448,45 @@ AI_WORKLOADS = {
         "host": "zephyr", "gpu": "RTX 3090",
         "label": "ComfyUI", "kind": "image",
         "probe": {"host": "zephyr", "name": "ComfyUI"},
+    },
+    # Live in k3s ns `mining` but not controlled from the panel (no probe,
+    # no switch group, no host/gpu pin). Read-only rows so they are visible
+    # alongside the managed workloads instead of being invisible.
+    "llama-zephyr-3060ti": {
+        "ns": "mining", "deploy": "llama-zephyr-3060ti",
+        "host": "zephyr", "gpu": "RTX 3060 Ti",
+        "label": "llama.cpp · 3060 ti", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
+    },
+    "llama-sentry-5600xt-embed": {
+        "ns": "mining", "deploy": "llama-sentry-5600xt-embed",
+        "host": "sentry", "gpu": "RX 5600/5700 (Navi 10)",
+        "label": "llama.cpp · embed (sentry)", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
+    },
+    "llama-sentry-5600xt-rerank": {
+        "ns": "mining", "deploy": "llama-sentry-5600xt-rerank",
+        "host": "sentry", "gpu": "RX 5600/5700 (Navi 10)",
+        "label": "llama.cpp · rerank (sentry)", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
+    },
+    "fleet-llm-router": {
+        "ns": "mining", "deploy": "fleet-llm-router",
+        "host": "", "gpu": "",
+        "label": "fleet-llm-router", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
+    },
+    "music-site": {
+        "ns": "mining", "deploy": "music-site",
+        "host": "", "gpu": "",
+        "label": "music-site", "kind": "audio",
+        "hint": "live in k3s; not panel-controlled",
+    },
+    "sunolocal-source": {
+        "ns": "mining", "deploy": "sunolocal-source",
+        "host": "", "gpu": "",
+        "label": "sunolocal-source", "kind": "audio",
+        "hint": "live in k3s; not panel-controlled",
     },
 }
 

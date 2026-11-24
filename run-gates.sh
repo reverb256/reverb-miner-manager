@@ -5,6 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 rm -rf __pycache__
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export WAYLAND_DISPLAY=wayland-1
+export MINERS_NO_CACHE=1
 
 printf 'G1  entrypoint exists      : '
 python3 -c "import json,os;m=json.load(open('manifest.json'));print(os.path.exists(m['entryPoints']['barWidget']))"
@@ -191,21 +192,28 @@ for name in ('poll.py', 'gpu.py'):
 print('ok' if not bad else 'FAIL:' + ','.join(bad))
 PY
 
-# G29: the panel is ONE pane that fits the screen — no Flickable, no scrollbar,
-# and one row per configured miner drawn from the merged rows list. Regression
-# lock: the panel used to stack a per-GPU list on top of a per-miner list and
-# needed a Flickable+ScrollBar to be readable at all.
-printf 'G29 single pane, no scroll: '
+# G29: the panel is ONE pane with a single scroll container around the whole
+# row list, and one row per configured miner drawn from the merged rows list.
+# The 2026-11-23 redesign (#13) made that pane scroll as a unit; what must NOT
+# come back is the old shape — a per-GPU list stacked on a per-miner list, each
+# with its own scrollbar. So: exactly one Flickable in Panel.qml, no
+# ScrollBar/ScrollView/contentY anywhere, and the rows model stays the source.
+printf 'G29 single scrollable pane: '
 python3 - <<'PY'
 import glob
 bad = []
+scroll_containers = 0
 for path in ['Panel.qml', 'MinerRow.qml', 'BarWidget.qml'] + sorted(glob.glob('components/*.qml')):
-    # Comments may discuss the old scrolling design; only real code counts.
+    # Comments may discuss the scrolling design; only real code counts.
     lines = [line.split('//')[0] for line in open(path).read().splitlines()]
     source = '\n'.join(lines)
-    for token in ('Flickable', 'ScrollBar', 'ScrollView', 'contentY', 'flickableDirection'):
+    if path == 'Panel.qml':
+        scroll_containers = source.count('Flickable {')
+    for token in ('ScrollBar', 'ScrollView', 'contentY', 'flickableDirection'):
         if token in source:
             bad.append(path + ':' + token)
+if scroll_containers != 1:
+    bad.append(f'panel:scroll-containers={scroll_containers}')
 panel = open('Panel.qml').read()
 if 'model: root.rows' not in panel or 'MinerRow {' not in panel:
     bad.append('panel:not-one-row-per-miner')

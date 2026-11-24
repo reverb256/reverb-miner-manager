@@ -358,8 +358,11 @@ Item {
     // any stranded hold regardless of who owns it.
     Item {
       id: forceRelease
-      anchors.right: control.left
-      anchors.rightMargin: Style.space(4)
+      // `control` lives inside `headline`, so it is not a valid anchor target
+      // from here. Both sit at the parent's right edge, so reserve the
+      // control's width plus a gap and anchor to the parent instead.
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(4) + Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
       anchors.verticalCenter: parent.verticalCenter
       visible: !root.unknown && root.controllable && root.pausedBy !== ""
       readonly property int boxSize: Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))

@@ -86,12 +86,27 @@ UNREACHABLE_MARKERS = (
     "connection reset by peer",
     "tls handshake timeout",
     "network is unreachable",
+    # An apiserver that is up as a TCP/TLS listener but cannot serve requests
+    # answers `Error from server (ServiceUnavailable)`. Seen on the dead VIP
+    # and nexus during the 2026-11-23 outage while sentry/forge were healthy.
+    # Without this marker run_k8s returns that error directly and never tries
+    # the peers, so every miner reads `state: unknown`.
+    "serviceunavailable",
+    "the server is currently unable to handle the request",
 )
 
 
 def k8s_api_alive(hostport, timeout=K8S_PROBE_TIMEOUT):
-    """True when https://<hostport> answers at all (a 401 counts - it proves
-    an apiserver is listening; a dead one refuses or times out)."""
+    """True when the apiserver at <hostport> can actually serve requests.
+
+    401 is the healthy answer for an unauthenticated /readyz probe: it proves
+    the apiserver is live. A 5xx is NOT alive — during the 2026-11-23 nexus
+    outage the dead VIP and nexus both answered TLS with 503 ServiceUnavailable,
+    and the old "any HTTP response counts" probe kept selecting them, so every
+    panel pause/resume read `state: unknown` even though sentry and forge were
+    serving. Any status below 500 (including 401/403) means the API is up;
+    5xx, connection failures and timeouts mean try the next peer.
+    """
     host, _, port = hostport.partition(":")
     connection = None
     try:
@@ -100,8 +115,9 @@ def k8s_api_alive(hostport, timeout=K8S_PROBE_TIMEOUT):
             context=ssl._create_unverified_context(),
         )
         connection.request("GET", "/readyz")
-        connection.getresponse().read()
-        return True
+        response = connection.getresponse()
+        response.read()
+        return response.status < 500
     except Exception:  # noqa: BLE001 - any failure means "endpoint dead"
         return False
     finally:

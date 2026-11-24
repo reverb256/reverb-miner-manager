@@ -385,12 +385,14 @@ Item {
       }
 
       MouseArea {
+        id: forceMouse
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: if (root.fleet) root.fleet.forceRelease(root.miner)
-        ToolTip {
-          visible: forceBox.containsMouse
+        PanelToolTip {
+          visible: forceMouse.containsMouse
+          fontFamily: root.fontFamily
           text: "Force-release hold by " + root.pausedBy
           + (root.pausedReason !== "" ? " · " + root.pausedReason : "")
           + (root.pausedSince !== "" ? " · held " + root.ageText((Date.now() - Number(root.pausedSince || 0)) / 1000) : "")

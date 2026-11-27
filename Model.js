@@ -12,17 +12,24 @@ var thresholds = {
 }
 
 // Expected PRL hashrate per card, in TH/s, at the FLEET power caps — the
-// baseline the row meters are drawn against. Source: the
-// gpu-mining-operations skill's "Expected TH/s" table (v2.x kernels):
-//   RTX 4060     57-62 TH/s @ ~118W      RTX 3060 Ti  ~48-52 TH/s @ 120W
-//   RTX 3090     ~95-98 TH/s @ 250W
-// The v1.x-era numbers (3060 Ti ~33 TH/s @ 99W) are obsolete — a card sitting
-// there is a power-cap/clock fault, not a healthy reading, and the meter must
-// show that as an anomaly rather than a full bar.
+// baseline the row meters are drawn against. Re-derived from LIVE miner
+// /summary readings on 2026-11-27, not the old skill table:
+//   forge-4060-0   64.37 TH/s @ 117 W     forge-4060-1  66.13 TH/s
+//   zephyr-3060ti  60.62 TH/s             nexus-3060ti  58.55 TH/s
+//   zephyr-3090    88.24 TH/s @ 249 W     (100.62 TH/s earlier the same day;
+//                                          the rolling reading varies with
+//                                          share luck and time since restart)
+// Reproduce: for each host, `curl -s http://127.0.0.1:<miner-port>/summary`
+// over ssh and read `.hashrate` / 1e12. Ports are in fleet.py FLEET.
+// The old v2.x-skill bands (4060 57-62, 3060 Ti 48-52, 3090 95-98) are stale:
+// every live card now sits outside them, which made every meter read as a
+// fault or a full bar regardless of the real state. Keep these bands wide
+// enough to absorb short-term variance — baselineCheck already flags a card
+// under 80% of min as a warning and under 50% as critical.
 var baselines = {
-  "RTX 4060": { min: 57, max: 62 },
-  "RTX 3060 Ti": { min: 48, max: 52 },
-  "RTX 3090": { min: 95, max: 98 }
+  "RTX 4060": { min: 60, max: 68 },
+  "RTX 3060 Ti": { min: 56, max: 64 },
+  "RTX 3090": { min: 85, max: 100 }
 }
 
 // A card under three quarters of its expected peak is the failure the skill

@@ -15,6 +15,9 @@
 #     2026-10-28 while `lint` and `netpol-check` were still pending;
 #   - every check run on that SHA (latest per name, excluding this workflow's
 #     own check suites) is completed and success / skipped / neutral;
+#   - `cancelled` is not a verdict: a superseded attempt is dropped by the
+#     latest-per-identity selection above. A cancelled row with no later attempt
+#     is pending (exit 0), never a refusal — a force-push must not poison the head;
 #   - every commit status is `success` (pending means wait, anything else is a refusal);
 #   - any REQUIRED_CHECKS names exist and passed;
 #   - the PR is open, not a draft, from this repo (no forks), MERGEABLE, and
@@ -163,17 +166,21 @@ jobs:
           WRUNS=$(gh api --paginate "repos/$GH_REPO/actions/runs?head_sha=$SHA&per_page=100" --jq '.workflow_runs[]' | jq -s .)
           SELF_SUITES=$(jq -c --arg p "$SELF_PATH" '[.[] | select(.path == $p) | .check_suite_id]' <<<"$WRUNS")
           OTHER=$(jq --arg p "$SELF_PATH" '[.[] | select(.path != $p)] | group_by(.workflow_id) | map(max_by(.id))' <<<"$WRUNS")
-                    W_PENDING=$(jq -r '[.[] | select(.status != "completed") | "\(.name)=\(.status)"] | join(", ")' <<<"$OTHER")
-          W_FAILED=$(jq -r '[.[] | select(.status == "completed" and (.conclusion | IN("success","neutral","skipped") | not)) | "\(.name)=\(.conclusion)"] | join(", ")' <<<"$OTHER")
+          # A cancelled row is not a verdict. group_by/max_by above already
+          # dropped older attempts, so a cancelled row here has no successor:
+          # wait (exit 0) instead of refusing until the replacement run lands.
+          W_PENDING=$(jq -r '[.[] | select(.status != "completed" or .conclusion == "cancelled") | "\(.name)=\(.conclusion // .status)"] | join(", ")' <<<"$OTHER")
+          W_FAILED=$(jq -r '[.[] | select(.status == "completed" and (.conclusion | IN("success","neutral","skipped","cancelled") | not)) | "\(.name)=\(.conclusion)"] | join(", ")' <<<"$OTHER")
 
           # 2. Check runs on the head SHA: latest per name, minus this workflow's suites.
           RUNS=$(gh api --paginate "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" --jq '.check_runs[]' | jq -s .)
           LATEST=$(jq --argjson self "$SELF_SUITES" '[.[] | select((.check_suite.id | IN($self[])) | not)] | group_by(.name) | map(max_by(.id))' <<<"$RUNS")
-          C_PENDING=$(jq -r '[.[] | select(.status != "completed") | "\(.name)=\(.status)"] | join(", ")' <<<"$LATEST")
-          C_FAILED=$(jq -r '[.[] | select(.status == "completed" and (.conclusion | IN("success","neutral","skipped") | not)) | "\(.name)=\(.conclusion)"] | join(", ")' <<<"$LATEST")
+          C_PENDING=$(jq -r '[.[] | select(.status != "completed" or .conclusion == "cancelled") | "\(.name)=\(.conclusion // .status)"] | join(", ")' <<<"$LATEST")
+          C_FAILED=$(jq -r '[.[] | select(.status == "completed" and (.conclusion | IN("success","neutral","skipped","cancelled") | not)) | "\(.name)=\(.conclusion)"] | join(", ")' <<<"$LATEST")
 
-          # 3. Commit statuses (latest per context).
-          STATUSES=$(gh api "repos/$GH_REPO/commits/$SHA/status" --jq '.statuses')
+          # 3. Commit statuses (latest per context). Paginate: a failure beyond
+          # the first page otherwise reads as green.
+          STATUSES=$(gh api --paginate "repos/$GH_REPO/commits/$SHA/status" --jq '.statuses[]' | jq -s .)
           S_PENDING=$(jq -r '[.[] | select(.state == "pending") | .context] | join(", ")' <<<"$STATUSES")
           S_FAILED=$(jq -r '[.[] | select(.state == "failure" or .state == "error") | "\(.context)=\(.state)"] | join(", ")' <<<"$STATUSES")
 

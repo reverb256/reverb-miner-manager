@@ -507,6 +507,10 @@ def parse_llama_server(host, probe, section):
     if healthy and name:
         models.append({
             "id": name,
+            # The server says which FILE it actually loaded. The panel uses
+            # this to mark the matching on-disk row; no name guessing.
+            "file": _basename(model_path),
+            "alias": str((props or {}).get("model_alias") or ""),
             "quant": quant_of(name),
             "context": n_ctx,
             "loaded": True,
@@ -526,17 +530,26 @@ def parse_llama_server(host, probe, section):
 def parse_llama_swap(host, probe, section):
     running = _parse_json(_sub(section, "RUNNING"))
     catalog = _parse_json(_sub(section, "MODELS"))
-    loaded_ids = []
+    loaded = []
     if isinstance(running, dict):
         for item in running.get("running") or []:
             if isinstance(item, dict):
-                loaded_ids.append(str(item.get("model") or item.get("id") or item.get("name") or ""))
+                model_id = str(item.get("model") or item.get("id") or item.get("name") or "")
+                # llama-swap publishes the rendered server command in /running.
+                # Its `-m` argument is the authoritative loaded weights file:
+                # the catalog id is only an alias and cannot be substring-
+                # matched to the filename reliably (bonsai2.5-27b-ptq1-mtp
+                # vs Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf).
+                cmd = str(item.get("cmd") or "")
+                path_match = re.search(r"(?:^|\s)-m\s+(\S+)", cmd)
+                loaded.append((model_id, _basename(path_match.group(1)) if path_match else ""))
             elif item:
-                loaded_ids.append(str(item))
+                loaded.append((str(item), ""))
     elif isinstance(running, list):
         for item in running:
-            loaded_ids.append(str(item.get("model") if isinstance(item, dict) else item))
-    loaded_ids = [item for item in loaded_ids if item]
+            loaded.append((str(item.get("model") if isinstance(item, dict) else item), ""))
+    loaded = [(model_id, path) for model_id, path in loaded if model_id]
+    loaded_ids = [model_id for model_id, _path in loaded]
     catalog_ids = []
     if isinstance(catalog, dict):
         catalog_ids = [str(entry.get("id", "")) for entry in catalog.get("data") or []]
@@ -547,9 +560,11 @@ def parse_llama_swap(host, probe, section):
         "health": bool(health),
         "state": "loaded" if loaded_ids else ("idle" if health else "down"),
         "loadedCount": len(loaded_ids), "catalogCount": len(catalog_ids),
-        "models": [{"id": model_id, "quant": quant_of(model_id), "context": None,
-                    "loaded": True, "slots": None, "slotsProcessing": None}
-                   for model_id in loaded_ids],
+        "models": [
+            {"id": model_id, "file": path, "quant": quant_of(model_id), "context": None,
+             "loaded": True, "slots": None, "slotsProcessing": None}
+            for model_id, path in loaded
+        ],
         "error": "" if health else "no response",
     }
 
@@ -801,18 +816,34 @@ def _norm(text):
 
 
 def _loaded_marks(models, workloads):
-    """Mark disk files whose model is currently loaded (same host only)."""
+    """Mark disk files whose model is currently loaded (same host only).
+
+    Prefer the loaded WEIGHTS FILE the server itself reported (`-m` in
+    llama-swap's /running or `model_path` in llama-server's /props). The old
+    substring guess matched aliases to the wrong quant — on the 3090 the
+    active PTQ1 file read as unloaded while retired PQ2 files looked
+    plausible. Keep the normalized-id match only as a fallback for probes
+    that cannot report a path (Ollama / LM Studio).
+    """
     loaded_by_host = {}
     for workload in workloads.get("llm", []):
         for model in workload.get("models") or []:
-            if model.get("loaded"):
-                loaded_by_host.setdefault(workload["host"], []).append(model["id"])
+            if not model.get("loaded"):
+                continue
+            loaded_by_host.setdefault(workload["host"], []).append({
+                "id": str(model.get("id") or ""),
+                "file": str(model.get("file") or ""),
+            })
     for entry in models:
         entry["loaded"] = False
         candidates = loaded_by_host.get(entry["host"]) or []
+        if any(candidate["file"] and candidate["file"] == entry["name"]
+               for candidate in candidates):
+            entry["loaded"] = True
+            continue
         name_norm = _norm(entry["name"])
-        for model_id in candidates:
-            model_norm = _norm(model_id)
+        for candidate in candidates:
+            model_norm = _norm(candidate["id"])
             if len(model_norm) < 8:
                 continue
             if model_norm in name_norm or name_norm in model_norm:

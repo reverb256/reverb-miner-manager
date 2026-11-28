@@ -11,10 +11,14 @@ definition, and runs the ONE allowed control path:
   * k3s miners (every Linux miner): pause/resume go through the
     miner-pause-broker (mining-k8s gpu-scheduling chart), never kubectl scale.
     stop  = POST /hold    {"gpu", "actor": "omarchy-panel", "reason"}
-    start = POST /release {"gpu", "owner": "omarchy-panel"}
+    start = POST /start   {"gpu", "actor": "omarchy-panel"}
+                              (actor-scoped: resumes only a pause this actor
+                               owns and defers to another actor's hold; use
+                               force-release for a genuine override)
     holds = GET  /holds   (lists all active holds: actor, reason, timestamps)
     force-release = POST /force-release {"gpu", "actor", "reason"}
-                              (releases ANY hold regardless of owner)
+                              (unconditional override: clears ANY hold,
+                               including one owned by another actor)
     The broker owns the card: it also evicts / re-admits the resident model
     lane and refuses to resume under another owner's lease. restart is a
     `kubectl rollout restart` (no change to what holds the card); status reads
@@ -268,8 +272,9 @@ def broker_gpu(base, deploy):
 
 
 def broker_control(k8s, action):
-    """stop -> /hold, start -> /start (reconcile_start, resumes regardless
-    of who paused). Returns (ok, state, error)."""
+    """stop -> /hold, start -> /start (actor-scoped reconcile_start: resumes
+    only a broker-owned pause, defers to another owner's hold). Returns
+    (ok, state, error)."""
     base = broker_url()
     gpu = broker_gpu(base, k8s["deploy"])
     if action == "stop":

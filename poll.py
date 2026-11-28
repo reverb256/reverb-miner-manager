@@ -1025,6 +1025,14 @@ def fetch_broker_audit():
 # one-line edit instead of a silent empty panel.
 AUDIT_PAUSE_EVENTS = ("pause", "hold", "preempt")
 AUDIT_TERMINAL_EVENTS = ("release", "force-release", "resume", "hold-expired")
+# The broker/watchdog sweep a lease every 30 s, and an audit write happens
+# after the deployment is back. A real terminal row can therefore land a few
+# seconds AFTER the nominal expiry. Without a grace window the panel emitted
+# an inferred resume at the same instant the producer was about to write the
+# real one, then showed both rows for the same pause (forge, 2026-11-28).
+# 120 s is four watchdog sweeps: long enough for the producer, short enough
+# that a genuinely missing terminal is still visible as inferred.
+AUDIT_RESUME_GRACE_SECONDS = 120.0
 _AUDIT_LABELS = {
     "pause": "paused for inference",
     "hold": "held",
@@ -1105,9 +1113,13 @@ def _inferred_resumes(entries, now):
     """One inferred resume per TTL pause episode with no terminal event.
 
     Consecutive pauses closer together than the lease TTL are one episode
-    (the requester renewed the lease); the expiry that matters is the last
-    one. Holds without a TTL are never inferred — those are human decisions
-    and only a real release can end them.
+    (the requester renews the lease); the expiry that matters is the last
+    one. A terminal row is accepted through `AUDIT_RESUME_GRACE_SECONDS`
+    after the nominal expiry, because the producer writes it only after the
+    deployment is restored. The panel waits out that grace too, so it never
+    shows an inference that the broker is about to replace with a fact.
+    Holds without a TTL are never inferred — those are human decisions and
+    only a real release can end them.
     """
     by_gpu: dict[str, list] = {}
     for entry in entries:
@@ -1121,6 +1133,11 @@ def _inferred_resumes(entries, now):
         terminals = sorted(_audit_epoch(e) for e in entries
                            if str(e.get("gpu") or "") == gpu
                            and str(e.get("event") or "") in AUDIT_TERMINAL_EVENTS)
+
+        def episode_closed(episode_start, expiry):
+            cutoff = expiry + AUDIT_RESUME_GRACE_SECONDS
+            return any(episode_start <= t <= cutoff for t in terminals)
+
         start = end = 0.0
         last = None
         for entry in pauses:
@@ -1130,10 +1147,14 @@ def _inferred_resumes(entries, now):
                 end = max(end, expiry)
                 last = entry
                 continue
-            if last is not None and end <= now and not any(start <= t <= end for t in terminals):
+            if (last is not None and end > 0
+                    and end + AUDIT_RESUME_GRACE_SECONDS <= now
+                    and not episode_closed(start, end)):
                 out.append(_synthetic_resume(last, gpu, end))
             start, end, last = epoch, expiry, entry
-        if last is not None and end > 0 and end <= now and not any(start <= t <= end for t in terminals):
+        if (last is not None and end > 0
+                and end + AUDIT_RESUME_GRACE_SECONDS <= now
+                and not episode_closed(start, end)):
             out.append(_synthetic_resume(last, gpu, end))
     return out
 

@@ -622,9 +622,10 @@ fi
 
 # G40: pause/resume history contract. The broker serves {"events":[...]} with
 # an `event` key; no terminal resume is audited, so the poller must derive one
-# from the lease TTL and mark it inferred. A pause with a real release must
-# NOT get a second, inferred resume — that was the false "stuck" diagnosis on
-# forge on 2026-11-28.
+# from the lease TTL and mark it inferred, but only after a grace window in
+# which the producer can still write the real row. A pause with a real release
+# (including one a few seconds AFTER expiry) must NOT get a second, inferred
+# resume — that was the false "stuck" diagnosis on forge on 2026-11-28.
 printf 'G40 audit history       : '
 python3 - <<'PY'
 import importlib.machinery
@@ -648,18 +649,25 @@ poll = importlib.util.module_from_spec(spec)
 loader.exec_module(poll)
 
 events = json.load(open("fixtures/broker-audit.json", encoding="utf-8"))["events"]
-resumed = poll._inferred_resumes(events, 1795876600.0)
+resumed = poll._inferred_resumes(events, 1795876700.0)
 if len(resumed) != 1:
     problems.append("inferred-count=%d" % len(resumed))
 elif (resumed[0]["gpu"] != "forge-4060-0"
       or resumed[0]["epochMs"] != 1795876520671
       or not resumed[0]["inferred"]):
     problems.append("inferred-row=%r" % resumed[0])
+# Wait out the producer's grace window, and never duplicate a terminal row
+# that landed a few seconds after the lease expired (forge-4060-2).
+if poll._inferred_resumes(events, 1795876320.0):
+    problems.append("inferred-before-grace=%r" % poll._inferred_resumes(events, 1795876320.0))
+late = poll._inferred_resumes(events, 1795876700.0)
+if any(v["gpu"] == "forge-4060-2" for v in late):
+    problems.append("late-terminal-duplicated=%r" % late)
 view = poll._audit_view(events[1])
 if view["event"] != "pause" or "lease 300s" not in view["reason"]:
     problems.append("view=%r" % view)
 if poll._audit_view(events[0])["inferred"]:
     problems.append("hold-was-inferred")
-print("ok (1 inferred resume, TTL reason, hold untouched)"
+print("ok (1 inferred resume after grace, TTL reason, late terminal and hold untouched)"
       if not problems else "FAIL:" + "; ".join(problems))
 PY

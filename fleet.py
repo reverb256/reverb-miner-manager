@@ -286,9 +286,8 @@ GPU_FLEET = {
             {"path": "~/.cache/huggingface/hub", "depth": 4},
         ],
         "workloads": [
-            # The one loopback endpoint that fans out to every locally
-            # reachable model server (llama-swap `peers`; pair-aggregator).
-            {"type": "llama_swap", "name": "PAIR aggregator", "kind": "llm", "port": 1235},
+            # PAIR aggregator (loopback:1235) is RETIRED: fleetrouter is the
+            # local router now (issue #18). Do not re-add a probe for it.
             # The k3s llama-zephyr-3090 pod's in-pod llama-swap.
             {"type": "llama_swap", "name": "llama-zephyr-3090", "kind": "llm", "port": 21590},
             # k3s ComfyUI on the 3090 (NodePort published on every node).
@@ -309,11 +308,9 @@ GPU_FLEET = {
         "user": "j_kro",
         "models": [
             {"path": "~/models", "depth": 3},
-            {"path": "~/.lmstudio/models", "depth": 4},
         ],
         "workloads": [
-            # LM Studio server managed by the llmster pod (hostNetwork).
-            {"type": "lmstudio", "name": "LM Studio (llmster)", "kind": "llm", "port": 1235},
+            # LM Studio / llmster (loopback:1235) are RETIRED (issue #18).
             {"type": "ollama", "name": "ollama", "kind": "llm", "port": 11434},
         ],
     },
@@ -331,7 +328,6 @@ GPU_FLEET = {
             {"type": "llama_server", "name": "llama-forge-4060-0", "kind": "llm", "port": 21582},
             {"type": "llama_server", "name": "llama-forge-4060-1", "kind": "llm", "port": 21583},
             {"type": "llama_server", "name": "llama-forge-5700xt", "kind": "llm", "port": 21580},
-            {"type": "lmstudio", "name": "LM Studio (llmster)", "kind": "llm", "port": 1235},
             {"type": "ollama", "name": "ollama", "kind": "llm", "port": 11434},
         ],
     },
@@ -408,6 +404,12 @@ AI_WORKLOADS = {
         "label": "llama.cpp · RX 5700 XT (Vulkan)", "kind": "llm",
         "probe": {"host": "forge", "name": "llama-forge-5700xt"},
     },
+    "llama-forge-5700xt-1": {
+        "ns": "mining", "deploy": "llama-forge-5700xt-1",
+        "host": "forge", "gpu": "RX 5600/5700 (Navi 10)",
+        "label": "llama.cpp · RX 5700 XT #2 (Vulkan)", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
+    },
     "llama-nexus-3060ti": {
         "ns": "mining", "deploy": "llama-nexus-3060ti",
         "host": "nexus", "gpu": "RTX 3060 Ti",
@@ -420,6 +422,12 @@ AI_WORKLOADS = {
         "hint": "arbitrated card: the miner wins contention; the pause "
                 "machinery force-scales llama back to 0 while "
                 "peakminer-nexus-3060ti runs",
+    },
+    "llama-nexus-cpu": {
+        "ns": "mining", "deploy": "llama-nexus-cpu",
+        "host": "nexus", "gpu": "",
+        "label": "llama.cpp · nexus CPU", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
     },
     # The 3090 hosts two llama.cpp variants (the pq2 quant is the second).
     # One card: they share a switch group, so the panel starts the picked
@@ -456,6 +464,12 @@ AI_WORKLOADS = {
         "ns": "mining", "deploy": "llama-zephyr-3060ti",
         "host": "zephyr", "gpu": "RTX 3060 Ti",
         "label": "llama.cpp · 3060 ti", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
+    },
+    "llama-sentry-5600xt-chat": {
+        "ns": "mining", "deploy": "llama-sentry-5600xt-chat",
+        "host": "sentry", "gpu": "RX 5600/5700 (Navi 10)",
+        "label": "llama.cpp · chat (sentry)", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
     },
     "llama-sentry-5600xt-embed": {

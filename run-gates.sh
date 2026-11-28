@@ -607,3 +607,15 @@ if ai.switch_plan('comfyui-zephyr', ai.AI_WORKLOADS['comfyui-zephyr']) is not No
 print("ok (siblings stopped first, then the pick; non-group refused)"
       if not failures else "FAIL:" + "; ".join(failures))
 PY
+
+# G39: registry ↔ live k3s reconciliation (read-only). Every AI_WORKLOADS row
+# must have a live Deployment in ns `mining`, every live GPU/AI Deployment must
+# have a row, and no retired PAIR/LM Studio probe may survive in GPU_FLEET.
+# Exit 2 (API unreachable) is UNKNOWN, never a pass: a gate cannot certify
+# reconciliation against a cluster it did not read.
+printf 'G39 live reconcile      : '
+if reconcile_out="$(python3 reconcile.py 2>&1)"; then
+  printf '%s\n' "$reconcile_out"
+else
+  printf 'FAIL (rc=%s): %s\n' "$?" "$reconcile_out"
+fi

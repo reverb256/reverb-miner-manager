@@ -223,10 +223,29 @@ figures stay per-coin; the price caption lists both pool rates.
   systemd / NSSM)
 - **`components/`** — `SummaryStrip`, `CollapseLine`, `WorkloadRow`,
   `ModelRow`, `SectionLabel`, plus the existing `ErrorBanner` / `StatPill`
-- **`run-gates.sh`** — Plugin gates (G1–G32; G29 locks the single-pane,
+- **`run-gates.sh`** — Plugin gates (G1–G39; G29 locks the single-pane,
   no-scroll layout; G30–G32 lock the read-only Windows collector — monitor-only
   rows, fixture equivalence between the collector and ssh transports, and
-  hostile-payload rejection)
+  hostile-payload rejection; G39 locks the live registry reconciliation)
+
+### Registry reconciliation
+
+`fleet.py` is hand-maintained data. `reconcile.py` compares it with the live
+namespace `mining`: every `AI_WORKLOADS` row must have a Deployment, every
+live llama/image/audio Deployment must have a row, and retired local-client
+probes (PAIR aggregator, LM Studio / llmster) must be absent. Fleetrouter is
+the local router now. The check is strictly read-only — it reuses the poller's
+single `kubectl get deploy` and exits `0` clean, `1` on drift, `2` when the
+API is unreachable (unknown, never a pass). G39 runs it in `run-gates.sh`.
+
+When a new GPU workload lands in mining-k8s, add it to `AI_WORKLOADS` as a
+read-only row (host, GPU, label, kind) so the panel shows it and the gate
+stays green. Do not silence the gate by widening the ignore list.
+
+An hourly OpenCode automation also runs the read-only check and sends a drift
+report only when the answer changes; it currently points at the issue-#18
+worktree (`~/Work/Projects/worktrees/omarchy-miners-16-reconcile`). Repoint it
+if that worktree is removed after merge.
 
 ### Polling budget
 

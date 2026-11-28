@@ -133,8 +133,11 @@ Item {
     anchors.verticalCenter: parent.verticalCenter
     anchors.leftMargin: Style.space(10)
     anchors.rightMargin: Style.space(10)
+    // The controls are `controlsLane` (declared below); naming a row that no
+    // longer exists made this binding throw a ReferenceError on every
+    // evaluation, so the row's height never resolved from its own content.
     implicitHeight: Math.max(statePill.implicitHeight, nameText.implicitHeight,
-                             controlsRow.implicitHeight)
+                             controlsLane.implicitHeight)
 
     BorderSurface {
       id: statePill

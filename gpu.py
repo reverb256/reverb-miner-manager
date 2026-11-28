@@ -35,6 +35,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -248,6 +249,24 @@ def _linux_script(config, include_models):
     return "\n".join(parts)
 
 
+def _llama_swap_slot_script(port, model_ids):
+    """The second-pass curls: one `@SECT:SSLOT<n>` per running model.
+
+    A model id is URL-quoted (`peer/model` is legal), and llama-swap is asked
+    rather than the upstream port so the answer survives a port change in the
+    rendered command.
+    """
+    parts = []
+    for index, model_id in enumerate(model_ids):
+        parts.append(f'echo "@SECT:SSLOT{index}"')
+        parts.append(
+            f'curl -s --connect-timeout 1 --max-time 2 '
+            f'"http://127.0.0.1:{port}/upstream/{quote(str(model_id), safe='')}/slots" 2>/dev/null'
+        )
+        parts.append('echo ""')
+    return "\n".join(parts)
+
+
 def _windows_script(config):
     """The Windows probe: one cmd /c chain (ssh runs PowerShell there).
 
@@ -276,13 +295,8 @@ def _windows_script(config):
     return f'cmd /c "{script}"'
 
 
-def _run_probe(name, config, include_models):
-    """Run one host's probe; returns (host, sections-or-None, reachable)."""
-    if config.get("platform") == "windows":
-        script = _windows_script(config)
-    else:
-        script = _linux_script(config, include_models)
-
+def _probe_command(name, config, script):
+    """Run one probe script on the host; returns (host, sections-or-None, reachable)."""
     if is_local(name, config) and config.get("platform") != "windows":
         try:
             completed = subprocess.run(
@@ -305,6 +319,58 @@ def _run_probe(name, config, include_models):
     if completed.returncode == 255:
         return name, None, False
     return name, _split_sections(completed.stdout or ""), True
+
+
+def _run_probe(name, config, include_models):
+    """Run one host's probe; returns (host, sections-or-None, reachable)."""
+    if config.get("platform") == "windows":
+        script = _windows_script(config)
+    else:
+        script = _linux_script(config, include_models)
+    return _probe_command(name, config, script)
+
+
+def _add_llama_swap_slots(name, config, sections):
+    """Second pass: ask llama-swap for each running model's /slots.
+
+    llama-swap does not answer `/slots` at its root (404) and only proxies the
+    deprecated-but-live monitoring endpoint under `/upstream/<model>/`, and the
+    model ids exist nowhere but `/running` — so this pass cannot join the first
+    script; it has to wait for that answer. Each reply is appended to the
+    workload's own section as a `#SLOT:<model id>` block, which is where
+    parse_llama_swap looks it up.
+
+    Cost: one extra loopback curl per running model on a host that has
+    llama-swap (zephyr, which is local). Skipping the pass is not fatal — the
+    lane then reads as idle, which is the safe direction to be wrong.
+    """
+    for index, probe in enumerate(config.get("workloads") or []):
+        if probe.get("type") != "llama_swap" or not probe.get("port"):
+            continue
+        key = f"WL{index}"
+        section = sections.get(key)
+        if not section:
+            continue
+        model_ids = [
+            model_id
+            for model_id, _path in _llama_swap_running(_parse_json(_sub(section, "RUNNING")))
+        ]
+        if not model_ids:
+            continue
+        _host, extra, reachable = _probe_command(
+            name, config, _llama_swap_slot_script(probe.get("port"), model_ids)
+        )
+        if not reachable or not extra:
+            continue
+        merged = list(section)
+        for offset, model_id in enumerate(model_ids):
+            # Blank lines out of _split_sections are padding, not payload.
+            payload = [line for line in (extra.get(f"SSLOT{offset}") or []) if line]
+            if not payload:
+                continue
+            merged.append(f"#SLOT:{model_id}")
+            merged.extend(payload)
+        sections[key] = merged
 
 
 def _split_sections(text):
@@ -488,6 +554,26 @@ def _parse_json(lines):
         return None
 
 
+def _slot_summary(slots):
+    """(total slots, busy slots, prompt tokens, generated tokens).
+
+    Shared by llama-server and llama-swap so both lanes answer the same
+    question the same way: how many slots exist, and how many are working.
+    """
+    if not isinstance(slots, list):
+        return 0, 0, 0, 0
+    processing = 0
+    tokens_in = 0
+    tokens_out = 0
+    for slot in slots:
+        if isinstance(slot, dict) and slot.get("is_processing"):
+            processing += 1
+        prompt, decoded = _slot_tokens(slot)
+        tokens_in += prompt
+        tokens_out += decoded
+    return len(slots), processing, tokens_in, tokens_out
+
+
 def _slot_tokens(slot):
     """(prompt tokens consumed, tokens generated) for one busy llama.cpp slot.
 
@@ -516,18 +602,7 @@ def parse_llama_server(host, probe, section):
     n_ctx = None
     if isinstance(props, dict):
         n_ctx = _int((props.get("default_generation_settings") or {}).get("n_ctx"))
-    processing = 0
-    slot_total = 0
-    tokens_in = 0
-    tokens_out = 0
-    if isinstance(slots, list):
-        slot_total = len(slots)
-        for slot in slots:
-            if isinstance(slot, dict) and slot.get("is_processing"):
-                processing += 1
-            prompt, decoded = _slot_tokens(slot)
-            tokens_in += prompt
-            tokens_out += decoded
+    slot_total, processing, tokens_in, tokens_out = _slot_summary(slots)
     name = _basename(model_path) or probe.get("name", "")
     models = []
     if healthy and name:
@@ -558,44 +633,79 @@ def parse_llama_server(host, probe, section):
     }
 
 
+def _llama_swap_running(running):
+    """[(model id, weights file)] for llama-swap's /running, in its own order.
+
+    llama-swap publishes the rendered server command there, and its `-m`
+    argument is the authoritative loaded weights file: the model id is only an
+    alias and cannot be substring-matched to the filename reliably
+    (bonsai2.5-27b-ptq1-mtp vs Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf).
+
+    One extractor for both callers — the parser and the second /slots probe —
+    because the id they agree on is the id the /upstream/ path must use.
+    """
+    items = []
+    if isinstance(running, dict):
+        items = running.get("running") or []
+    elif isinstance(running, list):
+        items = running
+    loaded = []
+    for item in items or []:
+        if isinstance(item, dict):
+            model_id = str(item.get("model") or item.get("id") or item.get("name") or "")
+            cmd = str(item.get("cmd") or "")
+            path_match = re.search(r"(?:^|\s)-m\s+(\S+)", cmd)
+            path = _basename(path_match.group(1)) if path_match else ""
+        elif item:
+            model_id, path = str(item), ""
+        else:
+            continue
+        if model_id:
+            loaded.append((model_id, path))
+    return loaded
+
+
 def parse_llama_swap(host, probe, section):
     running = _parse_json(_sub(section, "RUNNING"))
     catalog = _parse_json(_sub(section, "MODELS"))
-    loaded = []
-    if isinstance(running, dict):
-        for item in running.get("running") or []:
-            if isinstance(item, dict):
-                model_id = str(item.get("model") or item.get("id") or item.get("name") or "")
-                # llama-swap publishes the rendered server command in /running.
-                # Its `-m` argument is the authoritative loaded weights file:
-                # the catalog id is only an alias and cannot be substring-
-                # matched to the filename reliably (bonsai2.5-27b-ptq1-mtp
-                # vs Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf).
-                cmd = str(item.get("cmd") or "")
-                path_match = re.search(r"(?:^|\s)-m\s+(\S+)", cmd)
-                loaded.append((model_id, _basename(path_match.group(1)) if path_match else ""))
-            elif item:
-                loaded.append((str(item), ""))
-    elif isinstance(running, list):
-        for item in running:
-            loaded.append((str(item.get("model") if isinstance(item, dict) else item), ""))
-    loaded = [(model_id, path) for model_id, path in loaded if model_id]
+    loaded = _llama_swap_running(running)
     loaded_ids = [model_id for model_id, _path in loaded]
     catalog_ids = []
     if isinstance(catalog, dict):
         catalog_ids = [str(entry.get("id", "")) for entry in catalog.get("data") or []]
     health = running is not None or catalog is not None
+    models = []
+    slot_total = 0
+    processing = 0
+    tokens_in = 0
+    tokens_out = 0
+    for model_id, path in loaded:
+        # llama-swap answers /slots only under /upstream/<model>/, so the
+        # second probe pass stores that reply as a `#SLOT:<model id>` block.
+        # No block (model not running, or a cache written before that pass
+        # existed) means no work observed — an under-count, never a guess.
+        model_slots, model_processing, model_in, model_out = _slot_summary(
+            _parse_json(_sub(section, f"SLOT:{model_id}"))
+        )
+        slot_total += model_slots
+        processing += model_processing
+        tokens_in += model_in
+        tokens_out += model_out
+        models.append({
+            "id": model_id, "file": path, "quant": quant_of(model_id), "context": None,
+            "loaded": True, "slots": model_slots, "slotsProcessing": model_processing,
+            "tokensIn": model_in, "tokensOut": model_out,
+        })
     return {
         "host": host, "kind": "llm", "type": "llama-swap", "name": probe.get("name", ""),
         "endpoint": f"127.0.0.1:{probe.get('port')}",
         "health": bool(health),
         "state": "loaded" if loaded_ids else ("idle" if health else "down"),
         "loadedCount": len(loaded_ids), "catalogCount": len(catalog_ids),
-        "models": [
-            {"id": model_id, "file": path, "quant": quant_of(model_id), "context": None,
-             "loaded": True, "slots": None, "slotsProcessing": None}
-            for model_id, path in loaded
-        ],
+        # Same four keys the llama-server lane reports, from the same helper.
+        "processing": processing, "slotsTotal": slot_total,
+        "tokensIn": tokens_in, "tokensOut": tokens_out,
+        "models": models,
         "error": "" if health else "no response",
     }
 
@@ -982,6 +1092,8 @@ def _probe_all(include_models, k8s):
         gpu_hosts[name] = {"reachable": bool(reachable), "local": is_local(name, config)}
         if not reachable or sections is None:
             continue
+        # llama-swap slots need the model ids from the first pass.
+        _add_llama_swap_slots(name, config, sections)
         if config.get("platform") != "windows":
             host_gpus = parse_nvidia(sections.get("NVIDIA"), sections.get("NVIDIA_APPS"))
             # Power fallback: some builds report an N/A instantaneous draw.

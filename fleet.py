@@ -291,7 +291,9 @@ GPU_FLEET = {
             #     -listen 0.0.0.0:21590  -> / answers 302
             # This is the 3090 lane's model endpoint. The old :1235 PAIR
             # aggregator probe is gone: nothing listens there and no peer
-            # service exists, so it only produced dead rows.
+            # service exists, so it only produced dead rows. Fleetrouter is
+            # the local router now; PAIR / LM Studio / llmster are retired
+            # (#18) and must not be re-added.
             {"type": "llama_swap", "name": "llama-zephyr-3090", "kind": "llm", "port": 21590},
             # k3s ComfyUI on the 3090 (NodePort published on every node).
             {"type": "comfyui", "name": "ComfyUI", "kind": "image", "port": 32188},
@@ -311,12 +313,12 @@ GPU_FLEET = {
         "user": "j_kro",
         "models": [
             {"path": "~/models", "depth": 3},
-            {"path": "~/.lmstudio/models", "depth": 4},
         ],
         # No local model-server endpoints on nexus. Verified 2026-11-27:
         # nothing listens on :1235 (old llmster/LM Studio probe) or :11434
         # (old ollama probe), and no such k3s Deployment/Service exists. The
         # Nexus 4B lane is a k3s Deployment, represented in AI_WORKLOADS.
+        # PAIR / LM Studio / llmster are retired (#18); do not re-add probes.
         "workloads": [],
     },
     "forge": {
@@ -413,6 +415,12 @@ AI_WORKLOADS = {
         "label": "llama.cpp · RX 5700 XT (Vulkan)", "kind": "llm",
         "probe": {"host": "forge", "name": "llama-forge-5700xt"},
     },
+    "llama-forge-5700xt-1": {
+        "ns": "mining", "deploy": "llama-forge-5700xt-1",
+        "host": "forge", "gpu": "RX 5600/5700 (Navi 10)",
+        "label": "llama.cpp · RX 5700 XT #2 (Vulkan)", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
+    },
     "llama-nexus-3060ti": {
         "ns": "mining", "deploy": "llama-nexus-3060ti",
         "host": "nexus", "gpu": "RTX 3060 Ti",
@@ -425,6 +433,12 @@ AI_WORKLOADS = {
         "hint": "arbitrated card: the miner wins contention; the pause "
                 "machinery force-scales llama back to 0 while "
                 "peakminer-nexus-3060ti runs",
+    },
+    "llama-nexus-cpu": {
+        "ns": "mining", "deploy": "llama-nexus-cpu",
+        "host": "nexus", "gpu": "",
+        "label": "llama.cpp · nexus CPU", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
     },
     # The 3090 hosts two llama.cpp variants (the pq2 quant is the second).
     # One card: they share a switch group, so the panel starts the picked
@@ -461,6 +475,12 @@ AI_WORKLOADS = {
         "ns": "mining", "deploy": "llama-zephyr-3060ti",
         "host": "zephyr", "gpu": "RTX 3060 Ti",
         "label": "llama.cpp · 3060 ti", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
+    },
+    "llama-sentry-5600xt-chat": {
+        "ns": "mining", "deploy": "llama-sentry-5600xt-chat",
+        "host": "sentry", "gpu": "RX 5600/5700 (Navi 10)",
+        "label": "llama.cpp · chat (sentry)", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
     },
     "llama-sentry-5600xt-embed": {

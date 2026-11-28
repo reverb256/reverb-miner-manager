@@ -42,6 +42,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G36 | Unknown AI id refused | `ai-control stop llama-99999` | `False` (`ok:false` IS the pass) |
 | G37 | AI rows contract | poll `ai.rows` == registry (managed/desired/paused/state present; `paused == (desired == 0)`; 3090 switch pair symmetric; unmanaged endpoints marked `managed:false`) | `ok (8 rows, 1 switch pair, N managed + M unmanaged endpoints)` |
 | G38 | Switch stops sibling | pure `switch_plan()` check: siblings stopped FIRST, then the picked variant started; non-group workloads refuse a switch | `ok (...)` |
+| G39 | Live reconcile | `reconcile.py` (read-only): every `AI_WORKLOADS` row has a live ns-`mining` Deployment; every live llama/image/audio Deployment has a row; no retired PAIR / LM Studio / llmster probe remains | `ok (N rows, M live GPU deployments, no drift)`; exit 2 reports UNKNOWN |
 
 ## Windows read-only collector (contract §5)
 

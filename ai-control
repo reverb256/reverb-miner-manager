@@ -22,10 +22,10 @@ control path:
                    with a failure, and a dead apiserver is never reported as
                    a pause.
   * switch <id>    the model-switch action for variants that share ONE GPU
-                   (fleet.py switchGroup, e.g. llama-zephyr-3090 vs
-                   llama-zephyr-3090-pq2): stops the siblings FIRST (freeing
-                   the card), then starts the picked variant. One invocation,
-                   so the panel's click-plus-confirm covers the whole swap.
+                   (fleet.py switchGroup). No live registry row has a group
+                   since the retired pq2 lane was disabled in mining-k8s;
+                   switch_plan() therefore refuses every workload until a
+                   genuine, licensed variant pair is registered again.
 
 Refusing an unknown workload id keeps a bad panel binding from reaching any
 control surface at all.

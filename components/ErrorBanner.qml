@@ -18,7 +18,13 @@ BorderSurface {
   borderSpec: Border.flat(Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.35), 1)
   radius: Style.cornerRadius
 
+  // The banner grows with its message. A fixed height made a long SSH error
+  // wrap behind the next section instead of pushing it down — the same
+  // overlap class as a control painted over a meter.
+  implicitHeight: messageText.implicitHeight + Style.spacing.lg * 2
+
   Text {
+    id: messageText
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.verticalCenter: parent.verticalCenter
@@ -29,6 +35,6 @@ BorderSurface {
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
     wrapMode: Text.WordWrap
-  textFormat: Text.PlainText
+    textFormat: Text.PlainText
   }
 }

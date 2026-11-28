@@ -32,7 +32,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G26 | Stop needs confirm | `grep -c 'stopConfirm' MinerRow.qml` — the armed-stop marker | count ≥ 1 |
 | G27 | Keyboard confirm | `grep -c 'cursorConfirmIndex' Panel.qml` — Enter also two-steps a stop | count ≥ 1 |
 | G28 | Dashboard read-only | `poll.py`/`gpu.py` contain no `miner-control`/`ai-control` invocation and no kubectl mutation verb | `ok` |
-| G29 | Single pane, no scroll | `Panel.qml`/`MinerRow.qml`/`components/*.qml` contain no `Flickable`/`ScrollBar`/`ScrollView`/`contentY`, and the panel draws one `MinerRow` per entry of the merged `root.rows` list | `ok` |
+| G29 | Single scrollable pane | exactly one `Flickable` in `Panel.qml`; no `ScrollBar`/`ScrollView`/`contentY`/`flickableDirection` in `Panel.qml`/`MinerRow.qml`/`BarWidget.qml`/`components/*.qml`; the panel draws one `MinerRow` per entry of the merged `root.rows` list | `ok` |
 | G30 | Windows rows monitor-only | for every `FLEET` host with `platform == "windows"`, `control == "none"` — the collector contract's hard gate | `ok (N windows hosts, all control=none)` |
 | G31 | Collector fixture equivalence | `fixtures/krash2-status.json` + `fixtures/krash3-status.json` (saved status.json records) run through §5 validation + the shared record builder; rows must equal the ssh-shaped inputs for the same miners, session extras asserted, undeclared port dropped | `ok (both hosts: identical rows on both transports)` |
 | G32 | Hostile payloads rejected | oversized / wrong-type / bad-host / readonly:false bodies served over a real HTTP endpoint; each must be a failed probe that falls back to the ssh read — no exception, no payload data in the result. A valid payload positive control proves the gate cannot pass by rejecting everything | `ok (4 hostile bodies rejected → probe failed → ssh fallback)` |
@@ -40,10 +40,11 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G34 | AI pause vs failure | `ai-control` state == poll.py `ai` row `paused`/`desired` == Deployment spec, both states (llama-nexus-3060ti) | `ok (...)` |
 | G35 | AI stop/switch confirm | `grep` markers in `AiRow.qml`: armed stop (`stopConfirm`) + armed switch (`switchConfirm`) | count == 2 |
 | G36 | Unknown AI id refused | `ai-control stop llama-99999` | `False` (`ok:false` IS the pass) |
-| G37 | AI rows contract | poll `ai.rows` == registry (managed/desired/paused/state present; `paused == (desired == 0)`; 3090 switch pair symmetric; unmanaged endpoints marked `managed:false`) | `ok (8 rows, 1 switch pair, N managed + M unmanaged endpoints)` |
-| G38 | Switch stops sibling | pure `switch_plan()` check: siblings stopped FIRST, then the picked variant started; non-group workloads refuse a switch | `ok (...)` |
+| G37 | AI rows contract | poll `ai.rows` == registry (managed/desired/paused/state present; `paused == (desired == 0)`; existing switch groups symmetric); every LLM probe is managed or in the explicit unmanaged allowlist (currently empty — PAIR/LM Studio/ollama are retired) | `ok (N rows, M managed + 0 unmanaged endpoints)` |
+| G38 | Switch stops sibling | pure `switch_plan()` check: any existing group stops siblings FIRST, then starts the pick; non-group workloads refuse a switch; an empty group set is valid after the pq2 retirement | `ok (0 switch groups, stop-first order; non-group refused)` |
 | G39 | Live reconcile | `reconcile.py` (read-only): every `AI_WORKLOADS` row has a live ns-`mining` Deployment; every live llama/image/audio Deployment has a row; no retired PAIR / LM Studio / llmster probe remains | `ok (N rows, M live GPU deployments, no drift)`; exit 2 reports UNKNOWN |
 | G40 | Audit history | `poll.py` reads the broker's `events` key and classifies on `event` (not the old `action`); `_inferred_resumes()` on `fixtures/broker-audit.json` derives exactly one TTL-expiry resume for the pause with no terminal event, none before the producer grace window, none for a pause with a real release (including one just after expiry), none for a TTL-less panel hold; `Panel.qml` has the collapsed history section | `ok (1 inferred resume after grace, TTL reason, late terminal and hold untouched)` |
+| G41 | No-overlap geometry | `MinerRow.qml` has a fixed two-slot control rail and the meter anchors to that rail, not to a conditionally visible button; `ErrorBanner` sizes from its wrapped text instead of a fixed panel height | `ok` |
 
 ## Windows read-only collector (contract §5)
 
@@ -80,7 +81,9 @@ AI MODEL CONTROL (2026-10-16): the poll JSON's `ai` section and the panel's
 rows. `ai-control` is the second privileged entry point
 (`start|stop|restart|status|switch <workload-id>`; k3s scale / rollout
 restart in ns `mining`). A switch is ONE invocation for variants sharing a
-card (fleet.py `switchGroup`): siblings are stopped first (free the card),
+card (fleet.py `switchGroup`); no live row has a group after the 3090 pq2 lane
+was retired in mining-k8s. If a genuine pair is registered again, siblings
+are stopped first (free the card),
 then the picked variant starts. The nexus 3060 Ti is ARBITRATED by the pause
 machinery (miner-pause-watchdog, ns mining): the miner wins and a member
 scaled up while `peakminer-nexus-3060ti` runs is force-scaled back to 0

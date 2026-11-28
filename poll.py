@@ -958,9 +958,10 @@ def kubectl_bin():
 
 
 # --- broker audit -----------------------------------------------------------
-# Best-effort read of the miner-pause-broker's /audit ledger. The broker is
-# hostNetwork on its node, so it's reachable at <node>:21570. Falls back to
-# kubectl-discovered ClusterIP, then to BROKER_AUDIT_URL env override.
+# Best-effort read of the miner-pause-broker's /audit ledger. The reader uses
+# the kubectl-discovered ClusterIP of miner-pause-broker.mining.svc:21570
+# (the broker itself is hostNetwork, but the Service insulates consumers from
+# node placement) or the BROKER_AUDIT_URL env override. No node/IP is hardcoded.
 # Returns a list of audit entries (newest first), or [] on any failure.
 BROKER_AUDIT_URL = os.environ.get("BROKER_AUDIT_URL", "")
 
@@ -1304,6 +1305,10 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
         # keeps a stopped miner identifiable.
         "label": gpu_entry.get("name") or entry["label"],
         "powerLimit": number(entry.get("powerLimit")),
+        # Measured TH/s band for this exact miner, from fleet.py. The panel
+        # meters against the row's own band instead of a GPU-name table in
+        # JS, so re-capping one card cannot silently mislabel another.
+        "baseline": entry.get("baseline"),
         "online": online,
         # paused = user intent (deployment scaled to 0); state folds
         # both signals for everything that reads the JSON.
@@ -1369,8 +1374,10 @@ def build_ai_rows(deploy_state, workloads=None):
 
     Workload-probe records that a registry entry answers as (e.g. the
     llama-forge-4060-0 endpoint) ride along as `probe` and are MARKED
-    managed; endpoint rows with no registry entry (host llama-swap / LM
-    Studio / ollama) are marked unmanaged — read-only in the panel.
+    managed; endpoint rows with no registry entry are marked unmanaged —
+    read-only in the panel. The old PAIR / LM Studio / ollama probes were
+    retired: if an endpoint is unmanaged today it must be registered again
+    in GPU_FLEET first, not resurrected from a stale docstring.
     """
     probe_index = _workload_probe_index(workloads)
     for record in probe_index.values():
@@ -1405,6 +1412,16 @@ def build_ai_rows(deploy_state, workloads=None):
             probe["desired"] = desired
             probe["paused"] = desired == 0
 
+        # The loaded model identity comes from the endpoint's own /v1/models
+        # or /props, never from the static label. On the 3090 the catalog id
+        # is bonsai2.5-27b-ptq1-mtp; a hardcoded "pq2" label would lie.
+        loaded_models = (probe or {}).get("models") or []
+        live_model = ""
+        for candidate in loaded_models:
+            if isinstance(candidate, dict) and candidate.get("loaded"):
+                live_model = str(candidate.get("id") or "")
+                break
+
         row = {
             "id": workload_id,
             "deploy": deploy,
@@ -1412,6 +1429,7 @@ def build_ai_rows(deploy_state, workloads=None):
             "host": entry.get("host", ""),
             "gpu": entry.get("gpu", ""),
             "label": entry.get("label", workload_id),
+            "model": live_model,
             "kind": entry.get("kind", "llm"),
             "variant": entry.get("variant", ""),
             # managed = a k3s Deployment owns this workload, so its spec is

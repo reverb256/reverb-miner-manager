@@ -47,6 +47,12 @@ Item {
     && root.workload.controllable !== false && !root.unknown
   readonly property bool chipVisible: root.switchTo !== null && !root.unknown && root.controllable
 
+  // Fixed two-slot control lane, mirroring MinerRow. Both slots stay reserved
+  // when hidden: a switch chip or checkbox appearing could otherwise squeeze
+  // the identity column sideways and make the rows look like they overlap.
+  readonly property int controlBoxSize: Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
+  readonly property int controlsLaneWidth: controlBoxSize * 2 + Style.spacing.md
+
   // MinerRow's wording and colours: paused is stated (dim), not flagged; a
   // row that should run and does not — or one nobody could be asked about —
   // is the failure.
@@ -164,7 +170,7 @@ Item {
     Text {
       id: nameText
       anchors.left: statePill.right
-      anchors.right: controlsRow.left
+      anchors.right: controlsLane.left
       anchors.leftMargin: Style.spacing.md
       anchors.rightMargin: Style.spacing.md
       anchors.verticalCenter: parent.verticalCenter
@@ -177,18 +183,21 @@ Item {
       textFormat: Text.PlainText
     }
 
-    Row {
-      id: controlsRow
+    Item {
+      id: controlsLane
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      spacing: Style.spacing.md
+      width: root.controlsLaneWidth
+      implicitHeight: root.controlBoxSize
 
       // ---- Model switch (only for variants sharing one GPU) ---------
       Item {
         id: chip
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
         visible: root.chipVisible
-        implicitWidth: chipText.implicitWidth + Style.space(12)
-        implicitHeight: control.boxSize
+        width: root.controlBoxSize
+        height: root.controlBoxSize
         opacity: root.busy ? 0.55 : 1
 
         BorderSurface {
@@ -202,6 +211,8 @@ Item {
           Text {
             id: chipText
             anchors.centerIn: parent
+            width: Math.max(0, parent.width - Style.space(6))
+            elide: Text.ElideRight
             text: root.busy
               ? (root.pendingText !== "" ? root.pendingText : "…")
               : (root.switchConfirm
@@ -226,8 +237,10 @@ Item {
       // ---- Async checkbox (the miner rows' control) -----------------
       Item {
         id: control
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
         visible: root.controllable
-        readonly property int boxSize: Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
+        readonly property int boxSize: root.controlBoxSize
         readonly property bool checked: !!root.workload
           && (root.workload.managed ? !root.workload.paused : root.online)
         implicitWidth: boxSize

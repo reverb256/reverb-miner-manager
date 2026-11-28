@@ -105,6 +105,10 @@ def _apply_host_overrides(fleet: dict) -> dict:
     return fleet
 
 
+# `baseline` is the expected TH/s band at this card's power cap. It lives here,
+# with the rest of the miner's measured configuration, and is handed to the
+# panel on each row. Model.js deliberately has no name->band table: a new card
+# or a re-capped one changes one entry here, not a second copy in JS.
 FLEET = _apply_host_overrides({
     "zephyr": {
         "ip": "localhost",
@@ -121,6 +125,7 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3060ti"},
                 "label": "RTX 3060 Ti",
                 "powerLimit": 120,
+                "baseline": {"min": 56, "max": 64},
             },
             {
                 "port": 21554,
@@ -128,6 +133,7 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3090"},
                 "label": "RTX 3090",
                 "powerLimit": 250,
+                "baseline": {"min": 85, "max": 100},
             },
         ],
     },
@@ -147,6 +153,7 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-nexus-3060ti"},
                 "label": "RTX 3060 Ti",
                 "powerLimit": 120,
+                "baseline": {"min": 56, "max": 64},
             },
         ],
     },
@@ -167,6 +174,7 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-0"},
                 "label": "RTX 4060 #1",
                 "powerLimit": 118,
+                "baseline": {"min": 60, "max": 68},
             },
             {
                 "port": 21552,
@@ -174,6 +182,7 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-1"},
                 "label": "RTX 4060 #2",
                 "powerLimit": 115,
+                "baseline": {"min": 60, "max": 68},
             },
         ],
     },
@@ -198,6 +207,7 @@ FLEET = _apply_host_overrides({
                 "unit": "pearlhash",
                 "label": "RTX 4060",
                 "powerLimit": 115,
+                "baseline": {"min": 60, "max": 68},
             },
         ],
     },
@@ -226,6 +236,7 @@ FLEET = _apply_host_overrides({
                 "unit": "kryptex-app",
                 "label": "RTX 4060",
                 "powerLimit": 115,
+                "baseline": {"min": 64, "max": 72},
             },
         ],
     },
@@ -440,21 +451,23 @@ AI_WORKLOADS = {
         "label": "llama.cpp · nexus CPU", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
     },
-    # The 3090 hosts two llama.cpp variants (the pq2 quant is the second).
-    # One card: they share a switch group, so the panel starts the picked
-    # variant and stops its sibling in ONE confirmed action.
+    # One card, one canonical front: mining-k8s pins `bonsai2.5-27b-ptq1-mtp`
+    # for the 3090 and forbids a second variant in functional values
+    # (tests/test_lane_identity_contract.py). No switch group remains.
     "llama-zephyr-3090": {
         "ns": "mining", "deploy": "llama-zephyr-3090",
         "host": "zephyr", "gpu": "RTX 3090",
         "label": "llama.cpp · 3090", "kind": "llm",
         "probe": {"host": "zephyr", "name": "llama-zephyr-3090"},
-        "switchGroup": "zephyr-3090", "variant": "3090",
     },
+    # Retired lane: disabled in mining-k8s but still present in ns mining at
+    # replicas 0 because ArgoCD prunes nothing. Kept registered so G39 reads
+    # live reality honestly; never revived and never a switch target.
     "llama-zephyr-3090-pq2": {
         "ns": "mining", "deploy": "llama-zephyr-3090-pq2",
         "host": "zephyr", "gpu": "RTX 3090",
-        "label": "llama.cpp · 3090 pq2", "kind": "llm",
-        "switchGroup": "zephyr-3090", "variant": "pq2",
+        "label": "llama.cpp · 3090 pq2 (retired)", "kind": "llm",
+        "hint": "retired in mining-k8s; live orphan scaled to 0 — do not start",
     },
     "yue2-zephyr": {
         "ns": "mining", "deploy": "yue2-zephyr",

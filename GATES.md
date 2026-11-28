@@ -43,6 +43,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G37 | AI rows contract | poll `ai.rows` == registry (managed/desired/paused/state present; `paused == (desired == 0)`; 3090 switch pair symmetric; unmanaged endpoints marked `managed:false`) | `ok (8 rows, 1 switch pair, N managed + M unmanaged endpoints)` |
 | G38 | Switch stops sibling | pure `switch_plan()` check: siblings stopped FIRST, then the picked variant started; non-group workloads refuse a switch | `ok (...)` |
 | G39 | Live reconcile | `reconcile.py` (read-only): every `AI_WORKLOADS` row has a live ns-`mining` Deployment; every live llama/image/audio Deployment has a row; no retired PAIR / LM Studio / llmster probe remains | `ok (N rows, M live GPU deployments, no drift)`; exit 2 reports UNKNOWN |
+| G40 | Audit history | `poll.py` reads the broker's `events` key and classifies on `event` (not the old `action`); `_inferred_resumes()` on `fixtures/broker-audit.json` derives exactly one TTL-expiry resume for the pause with no terminal event, none for the pause with a real release, none for a TTL-less panel hold; `Panel.qml` has the collapsed history section | `ok (1 inferred resume, TTL reason, hold untouched)` |
 
 ## Windows read-only collector (contract §5)
 

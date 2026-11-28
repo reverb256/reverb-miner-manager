@@ -87,6 +87,7 @@ Panel {
   property bool revenueExpanded: false
   property bool k8sExpanded: false
   property bool modelsExpanded: false
+  property bool historyExpanded: false
 
   // The failure stays up long enough to read, then clears itself: a panel that
   // keeps showing a stale error after the miner recovered is worse than none.
@@ -268,6 +269,53 @@ Panel {
     : (root.fleet && root.fleet.initialized ? "idle" : "")
 
   readonly property var gpuAlerts: root.fleet ? root.fleet.gpuAlertList : []
+
+  // ---- Pause/resume history -----------------------------------------------
+  // The broker ledger records pauses but not the terminal resume; poll.py
+  // derives TTL-expiry resumes and marks them `inferred`. Flatten the per-miner
+  // trails into one newest-first list and keep the inferred flag visible so a
+  // derived row is never mistaken for a broker fact.
+  readonly property var historyList: {
+    var out = []
+    var miners = root.fleet && root.fleet.initialized ? (root.fleet.miners || []) : []
+    for (var i = 0; i < miners.length; i++) {
+      var trail = miners[i] && miners[i].auditTrail ? miners[i].auditTrail : []
+      for (var j = 0; j < trail.length; j++) {
+        var item = trail[j] || {}
+        out.push({
+          epochMs: Number(item.epochMs || 0),
+          timeText: String(item.timeText || ""),
+          eventLabel: String(item.eventLabel || item.event || ""),
+          actor: String(item.actor || ""),
+          reason: String(item.reason || ""),
+          inferred: item.inferred === true,
+          miner: String((miners[i].label || miners[i].unit || ""))
+        })
+      }
+    }
+    out.sort(function(a, b) { return b.epochMs - a.epochMs })
+    return out
+  }
+
+  readonly property int historyInferredCount: {
+    var n = 0
+    for (var i = 0; i < root.historyList.length; i++)
+      if (root.historyList[i].inferred) n++
+    return n
+  }
+
+  readonly property string historySummaryText: root.historyList.length === 0 ? ""
+    : root.historyList.length + " events"
+      + (root.historyInferredCount > 0 ? " · " + root.historyInferredCount + " inferred" : "")
+
+  function historyLine(entry) {
+    if (!entry) return ""
+    var line = entry.eventLabel
+    if (entry.miner) line += " · " + entry.miner
+    if (entry.reason) line += " · " + entry.reason
+    if (entry.actor) line += " · " + entry.actor
+    return line
+  }
 
   // --------------------------------------------- secondary section summaries
   readonly property var llmList: root.fleet ? root.fleet.llmWorkloads : []
@@ -611,6 +659,70 @@ Panel {
           pausedSince: modelData.miner ? String(modelData.miner.pausedSince || "") : ""
           fleet: root.fleet
           onToggleRequested: if (root.fleet && modelData.miner) root.fleet.toggle(modelData.miner)
+          }
+        }
+
+        // ---- Pause/resume history ----------------------------------------
+        // Collapsed by default: it costs one line until opened. Every row says
+        // when, which card, why and who did it; inferred resumes are dimmed
+        // and carry "(inferred)" in their label so they read as derived.
+        PanelSeparator {
+          visible: root.historyList.length > 0
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.historyList.length > 0
+          width: column.width
+          label: "Pause history"
+          summaryText: root.historySummaryText
+          expanded: root.historyExpanded
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.historyExpanded = !root.historyExpanded
+        }
+
+        Column {
+          id: historySection
+          visible: root.historyExpanded && root.historyList.length > 0
+          width: column.width
+          spacing: Style.space(2)
+
+          Repeater {
+            model: root.historyList
+
+            Item {
+              required property var modelData
+
+              width: historySection.width
+              implicitHeight: Math.max(historyTime.implicitHeight, historyDetail.implicitHeight)
+
+              Text {
+                id: historyTime
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: modelData.timeText
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                textFormat: Text.PlainText
+              }
+
+              Text {
+                id: historyDetail
+                anchors.left: historyTime.right
+                anchors.right: parent.right
+                anchors.leftMargin: Style.spacing.sm
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.historyLine(modelData)
+                color: modelData.inferred ? root.dim : root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+              }
+            }
           }
         }
 

@@ -189,6 +189,28 @@ function aiStateLabel(workload) {
   return "unknown"
 }
 
+// Broker audit vocabulary (`event`, not `action`) -> plain English for the
+// collapsed Pause history section. The poller already supplies `eventLabel`
+// for inferred rows; this is only the display fallback and a name for the
+// raw event code.
+function historyEventLabel(event) {
+  var name = String(event || "")
+  var labels = {
+    pause: "paused for inference",
+    hold: "held",
+    preempt: "paused (preempted)",
+    release: "released",
+    "force-release": "released (forced)",
+    resume: "resumed",
+    "hold-expired": "hold expired",
+    borrow: "borrowed",
+    "borrow-yield": "yielded",
+    "borrow-refused": "borrow refused",
+    "watchdog-sweep": "watchdog sweep"
+  }
+  return labels[name] || name
+}
+
 // -------------------------------------------------- miner <-> GPU pairing
 // One peakminer instance drives one GPU (the fleet definition enforces the
 // dedup), so every miner row can carry its card's own readings. Matching is

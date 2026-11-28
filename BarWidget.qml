@@ -92,6 +92,14 @@ BarWidget {
   readonly property string modelsText: fleetData.modelsLoaded > 0
     ? root.modelsGlyph + " " + fleetData.modelsLoaded
     : ""
+  // Loaded is not working: an idle llama server still holds its model. The
+  // bolt appears only while a slot is processing or a ComfyUI job is running,
+  // and counts those runs rather than deployments or loaded models.
+  readonly property string inferenceGlyph: "\u{F0E7}"   // nf-fa-bolt
+  readonly property int inferenceRuns: fleetData.inferenceSlots + fleetData.inferenceQueueRunning
+  readonly property string inferenceText: fleetData.inferenceBusy
+    ? root.inferenceGlyph + " " + root.inferenceRuns
+    : ""
   readonly property bool gpuAlarming: fleetData.gpuAlertList.length > 0
 
   // Heat is the one thing worth pulling the eye to the bar for — plus the
@@ -118,6 +126,7 @@ BarWidget {
     var text = Format.formatHashrate(fleetData.totalHashrate)
     if (showPower) text += "  " + Format.formatPower(fleetData.totalPower)
     if (root.modelsText !== "") text += "  " + root.modelsText
+    if (root.inferenceText !== "") text += "  " + root.inferenceText
     return text
   }
 
@@ -131,7 +140,16 @@ BarWidget {
     if (fleetData.gpuTotal > 0)
       lines.push("GPUs  " + fleetData.gpuTotal
         + "  ·  VRAM " + Format.formatMiB(fleetData.vramUsed) + " / " + Format.formatMiB(fleetData.vramTotal)
-        + "  ·  " + fleetData.modelsLoaded + " model" + (fleetData.modelsLoaded === 1 ? "" : "s") + " loaded")
+        + "  ·  " + fleetData.modelsLoaded + " model" + (fleetData.modelsLoaded === 1 ? "" : "s") + " loaded"
+        + (fleetData.inferenceBusy ? "  ·  " + fleetData.inferenceRuns + " running" : ""))
+    if (fleetData.inferenceBusy) {
+      var run = fleetData.inferenceSlots + " slot" + (fleetData.inferenceSlots === 1 ? "" : "s") + " busy"
+      if (fleetData.inferenceQueueRunning > 0)
+        run += "  ·  queue " + fleetData.inferenceQueueRunning
+          + (fleetData.inferenceQueuePending > 0 ? " (+" + fleetData.inferenceQueuePending + ")" : "")
+      run += "  ·  " + fleetData.inferenceTokensIn + " tok in / " + fleetData.inferenceTokensOut + " out"
+      lines.push("Inference  " + run)
+    }
     for (var a = 0; a < fleetData.gpuAlertList.length && a < 3; a++)
       lines.push("! " + fleetData.gpuAlertList[a])
     for (var i = 0; i < fleetData.miners.length; i++) {

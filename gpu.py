@@ -488,6 +488,25 @@ def _parse_json(lines):
         return None
 
 
+def _slot_tokens(slot):
+    """(prompt tokens consumed, tokens generated) for one busy llama.cpp slot.
+
+    The counters only advance while `is_processing` is true: a slot holding a
+    finished prompt keeps its last job's numbers, so an idle slot counted here
+    would report inference that is not happening. `next_token` is a dict on
+    current llama.cpp and a list on older builds; accept both.
+    """
+    if not isinstance(slot, dict) or not slot.get("is_processing"):
+        return 0, 0
+    prompt = _int(slot.get("n_prompt_tokens_processed"), 0) or 0
+    decoded = 0
+    step = slot.get("next_token")
+    for entry in step if isinstance(step, list) else [step]:
+        if isinstance(entry, dict):
+            decoded += _int(entry.get("n_decoded"), 0) or 0
+    return prompt, decoded
+
+
 def parse_llama_server(host, probe, section):
     health = _sub(section, "HEALTH")
     props = _parse_json(_sub(section, "PROPS"))
@@ -499,9 +518,16 @@ def parse_llama_server(host, probe, section):
         n_ctx = _int((props.get("default_generation_settings") or {}).get("n_ctx"))
     processing = 0
     slot_total = 0
+    tokens_in = 0
+    tokens_out = 0
     if isinstance(slots, list):
         slot_total = len(slots)
-        processing = sum(1 for slot in slots if isinstance(slot, dict) and slot.get("is_processing"))
+        for slot in slots:
+            if isinstance(slot, dict) and slot.get("is_processing"):
+                processing += 1
+            prompt, decoded = _slot_tokens(slot)
+            tokens_in += prompt
+            tokens_out += decoded
     name = _basename(model_path) or probe.get("name", "")
     models = []
     if healthy and name:
@@ -516,12 +542,17 @@ def parse_llama_server(host, probe, section):
             "loaded": True,
             "slots": slot_total,
             "slotsProcessing": processing,
+            "tokensIn": tokens_in,
+            "tokensOut": tokens_out,
         })
     return {
         "host": host, "kind": "llm", "type": "llama-server", "name": probe.get("name", ""),
         "endpoint": f"127.0.0.1:{probe.get('port')}",
         "health": bool(healthy), "state": "loaded" if healthy else "down",
         "loadedCount": len(models), "catalogCount": len(models),
+        # A loaded model is not work. These four keys are what the bar counts.
+        "processing": processing, "slotsTotal": slot_total,
+        "tokensIn": tokens_in, "tokensOut": tokens_out,
         "models": models,
         "error": "" if healthy else "no health response",
     }
@@ -1040,6 +1071,42 @@ def _probe_all(include_models, k8s):
     return bundle, models
 
 
+def _inference_totals(workloads):
+    """Aggregate live work: busy LLM slots, ComfyUI queue runs, token flow.
+
+    Deliberately counts processing slots and queue runs rather than loaded
+    models or active deployments — two loaded llama servers with every slot
+    idle are not inference, and a deployment with no requests is not either.
+    """
+    totals = {
+        "active": 0, "processingSlots": 0, "totalSlots": 0,
+        "queueRunning": 0, "queuePending": 0,
+        "tokensIn": 0, "tokensOut": 0, "busy": False, "workloads": [],
+    }
+    for workload in workloads.get("llm", []):
+        slots = int(workload.get("slotsTotal") or 0)
+        processing = int(workload.get("processing") or 0)
+        totals["totalSlots"] += slots
+        totals["processingSlots"] += processing
+        totals["tokensIn"] += int(workload.get("tokensIn") or 0)
+        totals["tokensOut"] += int(workload.get("tokensOut") or 0)
+        if processing > 0:
+            totals["active"] += 1
+            totals["workloads"].append(
+                workload.get("name") or workload.get("endpoint") or workload.get("host") or ""
+            )
+    for kind in ("image", "audio"):
+        for workload in workloads.get(kind, []):
+            running = int(workload.get("queueRunning") or 0)
+            totals["queueRunning"] += running
+            totals["queuePending"] += int(workload.get("queuePending") or 0)
+            if running > 0:
+                totals["active"] += 1
+                totals["workloads"].append(workload.get("name") or workload.get("endpoint") or "")
+    totals["busy"] = totals["active"] > 0
+    return totals
+
+
 def _compose(bundle, models):
     """Add derived totals; the shape poll.py embeds in its JSON."""
     gpus = bundle.get("gpus") or []
@@ -1050,6 +1117,8 @@ def _compose(bundle, models):
     models_loaded = 0
     for workload in workloads.get("llm", []):
         models_loaded += int(workload.get("loadedCount") or 0)
+
+    inference = _inference_totals(workloads)
 
     vram_used = sum(gpu.get("vramUsed") or 0 for gpu in gpus)
     vram_total = sum(gpu.get("vramTotal") or 0 for gpu in gpus)
@@ -1065,6 +1134,8 @@ def _compose(bundle, models):
             "modelsOnDisk": len(models),
             "vramUsed": vram_used,
             "vramTotal": vram_total,
+            # Loaded models say what could run; this says what is running.
+            "inference": inference,
         },
     }
 

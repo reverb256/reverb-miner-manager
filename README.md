@@ -44,9 +44,12 @@ existing installs and pins keep working.
   a card is the user's call. Variants that share one GPU (the 3090's
   llama vs pq2) also carry a switch chip: `→ pq2` starts the picked variant
   and stops its sibling in one confirmed action. Host-side endpoints
-  (llama-swap, LM Studio, ollama) stay read-only in the Workloads section,
-  marked unmanaged. The nexus 3060 Ti is arbitrated by the cluster's pause
-  machinery (miner wins) — the row's tooltip says so.
+  (llama-swap on zephyr, the voice-models NodePort) stay read-only in the
+  Workloads section, marked unmanaged. The old LM Studio / ollama / PAIR
+  aggregator probes were removed in 2026-11-27 reconciliation: nothing
+  listened on those ports and no k3s Service backed them. The nexus 3060 Ti
+  is arbitrated by the cluster's pause machinery (miner wins) — the row's
+  tooltip says so.
 - **Earnings**: PRL coins/day from the Kryptex pool's public rate API × the
   live PRL price, converted to the configured fiat currency; the krash3 CPU
   miner's XMR estimate folds into the fleet totals.
@@ -69,8 +72,8 @@ existing installs and pins keep working.
   sysfs node is empty on these builds.
 - **Power**: some drivers report an N/A instantaneous draw (forge, the krash
   boxes) — the nvidia-smi Power Samples average is the fallback there.
-- A service shown `down` (e.g. forge's ollama answering "no active node
-  selected or available") is a real endpoint state, not a plugin error.
+- A service shown `down` (e.g. the forge 5700 XT lane scaled to 0, or a
+  llama lane mid-restart) is a real endpoint state, not a plugin error.
 
 ## Installation
 

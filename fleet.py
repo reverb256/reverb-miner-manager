@@ -286,9 +286,14 @@ GPU_FLEET = {
             {"path": "~/.cache/huggingface/hub", "depth": 4},
         ],
         "workloads": [
-            # PAIR aggregator (loopback:1235) is RETIRED: fleetrouter is the
-            # local router now (issue #18). Do not re-add a probe for it.
-            # The k3s llama-zephyr-3090 pod's in-pod llama-swap.
+            # Host-level llama-swap on zephyr, verified 2026-11-27:
+            #   /opt/llama-swap/llama-swap -config /etc/llama-swap/config.yaml
+            #     -listen 0.0.0.0:21590  -> / answers 302
+            # This is the 3090 lane's model endpoint. The old :1235 PAIR
+            # aggregator probe is gone: nothing listens there and no peer
+            # service exists, so it only produced dead rows. Fleetrouter is
+            # the local router now; PAIR / LM Studio / llmster are retired
+            # (#18) and must not be re-added.
             {"type": "llama_swap", "name": "llama-zephyr-3090", "kind": "llm", "port": 21590},
             # k3s ComfyUI on the 3090 (NodePort published on every node).
             {"type": "comfyui", "name": "ComfyUI", "kind": "image", "port": 32188},
@@ -309,10 +314,12 @@ GPU_FLEET = {
         "models": [
             {"path": "~/models", "depth": 3},
         ],
-        "workloads": [
-            # LM Studio / llmster (loopback:1235) are RETIRED (issue #18).
-            {"type": "ollama", "name": "ollama", "kind": "llm", "port": 11434},
-        ],
+        # No local model-server endpoints on nexus. Verified 2026-11-27:
+        # nothing listens on :1235 (old llmster/LM Studio probe) or :11434
+        # (old ollama probe), and no such k3s Deployment/Service exists. The
+        # Nexus 4B lane is a k3s Deployment, represented in AI_WORKLOADS.
+        # PAIR / LM Studio / llmster are retired (#18); do not re-add probes.
+        "workloads": [],
     },
     "forge": {
         "ssh": "forge",
@@ -325,10 +332,14 @@ GPU_FLEET = {
         ],
         "workloads": [
             # llama-server trio: 4060 #0, 4060 #1, and the AMD (Vulkan) card.
+            # The 5700 XT lane is scaled to 0, so its probe reads offline until
+            # that Deployment is started — that is a state, not stale config.
+            # The old :1235 (LM Studio) and :11434 (ollama) probes are removed:
+            # verified 2026-11-27 that neither port has a listener or a k3s
+            # Service on this host.
             {"type": "llama_server", "name": "llama-forge-4060-0", "kind": "llm", "port": 21582},
             {"type": "llama_server", "name": "llama-forge-4060-1", "kind": "llm", "port": 21583},
             {"type": "llama_server", "name": "llama-forge-5700xt", "kind": "llm", "port": 21580},
-            {"type": "ollama", "name": "ollama", "kind": "llm", "port": 11434},
         ],
     },
     "sentry": {

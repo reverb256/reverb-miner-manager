@@ -25,6 +25,7 @@ import json
 import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -123,6 +124,127 @@ class LlamaServer(unittest.TestCase):
         model = workload["models"][0]
         self.assertEqual(model["slotsProcessing"], 1)
         self.assertEqual((model["tokensIn"], model["tokensOut"]), (74, 12))
+
+
+def swap_section(running, catalog=None, slots=None):
+    """A llama-swap section; `slots` maps model id -> its /slots payload."""
+    lines = ["#RUNNING", json.dumps(running), "#MODELS"]
+    if catalog is not None:
+        lines.append(json.dumps(catalog))
+    for model_id, payload in (slots or {}).items():
+        lines.append(f"#SLOT:{model_id}")
+        lines += json.dumps(payload).split("\n")
+    return lines
+
+
+def swap_running(*model_ids):
+    return {"running": [
+        {"model": model_id, "cmd": f"llama-server -m /models/{model_id}.gguf --port 21560"}
+        for model_id in model_ids
+    ]}
+
+
+class LlamaSwap(unittest.TestCase):
+    """The 3090 lane: llama-swap answers /slots only under /upstream/<model>/."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.gpu = load_gpu()
+
+    def parse(self, slots=None, running=None):
+        probe = {"name": "llama-zephyr-3090", "port": 21590, "kind": "llm"}
+        section = swap_section(running or swap_running("bonsai"), None, slots)
+        return self.gpu.parse_llama_swap("zephyr", probe, section)
+
+    def test_running_ids_come_from_the_model_field(self):
+        running = {"running": [{"model": "bonsai", "name": "Bonsai (display)"}]}
+        self.assertEqual(self.gpu._llama_swap_running(running), [("bonsai", "")])
+
+    def test_no_slot_block_reads_as_idle_not_as_an_error(self):
+        # The pre-fix state: model loaded, no slot data anywhere. Under-count.
+        workload = self.parse()
+        self.assertEqual(workload["loadedCount"], 1)
+        self.assertEqual(workload["state"], "loaded")
+        self.assertEqual(workload["processing"], 0)
+        self.assertEqual(workload["slotsTotal"], 0)
+        self.assertEqual((workload["tokensIn"], workload["tokensOut"]), (0, 0))
+        self.assertEqual(workload["models"][0]["slots"], 0)
+
+    def test_upstream_slots_count_as_processing(self):
+        workload = self.parse({"bonsai": [busy_slot(prompt=40, decoded=5)]})
+        self.assertEqual(workload["processing"], 1)
+        self.assertEqual(workload["slotsTotal"], 1)
+        self.assertEqual((workload["tokensIn"], workload["tokensOut"]), (40, 5))
+        model = workload["models"][0]
+        self.assertEqual(model["slotsProcessing"], 1)
+        self.assertEqual((model["tokensIn"], model["tokensOut"]), (40, 5))
+
+    def test_idle_upstream_slot_is_not_inference(self):
+        workload = self.parse({"bonsai": [idle_slot()]})
+        self.assertEqual(workload["processing"], 0)
+        self.assertEqual(workload["slotsTotal"], 1)
+        self.assertEqual((workload["tokensIn"], workload["tokensOut"]), (0, 0))
+
+    def test_two_running_models_sum_their_slots(self):
+        running = swap_running("a", "b")
+        workload = self.parse(
+            {"a": [busy_slot(prompt=10, decoded=2)], "b": [idle_slot(), busy_slot(prompt=3, decoded=1)]},
+            running=running,
+        )
+        self.assertEqual(workload["loadedCount"], 2)
+        self.assertEqual(workload["processing"], 2)
+        self.assertEqual(workload["slotsTotal"], 3)
+        self.assertEqual((workload["tokensIn"], workload["tokensOut"]), (13, 3))
+
+    def test_slot_block_for_a_model_that_is_not_running_is_ignored(self):
+        workload = self.parse({"other": [busy_slot()]})
+        self.assertEqual(workload["processing"], 0)
+        self.assertEqual(workload["slotsTotal"], 0)
+
+
+class LlamaSwapSecondPass(unittest.TestCase):
+    """The wiring that makes the slot blocks exist at all."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.gpu = load_gpu()
+
+    def test_second_pass_requests_each_running_models_upstream_slots(self):
+        gpu = self.gpu
+        sections = {"WL0": ["#NAME", "llama-zephyr-3090", "#RUNNING", json.dumps(swap_running("peer/bonsai"))]}
+        seen = {}
+
+        def fake_probe(name, config, script):
+            seen["script"] = script
+            return name, {"SSLOT0": [json.dumps([busy_slot(prompt=8, decoded=4)])]}, True
+
+        config = {"workloads": [{"type": "llama_swap", "port": 21590}]}
+        with mock.patch.object(gpu, "_probe_command", fake_probe):
+            gpu._add_llama_swap_slots("zephyr", config, sections)
+
+        # A peer id contains a slash, so it must be URL-quoted.
+        self.assertIn("/upstream/peer%2Fbonsai/slots", seen["script"])
+        self.assertIn("#SLOT:peer/bonsai", sections["WL0"])
+
+    def test_a_dead_host_leaves_the_section_untouched(self):
+        gpu = self.gpu
+        sections = {"WL0": ["#RUNNING", json.dumps(swap_running("bonsai"))]}
+        before = list(sections["WL0"])
+        config = {"workloads": [{"type": "llama_swap", "port": 21590}]}
+        with mock.patch.object(gpu, "_probe_command", lambda name, cfg, script: (name, None, False)):
+            gpu._add_llama_swap_slots("zephyr", config, sections)
+        self.assertEqual(sections["WL0"], before)
+
+    def test_idle_swap_never_asks_for_slots(self):
+        gpu = self.gpu
+        sections = {"WL0": ["#RUNNING", json.dumps({"running": []})]}
+        config = {"workloads": [{"type": "llama_swap", "port": 21590}]}
+        calls = []
+        with mock.patch.object(
+            gpu, "_probe_command", lambda name, cfg, script: (calls.append(script), (name, {}, True))[1]
+        ):
+            gpu._add_llama_swap_slots("zephyr", config, sections)
+        self.assertEqual(calls, [])
 
 
 class InferenceTotals(unittest.TestCase):

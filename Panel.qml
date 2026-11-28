@@ -565,7 +565,6 @@ Panel {
         ErrorBanner {
           visible: root.fleet ? root.fleet.lastError !== "" : false
           width: parent.width
-          implicitHeight: Style.spacing.xl * 3
           message: root.fleet ? root.fleet.lastError : ""
           urgent: root.urgent
           foreground: root.foreground
@@ -576,7 +575,6 @@ Panel {
         ErrorBanner {
           visible: root.actionError !== ""
           width: parent.width
-          implicitHeight: Style.spacing.xl * 3
           message: root.actionError
           urgent: root.urgent
           foreground: root.foreground

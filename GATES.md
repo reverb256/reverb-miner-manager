@@ -32,7 +32,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G26 | Stop needs confirm | `grep -c 'stopConfirm' MinerRow.qml` — the armed-stop marker | count ≥ 1 |
 | G27 | Keyboard confirm | `grep -c 'cursorConfirmIndex' Panel.qml` — Enter also two-steps a stop | count ≥ 1 |
 | G28 | Dashboard read-only | `poll.py`/`gpu.py` contain no `miner-control`/`ai-control` invocation and no kubectl mutation verb | `ok` |
-| G29 | Single pane, no scroll | `Panel.qml`/`MinerRow.qml`/`components/*.qml` contain no `Flickable`/`ScrollBar`/`ScrollView`/`contentY`, and the panel draws one `MinerRow` per entry of the merged `root.rows` list | `ok` |
+| G29 | Single scrollable pane | exactly one `Flickable` in `Panel.qml`; no `ScrollBar`/`ScrollView`/`contentY`/`flickableDirection` in `Panel.qml`/`MinerRow.qml`/`BarWidget.qml`/`components/*.qml`; the panel draws one `MinerRow` per entry of the merged `root.rows` list | `ok` |
 | G30 | Windows rows monitor-only | for every `FLEET` host with `platform == "windows"`, `control == "none"` — the collector contract's hard gate | `ok (N windows hosts, all control=none)` |
 | G31 | Collector fixture equivalence | `fixtures/krash2-status.json` + `fixtures/krash3-status.json` (saved status.json records) run through §5 validation + the shared record builder; rows must equal the ssh-shaped inputs for the same miners, session extras asserted, undeclared port dropped | `ok (both hosts: identical rows on both transports)` |
 | G32 | Hostile payloads rejected | oversized / wrong-type / bad-host / readonly:false bodies served over a real HTTP endpoint; each must be a failed probe that falls back to the ssh read — no exception, no payload data in the result. A valid payload positive control proves the gate cannot pass by rejecting everything | `ok (4 hostile bodies rejected → probe failed → ssh fallback)` |
@@ -44,6 +44,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G38 | Switch stops sibling | pure `switch_plan()` check: siblings stopped FIRST, then the picked variant started; non-group workloads refuse a switch | `ok (...)` |
 | G39 | Live reconcile | `reconcile.py` (read-only): every `AI_WORKLOADS` row has a live ns-`mining` Deployment; every live llama/image/audio Deployment has a row; no retired PAIR / LM Studio / llmster probe remains | `ok (N rows, M live GPU deployments, no drift)`; exit 2 reports UNKNOWN |
 | G40 | Audit history | `poll.py` reads the broker's `events` key and classifies on `event` (not the old `action`); `_inferred_resumes()` on `fixtures/broker-audit.json` derives exactly one TTL-expiry resume for the pause with no terminal event, none for the pause with a real release, none for a TTL-less panel hold; `Panel.qml` has the collapsed history section | `ok (1 inferred resume, TTL reason, hold untouched)` |
+| G41 | No-overlap geometry | `MinerRow.qml` has a fixed two-slot control rail and the meter anchors to that rail, not to a conditionally visible button; `ErrorBanner` sizes from its wrapped text instead of a fixed panel height | `ok` |
 
 ## Windows read-only collector (contract §5)
 

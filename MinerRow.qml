@@ -68,6 +68,13 @@ Item {
   // Monitor-only rows (the Kryptex app rig) get no pause/resume at all.
   readonly property bool controllable: !root.miner || root.miner.controllable !== false
 
+  // Fixed two-slot control lane. Both slots are reserved on every row, even
+  // when only one is populated, so the meter column and the identity column
+  // never shift sideways when a hold appears or clears. This is the HUD rule
+  // applied to a panel: geometry is stable, only emphasis changes.
+  readonly property int controlBoxSize: Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
+  readonly property int controlLaneWidth: controlBoxSize * 2 + Style.spacing.sm
+
   // The card's readings resolved once, in one place (Model.rowFacts), so the
   // row and the panel's exception ordering can never disagree about whether
   // this card is an anomaly.
@@ -78,8 +85,11 @@ Item {
   readonly property bool tempAlarming: facts.hot
   readonly property bool lowHashrate: facts.low
 
+  // The pill carries ONE word. Who holds a pause and how long it has been held
+  // belongs to the detail line; cramming it into a fixed-width pill made the
+  // text elide and read as a truncated word rather than a state.
   readonly property string stateLabel: root.paused
-    ? (root.pausedBy !== "" ? "paused · " + root.pausedBy : "paused")
+    ? "paused"
     : (root.online ? "active" : (root.unknown ? "unknown" : "inactive"))
   // paused is stated (dim), not flagged: the user did it. A card that is not
   // mining and is not paused — or a host we cannot reach — is the failure.
@@ -123,9 +133,10 @@ Item {
   // One-line hold detail: who holds it, why, and how long ago. Shown on the
   // second row only when another actor holds the pause.
   readonly property string holdDetailText: {
-    if (!root.pausedBy || root.pausedReason === "") return ""
-    var parts = [root.holdAgeText]
+    if (!root.pausedBy) return ""
+    var parts = []
     if (root.pausedReason !== "") parts.push(root.pausedReason)
+    if (root.holdAgeText !== "") parts.push(root.holdAgeText)
     return parts.join("  ·  ")
   }
 
@@ -172,7 +183,9 @@ Item {
     // Offline rows recede rather than disappear: a stopped miner is still a
     // fact about the fleet.
     color: root.alpha(root.foreground, root.online ? 0.05 : 0.02)
-    borderSpec: root.tempAlarming
+    // Heat and a hold owned by another actor are the two states that ask for
+    // a decision. Everything else stays quiet, including a user's own pause.
+    borderSpec: root.tempAlarming || (root.pausedBy !== "" && !root.online)
       ? Border.flat(root.alpha(root.urgent, 0.35), 1)
       : Border.none()
   }
@@ -238,15 +251,130 @@ Item {
         textFormat: Text.PlainText
       }
 
-      // The meter column is a fixed width so the bars line up down the list:
-      // bar = hashrate against the model's expected peak (Model.js), number
-      // right after it. The control's column is reserved even on the rows that
-      // have no control at all (the monitor-only Kryptex rig), so the numbers
-      // and bars line up across the whole list, not just the controllable rows.
+      // Right rail: two reserved control slots. The checkbox is the desired
+      // state; the force-release slot appears only for a hold owned by another
+      // actor. Reserving BOTH slots keeps the meter column fixed — the old
+      // geometry let the release icon land on top of the hashrate text.
+      // The control is an async CHECKBOX, not a verb button: it shows the
+      // miner's DESIRED state (a k3s miner: its Deployment spec — checked
+      // means "should be running", so a transient outage keeps the box
+      // checked while the fleet self-heals; unmanaged rows fall back to live
+      // state). Flipping it OFF (a stop) asks for one more click first —
+      // stopConfirm arms the box, and only the confirmed flip reaches
+      // miner-control. A flip requests pause/resume through the one
+      // in-flight action path; `busy` shows a pending mark and swallows
+      // further flips, and the box settles when the next poll lands — never
+      // optimistically.
+      Item {
+        id: controlLane
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        width: root.controlLaneWidth
+        implicitHeight: root.controlBoxSize
+
+        Item {
+          id: control
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          // No control at all while the host is out of contact: the action
+          // would travel the same connection the poll just failed to make.
+          visible: !root.unknown && root.controllable
+          readonly property bool checked: !!root.miner
+            && (root.miner.managed ? !root.miner.paused : root.online)
+          width: root.controlBoxSize
+          height: root.controlBoxSize
+
+          BorderSurface {
+            id: box
+            anchors.fill: parent
+            radius: Style.cornerRadius > 0 ? Math.round(root.controlBoxSize * 0.28) : 0
+            color: control.checked
+              ? Style.selectedFillFor(root.foreground, Commons.Color.accent)
+              : Style.normalFillFor(root.foreground, Commons.Color.accent)
+            borderSpec: root.stopConfirm
+              ? Border.flat(root.alpha(root.urgent, 0.5), 1)
+              : Border.controlSpec(control.checked ? "selected" : "normal", root.foreground, Commons.Color.accent)
+            opacity: root.busy ? 0.55 : 1
+
+            Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+
+            Text {
+              anchors.centerIn: parent
+              // The pending mark keeps the box honest while the helper runs:
+              // the tick appears only once the poller confirms the new state.
+              // "!" is the armed-to-stop state — a second click commits.
+              text: root.busy ? "…" : (root.stopConfirm ? "!" : (control.checked ? "\u{F012C}" : ""))
+              color: root.stopConfirm
+                ? root.urgent
+                : (control.checked ? Style.selectedStateColor(root.foreground, Commons.Color.accent) : root.dim)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              textFormat: Text.PlainText
+            }
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.requestToggle()
+          }
+        }
+
+        // Force-release: the second slot, used only when another actor holds
+        // the miner. It lives in the same rail as the checkbox, never over
+        // the meter, and its slot stays reserved when it is hidden.
+        Item {
+          id: forceRelease
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          visible: !root.unknown && root.controllable && root.pausedBy !== ""
+          width: root.controlBoxSize
+          height: root.controlBoxSize
+
+          BorderSurface {
+            id: forceBox
+            anchors.fill: parent
+            radius: Style.cornerRadius > 0 ? Math.round(root.controlBoxSize * 0.28) : 0
+            color: root.urgent
+            borderSpec: Border.flat(root.alpha(root.urgent, 0.6), 1)
+            opacity: root.busy ? 0.55 : 1
+
+            Text {
+              anchors.centerIn: parent
+              text: "\u{F0E47}"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              textFormat: Text.PlainText
+            }
+          }
+
+          MouseArea {
+            id: forceMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: if (root.fleet) root.fleet.forceRelease(root.miner)
+            PanelToolTip {
+              visible: forceMouse.containsMouse
+              fontFamily: root.fontFamily
+              text: "Force-release hold by " + root.pausedBy
+              + (root.pausedReason !== "" ? " · " + root.pausedReason : "")
+              + (root.pausedSince !== "" ? " · held " + root.ageText((Date.now() - Number(root.pausedSince || 0)) / 1000) : "")
+            }
+          }
+        }
+      }
+
+      // The meter column is fixed width so bars line up down the list: bar =
+      // hashrate against the model's expected peak (Model.js), number beside
+      // it. It anchors to the control rail, not to whichever button happens
+      // to be visible, so a hold can never paint over the number.
       Item {
         id: rate
-        anchors.right: parent.right
-        anchors.rightMargin: control.implicitWidth + Style.spacing.md
+        anchors.right: controlLane.left
+        anchors.rightMargin: Style.spacing.md
         anchors.verticalCenter: parent.verticalCenter
         implicitWidth: Style.space(134)
         implicitHeight: Math.max(track.height, rateValue.implicitHeight)
@@ -290,115 +418,6 @@ Item {
           font.bold: true
           elide: Text.ElideRight
           textFormat: Text.PlainText
-        }
-      }
-
-      // The control is an async CHECKBOX, not a verb button: it shows the
-      // miner's DESIRED state (a k3s miner: its Deployment spec — checked
-      // means "should be running", so a transient outage keeps the box
-      // checked while the fleet self-heals; unmanaged rows fall back to live
-      // state). Flipping it OFF (a stop) asks for one more click first —
-      // stopConfirm arms the box, and only the confirmed flip reaches
-      // miner-control. A flip requests pause/resume through the one
-      // in-flight action path; `busy` shows a pending mark and swallows
-      // further flips, and the box settles when the next poll lands — never
-      // optimistically.
-      Item {
-        id: control
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        // No control at all while the host is out of contact: the action would
-        // travel the same connection the poll just failed to make.
-        visible: !root.unknown && root.controllable
-        readonly property int boxSize: Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
-        readonly property bool checked: !!root.miner && (root.miner.managed ? !root.miner.paused : root.online)
-        implicitWidth: boxSize
-        implicitHeight: boxSize
-
-        BorderSurface {
-          id: box
-          anchors.fill: parent
-          radius: Style.cornerRadius > 0 ? Math.round(control.boxSize * 0.28) : 0
-          color: control.checked
-            ? Style.selectedFillFor(root.foreground, Commons.Color.accent)
-            : Style.normalFillFor(root.foreground, Commons.Color.accent)
-          borderSpec: root.stopConfirm
-            ? Border.flat(root.alpha(root.urgent, 0.5), 1)
-            : Border.controlSpec(control.checked ? "selected" : "normal", root.foreground, Commons.Color.accent)
-          opacity: root.busy ? 0.55 : 1
-
-          Behavior on color { ColorAnimation { duration: Style.duration(120) } }
-
-          Text {
-            anchors.centerIn: parent
-            // The pending mark keeps the box honest while the helper runs:
-            // the tick appears only once the poller confirms the new state.
-            // "!" is the armed-to-stop state — a second click commits.
-            text: root.busy ? "…" : (root.stopConfirm ? "!" : (control.checked ? "\u{F012C}" : ""))
-            color: root.stopConfirm
-              ? root.urgent
-              : (control.checked ? Style.selectedStateColor(root.foreground, Commons.Color.accent) : root.dim)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            textFormat: Text.PlainText
-          }
-        }
-
-        MouseArea {
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: root.requestToggle()
-        }
-      }
-    }
-
-    // Force-release button: appears only when another actor holds the pause
-    // (pausedBy set). Clicking it calls miner-control force-release to clear
-    // any stranded hold regardless of who owns it.
-    Item {
-      id: forceRelease
-      // `control` lives inside `headline`, so it is not a valid anchor target
-      // from here. Both sit at the parent's right edge, so reserve the
-      // control's width plus a gap and anchor to the parent instead.
-      anchors.right: parent.right
-      anchors.rightMargin: Style.space(4) + Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
-      anchors.verticalCenter: parent.verticalCenter
-      visible: !root.unknown && root.controllable && root.pausedBy !== ""
-      readonly property int boxSize: Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
-      implicitWidth: boxSize
-      implicitHeight: boxSize
-
-      BorderSurface {
-        id: forceBox
-        anchors.fill: parent
-        radius: Style.cornerRadius > 0 ? Math.round(forceRelease.boxSize * 0.28) : 0
-        color: root.urgent
-        borderSpec: Border.flat(root.alpha(root.urgent, 0.6), 1)
-        opacity: root.busy ? 0.55 : 1
-
-        Text {
-          anchors.centerIn: parent
-          text: "\u{F0E47}"
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.bodySmall
-          textFormat: Text.PlainText
-        }
-      }
-
-      MouseArea {
-        id: forceMouse
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: if (root.fleet) root.fleet.forceRelease(root.miner)
-        PanelToolTip {
-          visible: forceMouse.containsMouse
-          fontFamily: root.fontFamily
-          text: "Force-release hold by " + root.pausedBy
-          + (root.pausedReason !== "" ? " · " + root.pausedReason : "")
-          + (root.pausedSince !== "" ? " · held " + root.ageText((Date.now() - Number(root.pausedSince || 0)) / 1000) : "")
         }
       }
     }

@@ -220,6 +220,30 @@ if 'model: root.rows' not in panel or 'MinerRow {' not in panel:
 print('ok' if not bad else 'FAIL:' + ','.join(bad))
 PY
 
+# G41: non-overlap geometry. The 2026-11-28 screenshot showed the force-release
+# icon painted over the hashrate text on held miners: the meter anchored to the
+# checkbox's width while the release button anchored independently to the
+# parent's right edge. Static markers lock in the two-slot control rail and
+# the self-sizing error banner.
+printf 'G41 no-overlap geometry : '
+python3 - <<'PY'
+def code(path):
+    return '\n'.join(line.split('//')[0] for line in open(path).read().splitlines())
+
+row = code('MinerRow.qml')
+panel = code('Panel.qml')
+bad = []
+for token in ('id: controlLane', 'width: root.controlLaneWidth',
+              'anchors.right: controlLane.left', 'anchors.left: parent.left'):
+    if token not in row:
+        bad.append('MinerRow.qml:' + token)
+if 'implicitHeight: Style.spacing.xl * 3' in panel:
+    bad.append('Panel.qml:fixed-error-banner-height')
+if 'implicitHeight: messageText.implicitHeight' not in code('components/ErrorBanner.qml'):
+    bad.append('ErrorBanner:self-sizing')
+print('ok' if not bad else 'FAIL:' + ','.join(bad))
+PY
+
 # --- Windows read-only collector gates (contract §5) ------------------------
 
 # G30: the contract's hard gate — every host with platform == "windows" MUST be

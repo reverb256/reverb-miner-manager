@@ -11,25 +11,21 @@ var thresholds = {
   fan: { warn: 50, alarm: 75 }
 }
 
-// Expected PRL hashrate per card, in TH/s, at the FLEET power caps — the
-// baseline the row meters are drawn against. Re-derived from LIVE miner
-// /summary readings on 2026-11-27, not the old skill table:
-//   forge-4060-0   64.37 TH/s @ 117 W     forge-4060-1  66.13 TH/s
-//   zephyr-3060ti  60.62 TH/s             nexus-3060ti  58.55 TH/s
-//   zephyr-3090    88.24 TH/s @ 249 W     (100.62 TH/s earlier the same day;
-//                                          the rolling reading varies with
-//                                          share luck and time since restart)
-// Reproduce: for each host, `curl -s http://127.0.0.1:<miner-port>/summary`
-// over ssh and read `.hashrate` / 1e12. Ports are in fleet.py FLEET.
-// The old v2.x-skill bands (4060 57-62, 3060 Ti 48-52, 3090 95-98) are stale:
-// every live card now sits outside them, which made every meter read as a
-// fault or a full bar regardless of the real state. Keep these bands wide
-// enough to absorb short-term variance — baselineCheck already flags a card
-// under 80% of min as a warning and under 50% as critical.
-var baselines = {
-  "RTX 4060": { min: 60, max: 68 },
-  "RTX 3060 Ti": { min: 56, max: 64 },
-  "RTX 3090": { min: 85, max: 100 }
+// Expected PRL hashrate bands (TH/s at each card's power cap) are DATA, not
+// view logic: fleet.py declares `baseline` next to each miner's port and
+// powerLimit, and poll.py puts it on every row. This module used to key a
+// hardcoded name->band table; it went stale twice (the v2.x skill table and
+// a later re-cap) and made healthy cards read as faults. Do not recreate it
+// here — resolveBand accepts the row itself or an explicit {min,max}.
+function resolveBand(value) {
+  if (!value) return null
+  var band = (typeof value === "object" && value.baseline !== undefined)
+    ? value.baseline : value
+  if (!band || typeof band !== "object") return null
+  var min = Number(band.min)
+  var max = Number(band.max)
+  if (!isFinite(min) || !isFinite(max) || min <= 0 || max < min) return null
+  return { min: min, max: max }
 }
 
 // A card under three quarters of its expected peak is the failure the skill
@@ -71,42 +67,42 @@ function assessHealth(record) {
   }
 }
 
-function baselineCheck(gpuName, hashrate) {
-  var baseline = baselines[gpuName]
-  if (!baseline) return null
+function baselineCheck(row, hashrate) {
+  var band = resolveBand(row)
+  if (!band) return null
   var hr = Number(hashrate || 0)
-  if (hr < baseline.min * 0.5) return "critical"
-  if (hr < baseline.min * 0.8) return "warning"
+  if (hr < band.min * 0.5) return "critical"
+  if (hr < band.min * 0.8) return "warning"
   return "normal"
 }
 
-// The baseline band for a card, or null when the model is not in the table.
-function baselineFor(name) {
-  return baselines[String(name || "")] || null
+// The row's band, or null when this miner has no measured expectation.
+function baselineFor(row) {
+  return resolveBand(row)
 }
 
-// Hashrate as a fraction of the expected peak (0..1). -1 when there is no
-// baseline for the model or no reading, so callers can hide the meter instead
-// of drawing an empty one that reads as a stopped miner.
-function baselineRatio(name, hashrate) {
-  var baseline = baselines[String(name || "")]
-  if (!baseline) return -1
+// Hashrate as a fraction of the row's expected peak (0..1). -1 when there is
+// no band or no reading, so callers hide the meter instead of drawing an
+// empty one that reads as a stopped miner.
+function baselineRatio(row, hashrate) {
+  var band = resolveBand(row)
+  if (!band) return -1
   var hr = Number(hashrate || 0)
   if (!isFinite(hr) || hr <= 0) return -1
-  return Math.max(0, Math.min(1, hr / (baseline.max * 1e12)))
+  return Math.max(0, Math.min(1, hr / (band.max * 1e12)))
 }
 
 // Below the low band the card is not merely "a bit slow": meter and number
 // turn urgent.
-function baselineLow(name, hashrate) {
-  var ratio = baselineRatio(name, hashrate)
+function baselineLow(row, hashrate) {
+  var ratio = baselineRatio(row, hashrate)
   return ratio >= 0 && ratio < lowFraction
 }
 
-function baselineText(name) {
-  var baseline = baselines[String(name || "")]
-  if (!baseline) return ""
-  return baseline.min + "-" + baseline.max + " TH/s expected"
+function baselineText(row) {
+  var band = resolveBand(row)
+  if (!band) return ""
+  return band.min + "-" + band.max + " TH/s expected"
 }
 
 // ---------------------------------------------------------------- GPU view
@@ -262,8 +258,8 @@ function rowFacts(miner, gpu, alarmC) {
     vramRatio: vramTotal > 0 ? Number(gpu.vramUsed || 0) / vramTotal : -1,
     shortName: shortName,
     hashrate: hashrate,
-    ratio: online ? baselineRatio(shortName, hashrate) : -1,
-    low: online && baselineLow(shortName, hashrate),
+    ratio: online ? baselineRatio(miner, hashrate) : -1,
+    low: online && baselineLow(miner, hashrate),
     hot: online && tempReliable && alarm > 0 && temp >= alarm,
     vramFull: vramTotal > 0 && Number(gpu.vramUsed || 0) / vramTotal >= 0.97
   }

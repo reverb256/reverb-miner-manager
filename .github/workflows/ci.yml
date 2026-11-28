@@ -34,6 +34,8 @@ jobs:
           for f in $files; do echo "py_compile $f"; python3 -m py_compile "$f"; done
       - name: manifest.json is valid JSON with the plugin id
         run: python3 -c "import json; m=json.load(open('manifest.json')); assert m['id'].startswith('io.github.reverb256.'), m['id']; print(m['id'], m['version'])"
+      - name: Fleet ↔ broker contract (no cluster needed)
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: No private addresses, tokens or keys committed
         run: |
           set -euo pipefail

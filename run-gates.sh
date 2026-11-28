@@ -547,14 +547,20 @@ python3 ./ai-control stop llama-99999 |
   python3 -c "import sys,json;print(json.load(sys.stdin)['ok'])"
 
 # G37: the poll's `ai` section carries the miner-row contract for every
-# registry workload: managed / desired / paused / state, the switch pair is
-# marked both ways, and workload probe records are marked managed vs the
-# read-only unmanaged endpoints (host llama-swap / LM Studio / ollama).
+# registry workload (managed / desired / paused / state) and every LLM probe
+# is either backed by exactly one registry row or explicitly allowlisted as
+# a real read-only endpoint. Zero unmanaged LLM endpoints is a PASS: PAIR,
+# LM Studio and ollama were deliberately retired (G39 forbids their return),
+# so requiring one would force a dead probe back into the fleet.
 printf 'G37 AI rows contract      : '
 python3 - <<'PY'
 import json, subprocess, sys
 sys.path.insert(0, '.')
-from fleet import AI_WORKLOADS
+from fleet import AI_WORKLOADS, GPU_FLEET
+
+# Deliberately empty. Add a name here only when a REAL read-only LLM endpoint
+# is restored to GPU_FLEET; never to make this gate green.
+UNMANAGED_LLM_ENDPOINTS = set()
 
 poll = json.loads(subprocess.run(
     ['python3', './poll.py'], capture_output=True, text=True, timeout=60,
@@ -580,36 +586,56 @@ for wid, row in by_id.items():
     elif row.get('paused') is not False:
         failures.append(f"{wid}: no-answer row reads paused")
 
-# The 3090 switch group: the two variants point at each other, and a workload
-# without a group has no siblings.
-a, b = by_id.get('llama-zephyr-3090'), by_id.get('llama-zephyr-3090-pq2')
-if not a or not b \
-        or a.get('switchSiblings') != ['llama-zephyr-3090-pq2'] \
-        or b.get('switchSiblings') != ['llama-zephyr-3090']:
-    failures.append("3090 switch group not paired")
+# Switch groups are OPTIONAL and currently empty (the 3090 pq2 variant was
+# retired in mining-k8s). Whatever groups do exist must be symmetric.
 for wid, row in by_id.items():
-    if not row.get('switchGroup') and row.get('switchSiblings'):
+    group, siblings = row.get('switchGroup'), row.get('switchSiblings') or []
+    if not group and siblings:
         failures.append(f"{wid}: siblings without a group")
+    if group:
+        for other in siblings:
+            peer = by_id.get(other) or {}
+            if AI_WORKLOADS.get(other, {}).get('switchGroup') != group \
+                    or wid not in (peer.get('switchSiblings') or []):
+                failures.append(f"{wid}: asymmetric switch sibling {other}")
 
-# Endpoint records: the k8s-managed probes carry the desired/paused view and
-# are MARKED managed; the rest are marked unmanaged (read-only).
+# Endpoint records: a k8s-backed probe carries desired/paused and is marked
+# managed; a read-only endpoint is marked unmanaged and has no desired state.
 llm = (poll.get('workloads') or {}).get('llm') or []
 managed = [r for r in llm if r.get('managed') is True]
 unmanaged = [r for r in llm if r.get('managed') is False]
-if not managed or not unmanaged:
-    failures.append(f"endpoint marks: {len(managed)} managed / {len(unmanaged)} unmanaged")
+if len(managed) + len(unmanaged) != len(llm):
+    failures.append("LLM endpoint record without a managed mark")
 if any(r.get('paused') is None for r in managed):
     failures.append("managed endpoint record without the desired/paused view")
+if any(r.get('paused') is not None for r in unmanaged):
+    failures.append("unmanaged endpoint record claims desired state")
+
+probe_names = set()
+for spec in GPU_FLEET.values():
+    for probe in spec.get('workloads') or []:
+        if probe.get('kind') == 'llm':
+            probe_names.add(probe.get('name'))
+managed_probes = {
+    entry['probe']['name'] for entry in AI_WORKLOADS.values()
+    if isinstance(entry.get('probe'), dict) and entry['probe'].get('name')
+}
+for name in sorted(probe_names - managed_probes - UNMANAGED_LLM_ENDPOINTS):
+    failures.append(f"LLM probe {name!r} neither managed nor allowlisted")
+for name in sorted(UNMANAGED_LLM_ENDPOINTS - probe_names):
+    failures.append(f"allowlisted LLM probe {name!r} is not in GPU_FLEET")
 
 print(
-    f"ok ({len(rows)} rows, 1 switch pair, {len(managed)} managed + {len(unmanaged)} unmanaged endpoints)"
+    f"ok ({len(rows)} rows, "
+    f"{len(managed)} managed + {len(unmanaged)} unmanaged endpoints)"
     if not failures else "FAIL:" + "; ".join(failures)
 )
 PY
 
-# G38: the switch plan is ordered and refuses non-group workloads. Pure check
-# (no cluster calls): the siblings are stopped FIRST (one GPU — free the card
-# before the new variant loads), then the picked variant starts.
+# G38: whatever switch groups exist stop their siblings FIRST (one GPU —
+# free the card before the new variant loads), then start the picked variant.
+# A workload without a group must refuse a switch. Pure check, no cluster
+# calls; an empty group set is valid since the 3090 pq2 lane was retired.
 printf 'G38 switch stops sibling   : '
 python3 - <<'PY'
 import importlib.machinery, importlib.util
@@ -620,15 +646,22 @@ ai = importlib.util.module_from_spec(spec)
 loader.exec_module(ai)
 
 failures = []
-plan = ai.switch_plan('llama-zephyr-3090-pq2', ai.AI_WORKLOADS['llama-zephyr-3090-pq2'])
-if plan != [('llama-zephyr-3090', 'stop'), ('llama-zephyr-3090-pq2', 'start')]:
-    failures.append(f"pq2 plan {plan!r}")
-plan = ai.switch_plan('llama-zephyr-3090', ai.AI_WORKLOADS['llama-zephyr-3090'])
-if plan != [('llama-zephyr-3090-pq2', 'stop'), ('llama-zephyr-3090', 'start')]:
-    failures.append(f"3090 plan {plan!r}")
-if ai.switch_plan('comfyui-zephyr', ai.AI_WORKLOADS['comfyui-zephyr']) is not None:
-    failures.append("non-group workload planned a switch")
-print("ok (siblings stopped first, then the pick; non-group refused)"
+groups = {}
+for wid, entry in ai.AI_WORKLOADS.items():
+    group = entry.get('switchGroup')
+    if group:
+        groups.setdefault(group, []).append(wid)
+        plan = ai.switch_plan(wid, entry)
+        expected = [(other, 'stop') for other in ai.switch_siblings(wid)] + [(wid, 'start')]
+        if plan != expected:
+            failures.append(f"{wid}: plan {plan!r} != {expected!r}")
+    else:
+        if ai.switch_plan(wid, entry) is not None:
+            failures.append(f"{wid}: non-group workload planned a switch")
+for group, members in groups.items():
+    if len(members) < 2:
+        failures.append(f"switch group {group!r} has one member")
+print(f"ok ({len(groups)} switch groups, stop-first order; non-group refused)"
       if not failures else "FAIL:" + "; ".join(failures))
 PY
 

@@ -399,11 +399,14 @@ Panel {
     if (workload.health !== true && workload.error) return String(workload.error)
     var parts = []
     var models = workload.models || []
+    // The row carries the live model id resolved from the endpoint. Prefer it
+    // over a static label or a cached probe entry so a quant switch is shown
+    // as it is, not as it was when the panel was written.
+    var id = String(workload.model || "")
+    if (models.length > 0 && id === "") id = String(models[0].id || "")
+    if (id !== "") parts.push(id.length > 40 ? id.slice(0, 38) + "…" : id)
     if (models.length > 0) {
       var first = models[0]
-      var id = String(first.id || "")
-      if (id.length > 40) id = id.slice(0, 38) + "…"
-      parts.push(id)
       if (first.quant) parts.push(String(first.quant))
       if (first.context) parts.push("ctx " + Math.round(Number(first.context) / 1024) + "k")
       if (first.slots) parts.push("slots " + Number(first.slotsProcessing || 0) + "/" + Number(first.slots))

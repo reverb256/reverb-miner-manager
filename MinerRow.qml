@@ -98,9 +98,12 @@ Item {
   readonly property color stateColor: root.online ? root.foreground : (root.paused ? (root.pausedBy !== "" ? root.urgent : root.dim) : root.urgent)
   readonly property bool stateFlagged: !root.online && !root.paused
 
+  // The pill already owns the state word. Repeating it in the meter column
+  // read as "paused ... paused" in the live panel; an offline row now leaves
+  // the numeric column empty, which also keeps the column fixed-width.
   readonly property string rateText: root.online
     ? Format.formatHashrate(facts.hashrate)
-    : root.stateLabel
+    : ""
 
   // Shares per hour is the throughput signal; when the pool has not accepted a
   // share recently the age of the last one is the useful number instead.
@@ -468,8 +471,10 @@ Item {
           // than half its own sustained rate (the gaming-rig signal). The
           // word is the marker; the tooltip carries the numbers.
           if (root.miner && root.miner.throttled === true) parts.push("throttled")
-          var pressure = Model.baselineText(root.shortName)
-          if (pressure !== "" && root.lowHashrate) parts.push("expected " + pressure)
+          // baselineText() already ends in "TH/s expected"; adding another
+          // prefix produced the live "expected 95-98 TH/s expected" echo.
+          var pressure = Model.baselineText(root.miner)
+          if (pressure !== "" && root.lowHashrate) parts.push(pressure)
           return parts.join("  ·  ")
         }
         color: root.dim
@@ -533,7 +538,7 @@ Item {
         if (used !== "") lines.push(used)
         if (root.gpu.owner) lines.push("on card: " + String(root.gpu.owner))
       }
-      var expected = Model.baselineText(root.shortName)
+      var expected = Model.baselineText(root.miner)
       if (expected !== "" && root.online) lines.push(expected)
       if (root.gpu && root.gpu.note) lines.push(String(root.gpu.note))
       if (root.online && root.shareText !== "") lines.push(root.shareText + " accepted")

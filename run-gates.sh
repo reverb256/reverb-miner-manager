@@ -619,3 +619,47 @@ if reconcile_out="$(python3 reconcile.py 2>&1)"; then
 else
   printf 'FAIL (rc=%s): %s\n' "$?" "$reconcile_out"
 fi
+
+# G40: pause/resume history contract. The broker serves {"events":[...]} with
+# an `event` key; no terminal resume is audited, so the poller must derive one
+# from the lease TTL and mark it inferred. A pause with a real release must
+# NOT get a second, inferred resume — that was the false "stuck" diagnosis on
+# forge on 2026-11-28.
+printf 'G40 audit history       : '
+python3 - <<'PY'
+import importlib.machinery
+import importlib.util
+import json
+
+source = open("poll.py", encoding="utf-8").read()
+problems = []
+for token in ('payload.get("events"', 'entry.get("event")'):
+    if token not in source:
+        problems.append("poll.py:" + token)
+if '.get("action"' in source:
+    problems.append("poll.py:legacy-action-key")
+panel = open("Panel.qml", encoding="utf-8").read()
+if "historyList" not in panel or "Pause history" not in panel:
+    problems.append("panel:no-history-section")
+
+loader = importlib.machinery.SourceFileLoader("poll_g40", "./poll.py")
+spec = importlib.util.spec_from_loader("poll_g40", loader)
+poll = importlib.util.module_from_spec(spec)
+loader.exec_module(poll)
+
+events = json.load(open("fixtures/broker-audit.json", encoding="utf-8"))["events"]
+resumed = poll._inferred_resumes(events, 1795876600.0)
+if len(resumed) != 1:
+    problems.append("inferred-count=%d" % len(resumed))
+elif (resumed[0]["gpu"] != "forge-4060-0"
+      or resumed[0]["epochMs"] != 1795876520671
+      or not resumed[0]["inferred"]):
+    problems.append("inferred-row=%r" % resumed[0])
+view = poll._audit_view(events[1])
+if view["event"] != "pause" or "lease 300s" not in view["reason"]:
+    problems.append("view=%r" % view)
+if poll._audit_view(events[0])["inferred"]:
+    problems.append("hold-was-inferred")
+print("ok (1 inferred resume, TTL reason, hold untouched)"
+      if not problems else "FAIL:" + "; ".join(problems))
+PY

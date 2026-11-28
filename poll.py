@@ -54,6 +54,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -1005,10 +1006,136 @@ def fetch_broker_audit():
         with urllib.request.urlopen(request, timeout=5) as response:
             payload = json.loads(response.read().decode())
             if isinstance(payload, dict):
-                return payload.get("audit", [])
+                # The broker serves {"events": [...]} (see pause_scheduler.py
+                # /audit). "audit" was a guess from an older draft and made
+                # every ledger read return [], which is why the panel's hold
+                # fields were always empty. Keep the old key as a fallback for
+                # an older broker, but never prefer it over the live contract.
+                rows = payload.get("events", payload.get("audit", []))
+                return rows if isinstance(rows, list) else []
     except Exception:
         pass
     return []
+
+
+# --- pause/resume history normalization ------------------------------------
+# The broker's audit vocabulary uses `event` (not `action`) and RFC3339 `ts`
+# plus a float `epoch`. A pause carries `ttl_seconds`; a terminal release does
+# not. Keep the two vocabularies separate here so a future schema change is a
+# one-line edit instead of a silent empty panel.
+AUDIT_PAUSE_EVENTS = ("pause", "hold", "preempt")
+AUDIT_TERMINAL_EVENTS = ("release", "force-release", "resume", "hold-expired")
+_AUDIT_LABELS = {
+    "pause": "paused for inference",
+    "hold": "held",
+    "preempt": "paused (preempted)",
+    "release": "released",
+    "force-release": "released (forced)",
+    "resume": "resumed",
+    "hold-expired": "hold expired",
+    "borrow": "borrowed",
+    "borrow-yield": "yielded",
+    "borrow-refused": "borrow refused",
+    "watchdog-sweep": "watchdog sweep",
+}
+
+
+def _audit_epoch(entry):
+    """Broker epoch seconds; parse `ts` when a producer omitted `epoch`."""
+    epoch = number(entry.get("epoch"))
+    if epoch > 0:
+        return epoch
+    text = str(entry.get("ts") or "")
+    if not text:
+        return 0.0
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _audit_view(entry, inferred=False):
+    derived = bool(entry.get("inferred")) or inferred
+    event = "resume" if derived else str(entry.get("event") or "")
+    epoch = _audit_epoch(entry)
+    ttl = number(entry.get("ttl_seconds"))
+    reason = str(entry.get("reason") or "")
+    if derived:
+        reason = "lease TTL expired; no terminal event was audited"
+    elif not reason and event == "pause" and ttl > 0:
+        # The broker's scheduler pauses are untagged in the ledger; the lease
+        # is the evidence that this was priority inference, not a human.
+        reason = "high-priority inference (lease %ds)" % int(ttl)
+    moment = datetime.fromtimestamp(epoch, timezone.utc) if epoch else None
+    return {
+        "event": event,
+        "eventLabel": ("resumed (inferred: idle-ttl)" if derived
+                       else _AUDIT_LABELS.get(event, event)),
+        "ts": str(entry.get("ts") or ""),
+        "epochMs": int(epoch * 1000),
+        "timeText": moment.strftime("%H:%M:%S") if moment else "",
+        "actor": str(entry.get("actor") or ""),
+        "reason": reason,
+        "gpu": str(entry.get("gpu") or ""),
+        "miner": str(entry.get("miner") or ""),
+        "ttlSeconds": ttl,
+        "inferred": bool(derived),
+    }
+
+
+def _synthetic_resume(pause, gpu, expiry):
+    """A resume derived from a lease TTL, never presented as a broker fact."""
+    moment = datetime.fromtimestamp(expiry, timezone.utc)
+    return {
+        "event": "resume",
+        "eventLabel": "resumed (inferred: idle-ttl)",
+        "ts": moment.isoformat(timespec="microseconds").replace("+00:00", "Z"),
+        "epochMs": int(expiry * 1000),
+        "timeText": moment.strftime("%H:%M:%S"),
+        "actor": "scheduler (inferred)",
+        "reason": "lease TTL expired; no terminal event was audited",
+        "gpu": gpu,
+        "miner": str(pause.get("miner") or ""),
+        "ttlSeconds": 0,
+        "inferred": True,
+    }
+
+
+def _inferred_resumes(entries, now):
+    """One inferred resume per TTL pause episode with no terminal event.
+
+    Consecutive pauses closer together than the lease TTL are one episode
+    (the requester renewed the lease); the expiry that matters is the last
+    one. Holds without a TTL are never inferred — those are human decisions
+    and only a real release can end them.
+    """
+    by_gpu: dict[str, list] = {}
+    for entry in entries:
+        gpu = str(entry.get("gpu") or "")
+        ttl = number(entry.get("ttl_seconds"))
+        if gpu and ttl > 0 and str(entry.get("event") or "") in AUDIT_PAUSE_EVENTS:
+            by_gpu.setdefault(gpu, []).append(entry)
+    out = []
+    for gpu, pauses in by_gpu.items():
+        pauses.sort(key=_audit_epoch)
+        terminals = sorted(_audit_epoch(e) for e in entries
+                           if str(e.get("gpu") or "") == gpu
+                           and str(e.get("event") or "") in AUDIT_TERMINAL_EVENTS)
+        start = end = 0.0
+        last = None
+        for entry in pauses:
+            epoch = _audit_epoch(entry)
+            expiry = epoch + number(entry.get("ttl_seconds"))
+            if last is not None and epoch <= end:
+                end = max(end, expiry)
+                last = entry
+                continue
+            if last is not None and end <= now and not any(start <= t <= end for t in terminals):
+                out.append(_synthetic_resume(last, gpu, end))
+            start, end, last = epoch, expiry, entry
+        if last is not None and end > 0 and end <= now and not any(start <= t <= end for t in terminals):
+            out.append(_synthetic_resume(last, gpu, end))
+    return out
 
 
 def _k8s_endpoints_alive(hostport, timeout=2.0):
@@ -1439,45 +1566,66 @@ def poll_fleet():
         fleet_power += host_power
 
     # --- broker audit merge: who paused each GPU and when -------------------
-    # Best-effort: read the broker's /audit ledger and fold the most recent
-    # hold/release into the matching miner row. Matching is by GPU ID, which
-    # is the deploy name with the "peakminer-" prefix stripped.
-    _audit_entries = fetch_broker_audit()
-    _gpu_audit: dict[str, dict] = {}
+    # Best-effort: read the broker's /audit ledger and fold the pause history
+    # into the matching miner row. The ledger records the START of a pause but
+    # not its terminal resume (idle-ttl and panel-start are in the broker's pod
+    # log, absent from /audit). A panel that showed only ledger rows would call
+    # every pause a stuck hold, so the poller derives a clearly-marked inferred
+    # resume from the lease TTL. Nothing here changes the scheduler or a miner.
+    _audit_entries = [e for e in fetch_broker_audit() if isinstance(e, dict)]
+    _audit_by_gpu: dict[str, list] = {}
+    _audit_by_miner: dict[str, list] = {}
     for _entry in _audit_entries:
-        _gpu_id = _entry.get("gpu")
-        if not _gpu_id:
-            continue
-        _slot = _gpu_audit.setdefault(_gpu_id, {"holds": [], "releases": []})
-        _action = _entry.get("action", "")
-        if _action in ("hold", "preempt"):
-            _slot["holds"].append(_entry)
-        elif _action in ("release", "resume"):
-            _slot["releases"].append(_entry)
+        _gpu_id = str(_entry.get("gpu") or "")
+        _miner_id = str(_entry.get("miner") or "")
+        if _gpu_id:
+            _audit_by_gpu.setdefault(_gpu_id, []).append(_entry)
+        if _miner_id:
+            _audit_by_miner.setdefault(_miner_id, []).append(_entry)
+    for _entry in _inferred_resumes(_audit_entries, time.time()):
+        _audit_by_gpu.setdefault(_entry["gpu"], []).append(_entry)
+        if _entry["miner"]:
+            _audit_by_miner.setdefault(_entry["miner"], []).append(_entry)
+
     for _record in miners:
+        _unit = str(_record.get("unit") or "")
+        _deploy = _unit[:-8] if _unit.endswith(".service") else _unit
         _k8s = _record.get("k8s") or {}
-        _deploy = _k8s.get("deploy", "")
-        _gpu_id = _deploy[len("peakminer-"):] if _deploy.startswith("peakminer-") else ""
-        _slot = _gpu_audit.get(_gpu_id)
-        if not _slot:
+        if _k8s.get("deploy"):
+            _deploy = str(_k8s["deploy"])
+        _keys = {_deploy}
+        if _deploy.startswith("peakminer-"):
+            _keys.add(_deploy[len("peakminer-"):])
+        _events = []
+        for _key in _keys:
+            _events.extend(_audit_by_gpu.get(_key, []))
+            _events.extend(_audit_by_miner.get(_key, []))
+        if not _events:
             continue
-        _holds = sorted(_slot["holds"], key=lambda e: e.get("ts", ""), reverse=True)
-        _releases = sorted(_slot["releases"], key=lambda e: e.get("ts", ""), reverse=True)
-        if _holds:
-            _latest = _holds[0]
-            _record["pausedBy"] = _latest.get("actor")
-            _record["pausedReason"] = _latest.get("reason")
-            _record["pausedSince"] = _latest.get("ts")
-        if _releases:
-            _latest = _releases[0]
-            _record["lastReleasedBy"] = _latest.get("actor")
-            _record["lastReleasedAt"] = _latest.get("ts")
-        # Expose the full audit trail for this GPU so the panel can render a
-        # pause history list.
-        _record["auditTrail"] = {
-            "holds": _holds[:10],
-            "releases": _releases[:10],
-        }
+        _seen = set()
+        _views = []
+        for _entry in _events:
+            _view = _audit_view(_entry)
+            _fingerprint = (_view["event"], _view["epochMs"], _view["actor"], _view["gpu"])
+            if _fingerprint in _seen:
+                continue
+            _seen.add(_fingerprint)
+            _views.append(_view)
+        _views.sort(key=lambda v: v["epochMs"], reverse=True)
+        # auditTrail is a flat, newest-first list of normalized events. The
+        # panel renders it as the collapsed "Pause history" section.
+        _record["auditTrail"] = _views[:12]
+        _pause = next((v for v in _views if v["event"] in AUDIT_PAUSE_EVENTS), None)
+        if _pause and not any(v["event"] in AUDIT_TERMINAL_EVENTS
+                              and v["epochMs"] > _pause["epochMs"] for v in _views):
+            _record["pausedBy"] = _pause["actor"]
+            _record["pausedReason"] = _pause["reason"]
+            _record["pausedSince"] = _pause["ts"]
+        _release = next((v for v in _views
+                         if v["event"] in AUDIT_TERMINAL_EVENTS and not v["inferred"]), None)
+        if _release:
+            _record["lastReleasedBy"] = _release["actor"]
+            _record["lastReleasedAt"] = _release["ts"]
 
     # GPU + workload view: read-only, cached ~20 s inside gpu.py. A failure
     # here must never take the miners down with it — the panel renders the

@@ -1,0 +1,46 @@
+{
+  "_comment": "Broker /audit response shape, captured from the live 2026-11-28 forge pause chain. A pause with a TTL and no terminal event must yield ONE inferred resume; a pause with a real release must not.",
+  "events": [
+    {
+      "ts": "2026-11-27T01:44:30.355337Z",
+      "epoch": 1795743870.355337,
+      "event": "hold",
+      "gpu": "forge-4060-1",
+      "miner": "peakminer-forge-4060-1",
+      "actor": "omarchy-panel",
+      "reason": "panel-pause"
+    },
+    {
+      "ts": "2026-11-28T14:30:20.671948Z",
+      "epoch": 1795876220.671948,
+      "event": "pause",
+      "gpu": "forge-4060-0",
+      "miner": "peakminer-forge-4060-0",
+      "actor": "anon:10.42.7.11",
+      "renderer": false,
+      "ttl_seconds": 300.0
+    },
+    {
+      "ts": "2026-11-28T14:30:21.000000Z",
+      "epoch": 1795876221.0,
+      "event": "pause",
+      "gpu": "forge-4060-1",
+      "miner": "peakminer-forge-4060-1",
+      "actor": "anon:10.42.7.11",
+      "renderer": false,
+      "ttl_seconds": 300.0
+    },
+    {
+      "ts": "2026-11-28T14:30:30.000000Z",
+      "epoch": 1795876230.0,
+      "event": "release",
+      "gpu": "forge-4060-1",
+      "miner": "peakminer-forge-4060-1",
+      "actor": "anon:10.42.7.11",
+      "result": "restored"
+    }
+  ],
+  "count": 4,
+  "log": "/var/lib/homelab/gpu-locks/audit.jsonl",
+  "readable": true
+}

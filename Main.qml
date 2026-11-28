@@ -47,6 +47,16 @@ Item {
   property int gpuTotal: 0
   property int modelsLoaded: 0
   property int modelsOnDisk: 0
+  // Live work, from totals.inference. Loaded models say what COULD run; these
+  // say what IS running — busy llama.cpp slots plus ComfyUI queue runs. Two
+  // idle loaded servers must read as no inference, not as two.
+  property var inference: ({})
+  readonly property int inferenceSlots: Number(inference.processingSlots || 0)
+  readonly property int inferenceQueueRunning: Number(inference.queueRunning || 0)
+  readonly property int inferenceQueuePending: Number(inference.queuePending || 0)
+  readonly property int inferenceTokensIn: Number(inference.tokensIn || 0)
+  readonly property int inferenceTokensOut: Number(inference.tokensOut || 0)
+  readonly property bool inferenceBusy: Number(inference.active || 0) > 0
   property real vramUsed: 0
   property real vramTotal: 0
 
@@ -203,6 +213,7 @@ Item {
     gpuTotal = Number(totals.gpuTotal || 0)
     modelsLoaded = Number(totals.modelsLoaded || 0)
     modelsOnDisk = Number(totals.modelsOnDisk || 0)
+    inference = totals.inference || ({})
     vramUsed = Number(totals.vramUsed || 0)
     vramTotal = Number(totals.vramTotal || 0)
     lastUpdatedAt = Date.now()

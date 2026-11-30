@@ -248,6 +248,12 @@ PY
 
 # G30: every Windows host declares an explicit control mode. `none` is
 # monitor-only; `nssm` is start/stop/pause/resume over ssh through nssm.exe.
+#
+# Beyond the verb, `nssm` control must be BOUNDED: it needs an nssmPath and
+# every reachable unit must be declared in FLEET. krash2 is virus-quarantined
+# (its payload is hostile input) yet legitimately opts into nssm control with
+# pauseMode=stop because pearlhash is NOT_PAUSABLE — so the guarantee that has
+# to hold there is "only the units we declared", never a free-form target set.
 printf 'G30 windows control mode  : '
 python3 - <<'PY'
 import sys
@@ -256,9 +262,23 @@ from fleet import FLEET
 allowed = {"none", "nssm"}
 windows = [h for h, c in FLEET.items() if c.get("platform") == "windows"]
 bad = [h for h in windows if FLEET[h].get("control") not in allowed]
+problems = list(bad)
+for host in windows:
+    spec = FLEET[host]
+    if spec.get("control") != "nssm":
+        continue
+    if not spec.get("nssmPath"):
+        problems.append(f"{host}(nssm without nssmPath)")
+    units = [m.get("unit") for m in spec.get("miners") or [] if m.get("unit")]
+    if not units:
+        problems.append(f"{host}(nssm with no declared units)")
+    if "allowedUnits" in spec:
+        extra = sorted(set(spec["allowedUnits"]) - set(units))
+        if extra:
+            problems.append(f"{host}(allows undeclared {extra})")
 detail = ", ".join(f"{h}={FLEET[h].get('control')}" for h in windows)
-print(f"ok ({detail})" if windows and not bad
-      else "FAIL:" + (",".join(bad) if bad else "no windows hosts found"))
+print(f"ok ({detail})" if windows and not problems
+      else "FAIL:" + (",".join(problems) if problems else "no windows hosts found"))
 PY
 
 # G31: a SAVED status.json fixture parses to the same row values as the ssh

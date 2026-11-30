@@ -277,6 +277,14 @@ Item {
   readonly property real revenuePrice: Number(revenue.price || 0)
   readonly property real revenueRate: Number(revenue.rateCoinsPerHsDay || 0)
   readonly property string revenueCurrency: String(revenue.currency || "USD").toUpperCase()
+  // Ready means "we have a usable rate AND price", never "the last fetch
+  // succeeded". A failed refresh must not blank the earnings line: the previous
+  // rate is still the best estimate we have, and it is refreshed every
+  // revenueIntervalSec. Regression that produced this comment: a bad edit set
+  // every timer's running=false with no working kick, so the fetch never ran
+  // again and RevenueReady silently stayed false -> the whole Earnings section
+  // vanished from the panel with no error anywhere. Keep the last good values
+  // and surface the failure through revenueError instead of hiding the number.
   readonly property bool revenueReady: revenuePrice > 0 && revenueRate > 0
 
   function earningsDayCoins(hashrate) {
@@ -341,10 +349,17 @@ Item {
     }
   }
 
+  // WHY `running: totalHashrate > 0` and not `running: true`:
+  // the rate fetch is PRICED AGAINST the fleet's hashrate. Firing it before the
+  // first poll has landed computes $0.00/day, and because the interval is 600 s
+  // the panel then shows a wrong number for ten minutes. Measured 2026-11-30:
+  // the journal read "revenue estimate loaded — $0.00/day at PRL 1.6439" while
+  // the fleet was mining ~470 TH/s, because fetch #1 raced the first poll.
+  // Gate on the signal we need, then let triggeredOnStart do the work.
   Timer {
     id: revenueTimer
     interval: Math.max(60, Number(setting("revenueIntervalSec", 600))) * 1000
-    running: true
+    running: root.totalHashrate > 0
     repeat: true
     triggeredOnStart: true
     onTriggered: root.refreshRevenue()
@@ -432,7 +447,11 @@ Item {
   Timer {
     id: xmrRevenueTimer
     interval: Math.max(60, Number(setting("revenueIntervalSec", 600))) * 1000
-    running: true
+    // Same ordering rule as revenueTimer. XMR is priced against the CPU miner's
+    // hashrate; with no xmrig lane reporting there is nothing to price yet.
+    // (krash3's xmrig API was not answering :12000 at the time of writing, so
+    // this deliberately stays dormant instead of publishing a $0.00 estimate.)
+    running: root.totalXmrigHashrate > 0
     repeat: true
     triggeredOnStart: true
     onTriggered: root.refreshXmrRevenue()

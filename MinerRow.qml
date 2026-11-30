@@ -370,6 +370,52 @@ Item {
         }
       }
 
+      // Mining software selector: shows the active software and lets the
+      // user switch via fleet.switchSoftware. Only for NSSM-controlled hosts
+      // (krash3) that declare softwareOptions.
+      Item {
+        id: softwareSelect
+        anchors.left: controlLane.right
+        anchors.leftMargin: Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+        visible: !root.unknown && root.controllable && root.miner && root.miner.softwareOptions !== undefined && root.miner.softwareOptions.length > 0
+        width: root.controlBoxSize + Style.space(10)
+        height: root.controlBoxSize
+
+        BorderSurface {
+          id: softwareBox
+          anchors.fill: parent
+          radius: Style.cornerRadius > 0 ? Math.round(root.controlBoxSize * 0.28) : 0
+          color: root.alpha(root.foreground, 0.08)
+          borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+          opacity: root.busy ? 0.55 : 1
+
+          Text {
+            anchors.centerIn: parent
+            text: root.miner ? root.miner.software : "—"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
+        }
+
+        MouseArea {
+          id: softwareMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: if (root.fleet) root.fleet.switchSoftware(root.miner)
+          PanelToolTip {
+            visible: softwareMouse.containsMouse
+            fontFamily: root.fontFamily
+            text: "Switch mining software · " + (root.miner ? root.miner.software : "—")
+          }
+        }
+      }
+
       // The meter column is fixed width so bars line up down the list: bar =
       // hashrate against the model's expected peak (Model.js), number beside
       // it. It anchors to the control rail, not to whichever button happens

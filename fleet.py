@@ -216,24 +216,44 @@ FLEET = _apply_host_overrides({
         "local": False,
         "user": "j_kro",
         "platform": "windows",
-        # The Kryptex desktop app, not peakminer: monitor-only. There is no
-        # systemd/NSSM unit, so the panel hides this row's pause/resume.
-        "control": "none",
-        "kind": "kryptex",
+        # The Kryptex desktop app is no longer the only miner on krash3:
+        # NSSM services `krash-gpu-miner` (peakminer) and `krash-cpu-miner`
+        # (xmrig) are controlled by the Krash Miner Manager WPF app and can
+        # also be paused/resumed/started/stopped from this panel over ssh via
+        # `nssm.exe` at C:\peakminer\nssm.exe.
+        "control": "nssm",
+        "kind": "windows-nssm",
+        "nssmPath": "C:\\peakminer\\nssm.exe",
+        "gpuService": "krash-gpu-miner",
+        "cpuService": "krash-cpu-miner",
+        # Current mining software per slot; the WPF app's software selector
+        # writes to NSSM (miner-control `set` path) and poll.py reports the
+        # active binary from the NSSM config.
+        "software": {
+            "gpu": "peakminer",
+            "cpu": "xmrig",
+        },
+        "softwareOptions": {
+            "gpu": [
+                {"key": "peakminer", "displayName": "peakminer", "binary": "C:\\peakminer\\peakminer.exe"},
+                {"key": "srbminer", "displayName": "SRB Miner", "binary": "C:\\peakminer\\srbminer.exe"},
+            ],
+            "cpu": [
+                {"key": "xmrig", "displayName": "XMRig", "binary": "C:\\peakminer\\xmrig.exe"},
+                {"key": "srbminer", "displayName": "SRB Miner", "binary": "C:\\peakminer\\srbminer.exe"},
+            ],
+        },
         # Read-only collector first (same rules as krash2), ssh read as the
         # fallback.
         "source": "collector",
         # Collector endpoint: host-specific, from the local overrides file.
-        # The bundled CPU xmrig's API port: the probe reads it over ssh today,
-        # and the collector carries it verbatim as miners."12000". Declared so
-        # a collector payload's ports are checked against a known set.
         "auxPorts": [12000],
         "miners": [
             {
                 # The bundled SRBMiner's API port on the host (the PRL miner).
                 "port": 12008,
-                # No unit exists; this is the row's display identity.
-                "unit": "kryptex-app",
+                # NSSM service identity for the GPU miner slot.
+                "unit": "krash-gpu-miner",
                 "label": "RTX 4060",
                 "powerLimit": 115,
                 "baseline": {"min": 64, "max": 72},

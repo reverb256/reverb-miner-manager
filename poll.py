@@ -1328,6 +1328,11 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     # The Kryptex app rig has no unit to control: the panel hides the
     # pause/resume button when controllable is false.
     record["controllable"] = config.get("control") != "none"
+    # Active mining software per slot (NSSM Application binary), reported
+    # from the fleet config. The WPF app's software selector writes to NSSM;
+    # this panel reflects what is configured and can switch via `set`.
+    record["software"] = (config.get("software") or {}).get("gpu") if entry.get("unit") == config.get("gpuService") else (config.get("software") or {}).get("cpu")
+    record["softwareOptions"] = (config.get("softwareOptions") or {}).get("gpu") if entry.get("unit") == config.get("gpuService") else (config.get("softwareOptions") or {}).get("cpu")
     # Share throughput rides the same summary as the hashrate: the
     # broker covers the k3s/host boxes, the ssh paths (the two Windows
     # rigs) do not report it — 0 there, and the row says so rather

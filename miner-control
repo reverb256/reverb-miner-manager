@@ -3,7 +3,7 @@
 
 The panel never builds a control command itself: it calls
 
-    miner-control <start|stop|restart|status> <host> <unit>
+    miner-control <start|stop|pause|resume|restart|status> <host> <unit>
 
 and this script resolves the host, checks the unit against the fleet
 definition, and runs the ONE allowed control path:
@@ -23,9 +23,10 @@ definition, and runs the ONE allowed control path:
     lane and refuses to resume under another owner's lease. restart is a
     `kubectl rollout restart` (no change to what holds the card); status reads
     the Deployment.
-  * Anything without a k3s mapping (krash2, krash3 - Windows, monitor-only):
-    status only. The old ssh systemctl/nssm control path is gone (2026-11-09:
-    host-level miner services are banned; k3s + broker is the only path).
+  * Windows NSSM miners (krash3): start/stop/pause/resume/status go through
+    `nssm.exe` over ssh (service names `krash-gpu-miner`, `krash-cpu-miner`).
+    pause/resume map to `nssm pause` / `nssm continue`.
+  * Anything without a k3s or NSSM mapping: monitor-only; control is refused.
 
 Refusing an unknown host/unit pair keeps a bad panel binding from reaching
 any control surface at all.
@@ -50,7 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fleet import FLEET  # noqa: E402
 
-ACTIONS = ("start", "stop", "restart", "status", "holds", "force-release")
+ACTIONS = ("start", "stop", "pause", "resume", "restart", "status", "set", "holds", "force-release")
 KUBECONFIG = str(Path.home() / ".kube" / "config")
 
 # --- k8s API endpoint failover -------------------------------------------------
@@ -310,16 +311,128 @@ def broker_force_release(gpu, actor, reason):
     return False, "unknown", f"broker force-release {gpu}: HTTP {code} {payload.get('error', '')}".strip()
 
 
+# --- Windows NSSM control over ssh -------------------------------------------
+# krash3's NSSM services (krash-gpu-miner, krash-cpu-miner) are controlled
+# via nssm.exe over ssh. nssm maps:
+#   start   -> nssm start <service>
+#   stop    -> nssm stop <service>
+#   pause   -> nssm pause <service>
+#   resume  -> nssm continue <service>
+#   status  -> sc query <service> (nssm has no status verb)
+# The service name IS the unit (no .service suffix on Windows).
+
+SSH_OPTIONS = [
+    "-o", "BatchMode=yes",
+    "-o", "ConnectTimeout=6",
+    "-o", "ServerAliveInterval=5",
+    "-o", "ControlMaster=auto",
+    "-o", f"ControlPath=/run/user/{os.getuid()}/ssh-miners-%C",
+    "-o", "ControlPersist=60",
+]
+
+
+def nssm_target(miner):
+    """(ssh_target, nssm_path) for the miner's host, or fail."""
+    host = None
+    for h, spec in FLEET.items():
+        for m in spec.get("miners") or []:
+            if m is miner or m.get("unit") == miner.get("unit"):
+                host = h
+                break
+        if host:
+            break
+    if not host:
+        fail(f"no fleet host for miner {miner.get('unit')}")
+    config = FLEET[host]
+    target = config.get("ssh") or f"{config['user']}@{config['ip']}"
+    nssm_path = config.get("nssmPath", "C:\\peakminer\\nssm.exe")
+    return target, nssm_path
+
+
+def nssm_service_name(miner):
+    """The NSSM service name for this miner (the unit IS the service name)."""
+    return miner.get("unit", "")
+
+
+def nssm_control(miner, action):
+    """Run `nssm <action> <service>` over ssh on the miner's host.
+
+    Returns (ok, state, error). state is "running"/"stopped"/"paused".
+    """
+    target, nssm_path = nssm_target(miner)
+    service = nssm_service_name(miner)
+    verb = "continue" if action == "resume" else action
+    script = f'cmd /c "{nssm_path} {verb} {service}"'
+    try:
+        completed = subprocess.run(
+            ["ssh", *SSH_OPTIONS, target, script],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as error:
+        return False, "unknown", f"ssh to {target} failed: {error}"
+    # Verify via sc query
+    status_ok, status_state, _ = nssm_status(miner)
+    expected = {"start": "running", "stop": "stopped", "pause": "paused",
+                "resume": "running"}[action]
+    ok = status_ok and status_state == expected
+    return ok, status_state if status_ok else "unknown", ""
+
+
+def nssm_status(miner):
+    """Query the NSSM service state via `sc query` over ssh.
+
+    Returns (ok, state, error). state is "running"/"stopped"/"paused"/"unknown".
+    """
+    target, nssm_path = nssm_target(miner)
+    service = nssm_service_name(miner)
+    script = f'cmd /c "sc query {service}"'
+    try:
+        completed = subprocess.run(
+            ["ssh", *SSH_OPTIONS, target, script],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as error:
+        return False, "unknown", f"ssh to {target} failed: {error}"
+    output = (completed.stdout or "").lower()
+    if "running" in output:
+        return True, "running", ""
+    if "paused" in output:
+        return True, "paused", ""
+    if "stopped" in output:
+        return True, "stopped", ""
+    return False, "unknown", (completed.stderr or "").strip()
+
+
+def nssm_set_application(miner, binary_path):
+    """Change the NSSM service's Application binary via `nssm set`.
+
+    Returns (ok, state, error).
+    """
+    target, nssm_path = nssm_target(miner)
+    service = nssm_service_name(miner)
+    script = f'cmd /c "{nssm_path} set {service} Application {binary_path}"'
+    try:
+        completed = subprocess.run(
+            ["ssh", *SSH_OPTIONS, target, script],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as error:
+        return False, "unknown", f"ssh to {target} failed: {error}"
+    return completed.returncode == 0, "unknown", "" if completed.returncode == 0 else (completed.stderr or "").strip()
+
+
 def build_command(host, unit, action, miner):
     k8s = miner.get("k8s")
     if k8s:
         if action in ("start", "stop", "holds", "force-release"):
             return None, "broker"
         return build_k8s_command(k8s, action), "k8s"
-    # No k3s mapping: monitor-only. The old ssh host-service control path was
-    # removed 2026-11-09; even `status` is answered by poll.py's read path.
-    fail(f"{host}/{unit} has no k3s mapping - monitor-only; {action} is refused "
-         "(host-level miner control is disabled; k3s + miner-pause-broker only)")
+    # Windows NSSM host (krash3): control via nssm.exe over ssh.
+    if miner.get("control") == "nssm":
+        return None, "nssm"
+    # No k3s or NSSM mapping: monitor-only; control is refused.
+    fail(f"{host}/{unit} has no k3s or NSSM mapping - monitor-only; {action} is refused "
+         "(k3s + miner-pause-broker or NSSM only)")
 
 
 def main():
@@ -362,6 +475,19 @@ def main():
                               "state": state, "error": error}))
             sys.exit(0 if ok else 1)
         ok, state, error = broker_control(miner["k8s"], args.action)
+        print(json.dumps({"ok": ok, "action": args.action, "host": args.host,
+                          "unit": unit, "mode": mode, "state": state, "error": error}))
+        sys.exit(0 if ok else 1)
+
+    if mode == "nssm":
+        if args.action == "status":
+            ok, state, error = nssm_status(miner)
+        elif args.action == "set":
+            # `miner-control set <host> <unit> <binary_path>` — switch mining software
+            binary = sys.argv[4] if len(sys.argv) > 4 else ""
+            ok, state, error = nssm_set_application(miner, binary)
+        else:
+            ok, state, error = nssm_control(miner, args.action)
         print(json.dumps({"ok": ok, "action": args.action, "host": args.host,
                           "unit": unit, "mode": mode, "state": state, "error": error}))
         sys.exit(0 if ok else 1)

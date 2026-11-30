@@ -515,8 +515,40 @@ Item {
     process.running = true
   }
 
-  function pause(miner) { runAction("stop", miner) }
-  function resume(miner) { runAction("start", miner) }
+  // Pause/resume: NSSM-controlled hosts (krash3) use nssm pause/continue;
+  // k3s hosts use the broker's hold/start. Both are reached through miner-control
+  // with the "pause"/"resume" actions — miner-control maps them to the right
+  // path per host type.
+  function pause(miner) { runAction("pause", miner) }
+  function resume(miner) { runAction("resume", miner) }
+
+  // Switch mining software: `miner-control set <host> <unit> <binary>` writes
+  // the new NSSM Application binary, then starts the service.
+  function switchSoftware(miner) {
+    if (!miner || !miner.softwareOptions || miner.softwareOptions.length === 0) return
+    var options = miner.softwareOptions
+    var current = miner.software || ""
+    // Pick the next option after the current one, wrapping around.
+    var nextIdx = -1
+    for (var i = 0; i < options.length; i++) {
+      if (options[i].key === current) { nextIdx = (i + 1) % options.length; break }
+    }
+    if (nextIdx < 0) nextIdx = 0
+    var next = options[nextIdx]
+    if (!next || !next.binary) return
+    markBusy(miner.unit, true)
+    var process = actionComponent.createObject(root, {
+      busyKeys: [String(miner.unit)],
+      label: String(miner.host) + " " + String(miner.label),
+      command: ["python3", pluginDir + "/miner-control", "set", String(miner.host), String(miner.unit), String(next.binary)]
+    })
+    if (!process) {
+      markBusy(miner.unit, false)
+      root.actionFailed("Could not start the miner control helper")
+      return
+    }
+    process.running = true
+  }
   function toggle(miner) {
     if (!miner) return
     // Monitor-only rows (the Kryptex app rig) have no unit behind them.

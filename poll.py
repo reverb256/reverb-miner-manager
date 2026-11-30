@@ -128,7 +128,7 @@ def query_host_over_ssh(config):
     target = config.get("ssh") or f"{config['user']}@{config['ip']}"
     try:
         completed = subprocess.run(
-            ["ssh", *SSH_OPTIONS, target, script],
+            ["ssh", *SSH_OPTIONS, "-o", "ControlMaster=no", "-o", "ControlPath=none", target, script],
             capture_output=True,
             text=True,
             timeout=SSH_TIMEOUT_SECONDS,
@@ -659,6 +659,7 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
         srb = None
     if not isinstance(xmrig, dict):
         xmrig = None
+    xmrig_online = xmrig is not None
 
     algorithm = next(iter((srb or {}).get("algorithms") or []), {})
     if not isinstance(algorithm, dict):
@@ -742,7 +743,7 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
                     "utilization_pct": utilization,
                     "power_w": power,
                 }
-            ],
+            ] if srb else [],
             # Passed through to the record for the xmrig readout in the panel.
             "xmrigHashrate": xmr_hashrate,
             "xmrigShares": xmr_shares,
@@ -750,6 +751,7 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
             "xmrigAlgo": xmr_algo,
             "xmrigPool": xmr_pool,
             "xmrigCpu": xmr_cpu,
+            "xmrigOnline": xmrig_online,
             # The throttle signal and its windows ride the summary so the
             # record builder passes them through for both transports.
             "srbWindows": windows,
@@ -760,54 +762,54 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
 
 
 def query_kryptex_rig(config):
-    """Read the Kryptex app rig (krash3) over the LAN + one ssh session.
+    """Read the Kryptex app rig (krash3) over one ssh session.
 
-    Not peakminer, so there is no /summary to read: PRL comes from the bundled
-    SRBMiner's HTTP API (it binds all interfaces, so the LAN reaches it), XMR
-    comes from the bundled xmrig's HTTP API and GPU power from nvidia-smi —
-    both 127.0.0.1-only, so they are gathered over ONE ssh session.
-
-    Returns {port: peakminer-shaped summary}, or None when unreachable.
+    Both miners bind 127.0.0.1 only, so SRB (port 4069) and xmrig (port 12000)
+    plus nvidia-smi are all gathered over ONE ssh session. Returns
+    {gpu_port: summary, cpu_port: summary}, or None when unreachable.
     """
-    port = config["miners"][0]["port"]
+    gpu_port = config["miners"][0]["port"]
+    # CPU port is declared in auxPorts; fall back to 12000 if not present.
+    cpu_port = (config.get("auxPorts") or [12000])[0]
 
-    try:
-        request = urllib.request.Request(
-            f"http://{config['ip']}:{port}/",
-            headers={"Accept": "application/json"},
-        )
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            srb = json.loads(response.read().decode())
-    except Exception:
-        # No SRBMiner listener. If ssh also fails, the host is truly down.
-        if not _ssh_ok(config):
-            return None
-        # SRBMiner is gone but the host reachable: krash3 may now run xmrig
-        # only (the Kryptex app GPU miner was removed). Fall through to gather
-        # xmrig + nvidia-smi data so the row stays informative.
-        srb = None
-
-    # The local-only reads over one ssh session. XMR_END separates the blocks:
-    # cmd/curl prints multi-line JSON, nvidia-smi follows as plain text.
+    # The local-only reads over one ssh session. SRB_END and XMR_END separate
+    # the blocks: cmd/curl prints multi-line JSON, nvidia-smi follows as text.
     script = "; ".join([
-        'cmd /c "curl.exe -s --max-time 3 http://127.0.0.1:12000/2/summary"',
+        "cmd /c 'curl.exe -s --max-time 3 http://127.0.0.1:4069/summary'",
+        "echo SRB_END",
+        "cmd /c 'curl.exe -s --max-time 3 -H \"Authorization: Bearer x\" http://127.0.0.1:12000/2/summary'",
         "echo XMR_END",
         "nvidia-smi -q -d POWER",
         "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits",
     ])
     target = config.get("ssh") or f"{config['user']}@{config['ip']}"
+    srb = None
     xmrig = None
     power = 0.0
     utilization = None
+    # SSH options without ControlMaster: krash3's multi-command script
+    # (SRB + xmrig + nvidia-smi over one ssh session) breaks when run through
+    # a multiplexed ControlMaster connection from the shared fleet options.
+    _kryptex_ssh_opts = [
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=6",
+        "-o", "ServerAliveInterval=5",
+    ]
     try:
         completed = subprocess.run(
-            ["ssh", *SSH_OPTIONS, target, script],
+            ["ssh", *_kryptex_ssh_opts, target, script],
             capture_output=True,
             text=True,
             timeout=SSH_TIMEOUT_SECONDS,
             check=False,
         )
-        xmr_part, _, nvidia_part = (completed.stdout or "").partition("XMR_END")
+        stdout = completed.stdout or ""
+        srb_part, _, rest = stdout.partition("SRB_END")
+        xmr_part, _, nvidia_part = rest.partition("XMR_END")
+        try:
+            srb = json.loads(srb_part.strip())
+        except (json.JSONDecodeError, ValueError):
+            srb = None
         try:
             xmrig = json.loads(xmr_part.strip())
         except (json.JSONDecodeError, ValueError):
@@ -822,7 +824,43 @@ def query_kryptex_rig(config):
     except (subprocess.TimeoutExpired, OSError):
         pass
 
-    return kryptex_summary(port, srb, xmrig, power, utilization)
+    # If ssh failed entirely, the host is unreachable.
+    if srb is None and xmrig is None and power == 0.0 and utilization is None:
+        if not _ssh_ok(config):
+            return None
+
+    # Normalize SRB's native response shape into what kryptex_summary expects:
+    #   algorithms[].pool.hashrate.1min   <- top-level hashrate
+    #   algorithms[].pool.wallet           <- pool.wallet
+    #   gpu_devices[].model                <- gpus[].name
+    #   gpu_devices[].temperature          <- gpus[].temperature_c
+    #   gpu_devices[].fan_speed_percent    <- gpus[].fan_pct
+    if srb and isinstance(srb, dict):
+        gpus_list = srb.get("gpus", [])
+        gpu_devices = []
+        for g in gpus_list:
+            gpu_devices.append({
+                "model": g.get("name", "GPU"),
+                "temperature": g.get("temperature_c"),
+                "fan_speed_percent": g.get("fan_pct"),
+            })
+        _hashrate = srb.get("hashrate", 0)
+        srb = {
+            "algorithms": [{
+                "hashrate": {"1min": _hashrate},
+                "pool": {
+                    "wallet": (srb.get("pool") or {}).get("wallet", ""),
+                }
+            }],
+            "gpu_devices": gpu_devices,
+            "miner_version": srb.get("version", ""),
+        }
+
+    # Split into two records: GPU (SRB) on gpu_port, CPU (xmrig) on cpu_port.
+    # kryptex_summary returns {port: summary}, so unwrap it.
+    gpu_summary = kryptex_summary(gpu_port, srb, None, power, utilization)[gpu_port]
+    cpu_summary = kryptex_summary(cpu_port, None, xmrig, None, None)[cpu_port]
+    return {gpu_port: gpu_summary, cpu_port: cpu_summary}
 
 
 def parse_nvidia_power(output):
@@ -1265,7 +1303,16 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     gpus = summary.get("gpus") if summary else None
     if not isinstance(gpus, list):
         gpus = []
-    online = bool(summary and gpus)
+    # A CPU-only row (xmrig on krash3) has an empty gpus list but carries
+    # xmrigHashrate — treat it as online when the CPU miner is answering.
+    online = bool(
+        summary
+        and (
+            gpus
+            or summary.get("xmrigOnline", False)
+            or number(summary.get("xmrigHashrate", 0)) > 0
+        )
+    )
 
     if paused:
         state = "paused"
@@ -1319,7 +1366,13 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
         # healed). Unmanaged rows fall back to live state.
         "managed": bool(k8s),
         "state": state,
-        "hashrate": number(gpu_entry.get("hashrate", summary.get("hashrate") if summary else 0)),
+        "hashrate": number(
+            gpu_entry.get("hashrate")
+            or summary.get("hashrate")
+            or summary.get("xmrigHashrate", 0)
+            if summary
+            else 0
+        ),
         "power": gpu_power,
         "temp": number(gpu_entry.get("temperature_c")),
         "fan": number(gpu_entry.get("fan_pct")),

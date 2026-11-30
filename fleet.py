@@ -222,7 +222,7 @@ FLEET = _apply_host_overrides({
         # also be paused/resumed/started/stopped from this panel over ssh via
         # `nssm.exe` at C:\peakminer\nssm.exe.
         "control": "nssm",
-        "kind": "windows-nssm",
+        "kind": "kryptex",
         "nssmPath": "C:\\peakminer\\nssm.exe",
         "gpuService": "krash-gpu-miner",
         "cpuService": "krash-cpu-miner",
@@ -243,20 +243,32 @@ FLEET = _apply_host_overrides({
                 {"key": "srbminer", "displayName": "SRB Miner", "binary": "C:\\peakminer\\srbminer.exe"},
             ],
         },
-        # Read-only collector first (same rules as krash2), ssh read as the
-        # fallback.
-        "source": "collector",
+        # Read both miners over one ssh session (SRB binds 127.0.0.1 only,
+        # xmrig binds 127.0.0.1 only). The collector path is not used for
+        # krash3 because its data is stale/incomplete — the ssh/Kryptex path
+        # in poll.py queries both miners directly.
+        "source": "ssh",
         # Collector endpoint: host-specific, from the local overrides file.
         "auxPorts": [12000],
         "miners": [
             {
                 # The bundled SRBMiner's API port on the host (the PRL miner).
-                "port": 12008,
+                "port": 4069,
                 # NSSM service identity for the GPU miner slot.
                 "unit": "krash-gpu-miner",
                 "label": "RTX 4060",
                 "powerLimit": 115,
                 "baseline": {"min": 64, "max": 72},
+            },
+            {
+                # CPU: bundled xmrig's API port on the host (127.0.0.1 only,
+                # read over one ssh session together with nvidia-smi).
+                "port": 12000,
+                # NSSM service identity for the CPU miner slot.
+                "unit": "krash-cpu-miner",
+                "label": "CPU",
+                "powerLimit": 0,
+                "baseline": {"min": 0, "max": 0},
             },
         ],
     },

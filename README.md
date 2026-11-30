@@ -138,8 +138,8 @@ Miners by host (unchanged):
 | zephyr | Omarchy | k3s `peakminer-zephyr-3060ti`, `peakminer-zephyr-3090` (rollback units: peakminer-3060ti.service, peakminer-3090.service) |
 | nexus | Omarchy | k3s `peakminer-nexus-3060ti` (rollback unit: peakminer-nexus-3060ti.service) |
 | forge | Omarchy | k3s `peakminer-forge-4060-0/1` (rollback units: peakminer-forge-4060-0/1.service) |
-| krash2 | Windows 11 | pearlhash (NSSM service) — **monitor-only** (read-only collector; control affirms are refused) |
-| krash3 | Windows 11 | Kryptex desktop app — **monitor-only** (read-only collector; no unit) |
+| krash2 | Windows 11 | pearlhash (NSSM service) — controllable via `nssm.exe` over ssh; pause/resume = stop/start (`NOT_PAUSABLE`) |
+| krash3 | Windows 11 | `krash-gpu-miner` + `krash-cpu-miner` (NSSM services) — controllable via `nssm.exe` over ssh |
 
 ### Windows read-only collector
 
@@ -155,9 +155,11 @@ accepted. `miners.<port>` then feeds the same parsing code the ssh read uses.
 **Fallback order: collector → ssh read → host offline.** Any collector failure
 (timeout, non-200, redirect, oversized body, bad JSON, failed validation) is a
 failed probe, never data. Payload data never reaches a shell, a file path, or
-a unit name. Both Windows rows are monitor-only: the panel draws no control
-for them, and `miner-control` refuses every control verb there while still
-answering read-only `status`.
+a unit name. Windows control is explicit per host: `control: "none"` keeps a
+row monitor-only, while `control: "nssm"` permits start/stop/pause/resume over
+ssh through `nssm.exe` (krash2's `pearlhash` is NOT_PAUSABLE, so that host sets
+`pauseMode: "stop"` and maps pause/resume to stop/start). `status` is always a
+read and stays available on every host.
 
 ### Earnings estimate
 
@@ -207,8 +209,9 @@ figures stay per-coin; the price caption lists both pool rates.
   kubectl rollout restart. There is no host-level (ssh systemd/NSSM) control path any
   more (2026-11-09). Targets are validated
   against the fleet definition before any control call, and monitor-only
-  hosts (`control: "none"` — both Windows rigs) refuse every control verb;
-  only the read-only `status` answers there. If the kubeconfig's
+  hosts (`control: "none"`) refuse every control verb; only the read-only
+  `status` answers there. Windows hosts with `control: "nssm"` control their
+  declared services through `nssm.exe` over ssh. If the kubeconfig's
   pinned apiserver is unreachable, `miner-control` probes the other cluster
   endpoints (cluster VIP → sentry → forge → nexus, read from the untracked
   `~/.config/omarchy/miners-k8s-endpoints`) and retries the

@@ -22,7 +22,7 @@
     }
   ],
   "miners": {
-    "12008": {
+    "4069": {
       "rig_name": "SRBMiner-Multi-Rig",
       "miner_version": "3.7.6",
       "mining_time": 10100,

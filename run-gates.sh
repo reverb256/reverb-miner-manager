@@ -33,11 +33,11 @@ printf 'G10 reads real unit        : '
 python3 ./miner-control status zephyr peakminer-3090.service |
   python3 -c "import sys,json;print(json.load(sys.stdin)['ok'])"
 
-# 2026-11-09: no host-level control path. A unit without a k3s mapping is
-# refused for every action (prints False); poll.py reads it instead.
-printf 'G10b refuses win unit (F)  : '
+# Windows NSSM control is explicitly opted in per fleet entry. krash2's
+# pearlhash is NOT_PAUSABLE, so pause/resume map to stop/start.
+printf 'G10b krash2 nssm status    : '
 python3 ./miner-control status krash2 pearlhash |
-  python3 -c "import sys,json;print(json.load(sys.stdin)['ok'])"
+  python3 -c "import sys,json;d=json.load(sys.stdin);s=d.get('state','?');print('ok ('+s+')' if d.get('ok') and d.get('mode')=='nssm' and s in ('running','stopped','paused') else 'FAIL:'+json.dumps(d))"
 # Pause/resume of a k3s miner is the broker's job, never kubectl scale; and
 # AI workloads are read-only (status only). Pure checks, no cluster calls.
 printf 'G10c pause via broker only : '
@@ -246,17 +246,18 @@ PY
 
 # --- Windows read-only collector gates (contract §5) ------------------------
 
-# G30: the contract's hard gate — every host with platform == "windows" MUST be
-# monitor-only. The collector is report-only by contract; a control affordance
-# on a Windows row would offer a verb neither transport can honour.
-printf 'G30 windows monitor-only  : '
+# G30: every Windows host declares an explicit control mode. `none` is
+# monitor-only; `nssm` is start/stop/pause/resume over ssh through nssm.exe.
+printf 'G30 windows control mode  : '
 python3 - <<'PY'
 import sys
 sys.path.insert(0, '.')
 from fleet import FLEET
+allowed = {"none", "nssm"}
 windows = [h for h, c in FLEET.items() if c.get("platform") == "windows"]
-bad = [h for h in windows if FLEET[h].get("control") != "none"]
-print(f"ok ({len(windows)} windows hosts, all control=none)" if windows and not bad
+bad = [h for h in windows if FLEET[h].get("control") not in allowed]
+detail = ", ".join(f"{h}={FLEET[h].get('control')}" for h in windows)
+print(f"ok ({detail})" if windows and not bad
       else "FAIL:" + (",".join(bad) if bad else "no windows hosts found"))
 PY
 
@@ -308,9 +309,10 @@ if validated3 is None:
 else:
     collected3, extras3 = poll.collector_summaries(cfg3, validated3)
     gpu0 = fixture3["gpus"][0]
+    gpu_port3 = cfg3["miners"][0]["port"]
     ssh_shaped3 = poll.kryptex_summary(
-        cfg3["miners"][0]["port"],
-        fixture3["miners"]["12008"], fixture3["miners"]["12000"],
+        gpu_port3,
+        fixture3["miners"][str(gpu_port3)], fixture3["miners"]["12000"],
         gpu0["power_w"], gpu0["util_pct"],
     )
     if rows("krash3", cfg3, collected3) != rows("krash3", cfg3, ssh_shaped3):
@@ -328,13 +330,14 @@ else:
     # the sustained 1-hour rate must flag the row throttled (and clear again
     # when the windows agree).
     throttled_payload = json.loads(json.dumps(fixture3))
-    arm = throttled_payload["miners"]["12008"]["algorithms"][0]["hashrate"]
+    gpu_key3 = str(gpu_port3)
+    arm = throttled_payload["miners"][gpu_key3]["algorithms"][0]["hashrate"]
     arm["1min"] = arm["1hr"] * 0.25
     tap = poll.validate_collector_payload("krash3", cfg3, throttled_payload)
     tsum, _ = poll.collector_summaries(cfg3, tap)
-    if not tsum[12008]["throttled"]:
+    if not tsum[gpu_port3]["throttled"]:
         failures.append("a 1min/1hr collapse did not flag throttled")
-    if tsum[12008]["srbWindows"].get("1hr") != fixture3["miners"]["12008"]["algorithms"][0]["hashrate"]["1hr"]:
+    if tsum[gpu_port3]["srbWindows"].get("1hr") != fixture3["miners"][gpu_key3]["algorithms"][0]["hashrate"]["1hr"]:
         failures.append("the throttle windows were reshaped")
 
 print("ok (both hosts: identical rows on both transports)" if not failures

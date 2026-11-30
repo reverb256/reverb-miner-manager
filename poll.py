@@ -18,7 +18,7 @@ Unit names are DATA, not derived. Each host owns its own naming:
           -> peakminer-forge-4060-0.service, peakminer-forge-4060-1.service
   krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
           -> pearlhash (NSSM service name)
-  krash3  Windows 11, the Kryptex desktop app (monitor-only; no unit).
+  krash3  Windows 11, NSSM services krash-gpu-miner / krash-cpu-miner.
           PRL via the bundled SRBMiner's API on the LAN; XMR + GPU power
           are 127.0.0.1-only reads, gathered over one ssh session.
 

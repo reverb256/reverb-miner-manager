@@ -198,9 +198,12 @@ FLEET = _apply_host_overrides({
         "source": "collector",
         # Collector endpoint: host-specific, from the local overrides file.
         # Declared so a payload's ports are checked against a known set.
-        # Monitor-only: the collector is report-only by contract and this box's
-        # NSSM unit is a host-side fact the panel must not offer a control for.
-        "control": "none",
+        # NSSM control over ssh: the collector stays report-only, but the
+        # service itself is addressable through nssm.exe. pearlhash is
+        # NOT_PAUSABLE, so pause/resume map to stop/start (pauseMode).
+        "control": "nssm",
+        "nssmPath": "C:\\ProgramData\\chocolatey\\lib\\NSSM\\tools\\nssm.exe",
+        "pauseMode": "stop",
         "miners": [
             {
                 "port": 4069,

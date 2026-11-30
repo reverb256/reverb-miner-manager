@@ -15,7 +15,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G6 | Unit names single-sourced | `grep -c '"unit"' poll.py` — `fleet.py` is the one source | `1` |
 | G9 | Refuses a bogus unit | `miner-control stop zephyr peakminer-99999.service` | `False` (`ok:false` IS the pass) |
 | G10 | Reads a real local unit | `miner-control status zephyr peakminer-3090.service` | `True` |
-| G10b | Reads the Windows unit | `miner-control status krash2 pearlhash` | `True` |
+| G10b | Reads the Windows unit | `miner-control status krash2 pearlhash` — routes to NSSM over ssh | `ok (running/stopped/paused)` |
 | G12 | Plugin present in shell.json | `grep -c io.github.reverb256.miners ~/.config/omarchy/shell.json` | `>= 1` |
 | G13 | Running shell discovers it | `listPlugins` on the RUNNING shell's config path (pgrep-derived; falls back to `/usr/share/omarchy/shell`). This box runs a custom clone at `~/omarchy/shell`. | `1` |
 | G15 | zephyr 3060 Ti live (k3s) | `miner-control status zephyr peakminer-3060ti.service` — routes to the k3s Deployment | `ok (active)` |
@@ -33,7 +33,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G27 | Keyboard confirm | `grep -c 'cursorConfirmIndex' Panel.qml` — Enter also two-steps a stop | count ≥ 1 |
 | G28 | Dashboard read-only | `poll.py`/`gpu.py` contain no `miner-control`/`ai-control` invocation and no kubectl mutation verb | `ok` |
 | G29 | Single scrollable pane | exactly one `Flickable` in `Panel.qml`; no `ScrollBar`/`ScrollView`/`contentY`/`flickableDirection` in `Panel.qml`/`MinerRow.qml`/`BarWidget.qml`/`components/*.qml`; the panel draws one `MinerRow` per entry of the merged `root.rows` list | `ok` |
-| G30 | Windows rows monitor-only | for every `FLEET` host with `platform == "windows"`, `control == "none"` — the collector contract's hard gate | `ok (N windows hosts, all control=none)` |
+| G30 | Windows control mode | every `platform == "windows"` host declares `control` in `{none, nssm}`; `nssm` hosts use `nssm.exe` over ssh, `none` stays monitor-only | `ok (<host>=<mode>, ...)` |
 | G31 | Collector fixture equivalence | `fixtures/krash2-status.json` + `fixtures/krash3-status.json` (saved status.json records) run through §5 validation + the shared record builder; rows must equal the ssh-shaped inputs for the same miners, session extras asserted, undeclared port dropped | `ok (both hosts: identical rows on both transports)` |
 | G32 | Hostile payloads rejected | oversized / wrong-type / bad-host / readonly:false bodies served over a real HTTP endpoint; each must be a failed probe that falls back to the ssh read — no exception, no payload data in the result. A valid payload positive control proves the gate cannot pass by rejecting everything | `ok (4 hostile bodies rejected → probe failed → ssh fallback)` |
 | G33 | AI control failover | `ai-control status llama-nexus-3060ti` with `KUBECONFIG` pointing at a dead server (an-unreachable-test-server) must land via a peer — `retrying via` on stderr proves the failover path ran. Also asserts the failover candidate/marker/timeout constants stay IDENTICAL to `miner-control`'s (deliberate copies, no drift) | `ok (failover, candidate lists in step)` |
@@ -63,8 +63,10 @@ transports.
 Fallback order: collector → ssh read → host offline. **Any** collector failure
 (timeout, non-200, redirect, oversized, bad JSON, failed validation) is a
 failed probe, never data. Nothing from a payload reaches a shell, a file path,
-or a unit name. `miner-control status` stays available on monitor-only hosts
-(it is a read); every control verb is refused there.
+or a unit name. Hosts with `control: "none"` stay monitor-only: `status` is
+still read, every control verb is refused. Hosts with `control: "nssm"` are
+controlled over ssh through `nssm.exe`; if the service is not pausable the
+host sets `pauseMode: "stop"`, which maps pause/resume to stop/start.
 
 CONTROL-PATH FAILOVER (2026-09-24): the kubeconfig pins ONE apiserver, so the
 nexus-k3s outage made every panel start/stop fail while the cluster stayed

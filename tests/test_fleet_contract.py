@@ -69,11 +69,14 @@ class FleetContract(unittest.TestCase):
         expected = {host: list(rows) for host, rows in CANONICAL_MINERS.items()}
         self.assertEqual(actual, expected)
 
-    def test_windows_hosts_are_monitor_only(self):
+    def test_windows_hosts_declare_control_mode(self):
         windows = [h for h, s in self.fleet.FLEET.items() if s.get("platform") == "windows"]
         self.assertTrue(windows)
         for host in windows:
-            self.assertEqual(self.fleet.FLEET[host].get("control"), "none")
+            spec = self.fleet.FLEET[host]
+            self.assertIn(spec.get("control"), ("none", "nssm"), host)
+            if spec.get("control") == "nssm":
+                self.assertTrue(spec.get("nssmPath"), f"{host}: nssm without nssmPath")
 
     def test_no_retired_probes_and_no_pq2_switch_group(self):
         for host, spec in self.fleet.GPU_FLEET.items():
@@ -130,8 +133,14 @@ class FleetContract(unittest.TestCase):
                 with self.subTest(host=host, unit=miner["unit"]):
                     band = miner.get("baseline")
                     self.assertIsInstance(band, dict, f"{host}/{miner['unit']}: no band")
-                    self.assertGreater(band["min"], 0)
-                    self.assertGreaterEqual(band["max"], band["min"])
+                    # A {min: 0, max: 0} band is the declared "no measured
+                    # expectation" (resolveBand returns null for it); any real
+                    # band must be positive and ordered.
+                    if band["min"] <= 0:
+                        self.assertEqual(band["max"], 0,
+                                         f"{host}/{miner['unit']}: zero min must mean no band")
+                    else:
+                        self.assertGreaterEqual(band["max"], band["min"])
         model_js = (ROOT / "Model.js").read_text(encoding="utf-8")
         self.assertNotIn("var baselines =", model_js)
         self.assertIn("function resolveBand(", model_js)

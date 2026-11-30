@@ -27,6 +27,7 @@ Item {
   readonly property var cells: [
     { value: root.totalText, label: "FLEET", alarming: false },
     { value: root.countsText, label: "MINERS", alarming: root.countsAlarming },
+    { value: root.powerText, label: "POWER", alarming: false },
     { value: root.ageText, label: "POLL", alarming: root.ageAlarming },
   ]
 
@@ -44,7 +45,7 @@ Item {
   Row {
     id: grid
 
-    readonly property real cellWidth: Math.max(0, (width - spacing * 2) / 3)
+    readonly property real cellWidth: Math.max(0, (width - spacing * 3) / 4)
 
     anchors.left: parent.left
     anchors.right: parent.right

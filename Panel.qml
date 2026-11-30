@@ -65,7 +65,7 @@ Panel {
   readonly property int tempWarnC: Number(setting("tempWarnC", 70))
   readonly property int tempAlarmC: Number(setting("tempAlarmC", 80))
 
-  readonly property string minerGlyph: "\u{F08B7}"
+  readonly property string minerGlyph: ""
 
   readonly property bool alarming: {
     if (!root.fleet) return false
@@ -529,26 +529,6 @@ Panel {
           width: parent.width
           spacing: Style.spacing.md
 
-        PanelHero {
-          width: parent.width
-          title: "GPU Fleet"
-          // Power is the reading that is not in the summary strip; the mining
-          // count and the hashrate total are, and are not repeated here.
-          meta: root.powerText === "" ? "" : root.powerText + " draw"
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-
-          iconComponent: Component {
-            Text {
-              text: root.minerGlyph
-              color: root.alarming ? root.urgent : root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.display
-              textFormat: Text.PlainText
-            }
-          }
-        }
-
         // ---- Is the fleet fine, and is this reading current -----------
         SummaryStrip {
           width: parent.width
@@ -564,21 +544,14 @@ Panel {
           fontFamily: root.fontFamily
         }
 
-        // ---- Poller failure -------------------------------------------
+          // ---- Errors (poller failure or a control that did not take) -----
+        // One banner for both failure modes: a stale poll or a rejected pause/
+        // resume. The banner shows the newest message first so the reader sees
+        // what just happened, not what happened ten polls ago.
         ErrorBanner {
-          visible: root.fleet ? root.fleet.lastError !== "" : false
+          visible: (root.fleet && root.fleet.lastError !== "") || root.actionError !== ""
           width: parent.width
-          message: root.fleet ? root.fleet.lastError : ""
-          urgent: root.urgent
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-        }
-
-        // ---- A pause or resume that did not take -----------------------
-        ErrorBanner {
-          visible: root.actionError !== ""
-          width: parent.width
-          message: root.actionError
+          message: root.actionError !== "" ? root.actionError : root.fleet.lastError
           urgent: root.urgent
           foreground: root.foreground
           fontFamily: root.fontFamily
@@ -1103,9 +1076,7 @@ Panel {
             root.clockTick
             if (!root.fleet) return ""
             if (root.fleet.refreshing) return "Refreshing…"
-            if (root.fleet.lastUpdatedAt > 0)
-              return "Updated " + Format.formatAgo(root.fleet.lastUpdatedAt) + "   ·   R to refresh"
-            return ""
+            return "R to refresh"
           }
           color: root.dim
           font.family: root.fontFamily

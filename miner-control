@@ -216,7 +216,7 @@ def build_k8s_command(k8s, action):
         return [kubectl, "-n", ns, "get", "deploy", deploy, "-o", "json"]
     if action == "restart":
         return [kubectl, "-n", ns, "rollout", "restart", f"deploy/{deploy}"]
-    # start/stop never reach here: they go through the broker (broker_control).
+    # start/stop/pause/resume never reach here: they go through the broker (broker_control).
     fail(f"{action} on {deploy} must go through the miner-pause-broker")
 
 
@@ -424,7 +424,7 @@ def nssm_set_application(miner, binary_path):
 def build_command(host, unit, action, miner):
     k8s = miner.get("k8s")
     if k8s:
-        if action in ("start", "stop", "holds", "force-release"):
+        if action in ("start", "stop", "pause", "resume", "holds", "force-release"):
             return None, "broker"
         return build_k8s_command(k8s, action), "k8s"
     # Windows NSSM host (krash3): control via nssm.exe over ssh.

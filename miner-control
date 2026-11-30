@@ -273,7 +273,7 @@ def broker_gpu(base, deploy):
 
 
 def broker_control(k8s, action):
-    """stop -> /hold, start -> /start (actor-scoped reconcile_start: resumes
+    """stop/pause -> /hold, start/resume -> /start (actor-scoped reconcile_start: resumes
     only a broker-owned pause, defers to another owner's hold). Returns
     (ok, state, error)."""
     base = broker_url()

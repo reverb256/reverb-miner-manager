@@ -36,6 +36,9 @@ CANONICAL_MINERS = {
         ("peakminer-forge-4060-0.service", "peakminer-forge-4060-0", 21550),
         ("peakminer-forge-4060-1.service", "peakminer-forge-4060-1", 21552),
     ],
+    "sentry": [
+        ("peakminer-sentry-4060-0.service", "peakminer-sentry-4060-0", 21555),
+    ],
 }
 
 RETIRED_PROBE = re.compile(r"pair|lm ?studio|llmster", re.I)

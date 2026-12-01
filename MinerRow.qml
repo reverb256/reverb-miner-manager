@@ -373,12 +373,22 @@ Item {
       // Mining software selector: shows the active software and lets the
       // user switch via fleet.switchSoftware. Only for NSSM-controlled hosts
       // (krash3) that declare softwareOptions.
+      //
+      // Anchored to the LEFT of the control lane, not its right. controlLane is
+      // pinned to parent.right, so `anchors.left: controlLane.right` placed this
+      // selector OUTSIDE the row — it rendered past the panel edge and read as
+      // the checkbox cluster escaping its bounds. The rail now reads
+      // [rate] [software?] [checkbox rail] with everything inside.
       Item {
         id: softwareSelect
-        anchors.left: controlLane.right
-        anchors.leftMargin: Style.space(4)
+        anchors.right: controlLane.left
+        anchors.rightMargin: Style.space(4)
         anchors.verticalCenter: parent.verticalCenter
-        visible: !root.unknown && root.controllable && root.miner && root.miner.softwareOptions !== undefined && root.miner.softwareOptions.length > 0
+        // `softwareOptions` arrives as null on hosts that do not declare it, not
+        // merely undefined. Testing `!== undefined` let null through and
+        // `.length` then threw a TypeError on every row. Test the value itself.
+        visible: !root.unknown && root.controllable && root.miner
+                 && !!root.miner.softwareOptions && root.miner.softwareOptions.length > 0
         width: root.controlBoxSize + Style.space(10)
         height: root.controlBoxSize
 
@@ -422,7 +432,10 @@ Item {
       // to be visible, so a hold can never paint over the number.
       Item {
         id: rate
-        anchors.right: controlLane.left
+        // Sit to the left of whichever control is leftmost. softwareSelect only
+        // exists on hosts with softwareOptions (krash3), so anchoring to it
+        // unconditionally would leave a gap on every other row.
+        anchors.right: softwareSelect.visible ? softwareSelect.left : controlLane.left
         anchors.rightMargin: Style.spacing.md
         anchors.verticalCenter: parent.verticalCenter
         implicitWidth: Style.space(134)

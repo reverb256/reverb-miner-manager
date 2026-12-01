@@ -432,10 +432,14 @@ Panel {
     return active > 0 ? active + " active" : "none active"
   }
 
+  // The state pill's vocabulary is the same in all three row families
+  // (MinerRow, AiRow, WorkloadRow): active / paused / down / unknown. This
+  // returned "ok" and "asleep", so the workload list spoke a different
+  // language from the miner and AI lists either side of it.
   function workloadState(workload) {
     if (!workload) return ""
-    if (workload.asleep === true) return "asleep"
-    if (workload.health === true) return String(workload.state || "ok")
+    if (workload.asleep === true) return "paused"
+    if (workload.health === true) return "active"
     return workload.state === "unknown" ? "unknown" : "down"
   }
 
@@ -620,11 +624,6 @@ Panel {
           earningsText: root.fleet && root.fleet.revenueReady && modelData.miner && modelData.miner.online
             ? Format.formatFiat(root.fleet.earningsDayFiat(modelData.miner.hashrate), root.fleet.revenueCurrency) + "/day"
             : ""
-          extraText: root.fleet && modelData.miner && modelData.miner.online
-            && Number(modelData.miner.xmrigHashrate || 0) > 0
-            ? "XMR " + modelData.miner.xmrigText + "  ·  " + Number(modelData.miner.xmrigShares || 0).toFixed(0)
-              + "/" + Number(modelData.miner.xmrigSharesTotal || 0).toFixed(0) + " shares"
-            : ""
           // Who holds the pause, why, and since when — from the broker audit
           // ledger. Shown inline on the row so a stranded hold is visible at
           // a glance.
@@ -675,6 +674,9 @@ Panel {
               Text {
                 id: historyTime
                 anchors.left: parent.left
+                // Unframed rows inset by the same Style.space(10) a framed row
+                // uses, so the list's text lines up with the row text above.
+                anchors.leftMargin: Style.space(10)
                 anchors.verticalCenter: parent.verticalCenter
                 text: modelData.timeText
                 color: root.dim
@@ -688,6 +690,7 @@ Panel {
                 anchors.left: historyTime.right
                 anchors.right: parent.right
                 anchors.leftMargin: Style.spacing.sm
+                anchors.rightMargin: Style.space(10)
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.historyLine(modelData)
                 color: modelData.inferred ? root.dim : root.foreground
@@ -730,7 +733,10 @@ Panel {
           id: aiColumn
           visible: root.aiList.length > 0
           width: parent.width
-          spacing: Style.space(2)
+          // Framed rows share one gap (Style.spacing.md), the same as the miner
+          // rows and the workload rows; only the unframed sub-lists are
+          // tighter. 2 px here made the AI section look like a different list.
+          spacing: Style.spacing.md
 
           Repeater {
             model: root.aiList
@@ -942,7 +948,8 @@ Panel {
           id: k8sSection
           visible: root.k8sExpanded
           width: parent.width
-          spacing: Style.space(3)
+          // Unframed sub-lines: one rhythm with the history and model lists.
+          spacing: Style.space(2)
 
           Repeater {
             model: root.k8sNodes
@@ -956,6 +963,7 @@ Panel {
               Text {
                 id: nodeName
                 anchors.left: parent.left
+                anchors.leftMargin: Style.space(10)
                 anchors.verticalCenter: parent.verticalCenter
                 text: String(modelData.name)
                 color: root.dim
@@ -968,6 +976,7 @@ Panel {
               Text {
                 id: nodeValue
                 anchors.right: parent.right
+                anchors.rightMargin: Style.space(10)
                 anchors.left: nodeName.right
                 anchors.leftMargin: Style.spacing.sm
                 anchors.verticalCenter: parent.verticalCenter
@@ -989,6 +998,9 @@ Panel {
               required property var modelData
 
               width: k8sSection.width
+              // Same inset as every other row in the panel (see WorkloadRow).
+              leftPadding: Style.space(10)
+              rightPadding: Style.space(10)
               text: root.k8sPodText(modelData)
               color: root.dim
               font.family: root.fontFamily

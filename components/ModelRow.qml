@@ -7,6 +7,11 @@ import qs.Ui
 
 // One model file on disk: name, size, and whether it is currently loaded by
 // some model server on the same host. Read-only.
+//
+// An unframed row: this is a dense sub-list under its host's SectionLabel, so
+// it takes no surface. It does take the panel's row inset (Style.space(10)),
+// the same left edge as the text inside every framed row, so the list does not
+// sit in a column of its own.
 Item {
   id: root
 
@@ -24,6 +29,7 @@ Item {
   Text {
     id: nameText
     anchors.left: parent.left
+    anchors.leftMargin: Style.space(10)
     anchors.right: size.left
     anchors.rightMargin: Style.spacing.sm
     anchors.verticalCenter: parent.verticalCenter
@@ -39,6 +45,7 @@ Item {
   Text {
     id: size
     anchors.right: parent.right
+    anchors.rightMargin: Style.space(10)
     anchors.verticalCenter: parent.verticalCenter
     text: root.sizeText
     color: root.dim

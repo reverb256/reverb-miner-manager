@@ -90,6 +90,14 @@ class EveryReferencedIdExists(unittest.TestCase):
         for name in QML_FILES:
             text = self._strip_strings_and_comments(qml(name))
             defined = set(re.findall(r"\bid\s*:\s*([A-Za-z_]\w*)", text))
+            # QML properties are values too: `readonly property real revenueRate:`
+            # is referenced exactly like an id, so it must count as defined.
+            defined |= set(re.findall(
+                r"\b(?:readonly\s+)?property\s+(?:var|real|int|bool|string|alias|list|color)\s+"
+                r"([A-Za-z_]\w*)", text))
+            # functions and signals are callable members, also fine to reference
+            defined |= set(re.findall(r"\bfunction\s+([A-Za-z_]\w*)", text))
+            defined |= set(re.findall(r"\bsignal\s+([A-Za-z_]\w*)", text))
             assigned = set(re.findall(r"\b([A-Za-z_]\w*)\s*=", text))
             ignored = defined | assigned | {
                 "root", "parent", "model", "modelData", "index", "required",

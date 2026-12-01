@@ -325,9 +325,15 @@ Item {
     revenueUpdatedAt = Date.now()
     // debug, not info: this shell routes qml DEBUG/WARN to the journal but
     // never emits INFO-level qml lines.
-    console.debug("miners: revenue estimate loaded — "
-      + Format.formatFiat(earningsDayFiat(totalHashrate), revenueCurrency) + "/day at PRL "
-      + Number(parsed.price || 0).toFixed(4) + " " + revenueCurrency)
+    // Log the RATE, not a priced total: the displayed $/day is a live binding
+    // over totalHashrate (earningsDayFiat(totalHashrate)), so printing a priced
+    // figure here reported the hashrate at fetch time — which reads as a bug
+    // when the fetch lands before the first poll and shows "$0.00/day" while
+    // the panel itself is correct. Log what this fetch actually resolved.
+    console.debug("miners: revenue rate loaded — "
+      + revenueRate.toExponential(4) + " coins/PH/day"
+      + " at PRL " + Number(parsed.price || 0).toFixed(4) + " " + revenueCurrency
+      + " (priced live against the current hashrate)")
   }
 
   Process {
@@ -420,9 +426,13 @@ Item {
     }
     xmrRevenueError = ""
     xmrRevenue = parsed
-    console.debug("miners: xmr revenue loaded — "
-      + Format.formatFiat(earningsDayXmrFiat(totalXmrigHashrate), xmrRevenueCurrency) + "/day at XMR "
-      + Number(parsed.price || 0).toFixed(2) + " " + xmrRevenueCurrency)
+    // Rate, not a priced total — same reason as the PRL log above: the $/day is
+    // a live binding over the CPU hashrate, so a priced figure logged at fetch
+    // time reads as a bug when it lands before the xmrig lane reports.
+    console.debug("miners: xmr revenue rate loaded — "
+      + xmrRevenueRate.toExponential(4) + " coins/Hs/day"
+      + " at XMR " + Number(parsed.price || 0).toFixed(2) + " " + xmrRevenueCurrency
+      + " (priced live against the CPU hashrate)")
   }
 
   Process {

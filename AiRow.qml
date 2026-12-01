@@ -10,6 +10,12 @@ import "Model.js" as Model
 // same contract as MinerRow in a compact single line: state pill · workload
 // id · optional switch chip · async checkbox.
 //
+// Geometry and colour are the panel's ONE row spec (written down in
+// MinerRow.qml): the same 0.05/0.02 surface, Style.spacing.lg padding and
+// Style.space(10) inset, the same one-word pill and the same control lane
+// spacing. This row is COMPACT only in that it is one line — not in a
+// different set of numbers, which is what it used to be.
+//
 // The checkbox shows the workload's DESIRED state — its Deployment spec,
 // `!paused` — so a transient outage keeps the box checked while the workload
 // self-heals. Flipping it OFF (a stop) asks for one more click first; the
@@ -51,7 +57,7 @@ Item {
   // when hidden: a switch chip or checkbox appearing could otherwise squeeze
   // the identity column sideways and make the rows look like they overlap.
   readonly property int controlBoxSize: Math.max(22, Math.round(Style.spacing.controlHeight * 0.55))
-  readonly property int controlsLaneWidth: controlBoxSize * 2 + Style.spacing.md
+  readonly property int controlsLaneWidth: controlBoxSize * 2 + Style.spacing.sm
 
   // MinerRow's wording and colours: paused is stated (dim), not flagged; a
   // row that should run and does not — or one nobody could be asked about —
@@ -114,14 +120,14 @@ Item {
     return Qt.rgba(color.r, color.g, color.b, amount)
   }
 
-  implicitHeight: headline.implicitHeight + Style.spacing.lg
+  implicitHeight: headline.implicitHeight + Style.spacing.lg * 2
 
   BorderSurface {
     anchors.fill: parent
     radius: Style.cornerRadius
     // Paused and idle rows recede rather than disappear: a stopped model
     // server is still a fact about the fleet.
-    color: root.alpha(root.foreground, root.online ? 0.04 : 0.02)
+    color: root.alpha(root.foreground, root.online ? 0.05 : 0.02)
     borderSpec: Border.none()
   }
 

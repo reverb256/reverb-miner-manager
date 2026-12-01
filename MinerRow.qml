@@ -25,6 +25,24 @@ import "util/format.js" as Format
 // Every colour comes from the theme. The previous version hardcoded a grey
 // surface and green/orange/red status colours, which fought every theme that
 // was not dark.
+//
+// THE ROW SPEC. This file, AiRow.qml and components/WorkloadRow.qml are one
+// visual language, and these are its numbers — change one, change all three:
+//
+//   surface    alpha(foreground, live ? 0.05 : 0.02), Style.cornerRadius,
+//              a border only when the row is FLAGGED (heat, an unreachable
+//              host, a hold nobody owns, an unhealthy workload)
+//   inset      Style.space(10) left and right, Style.spacing.lg top and bottom
+//   state      one one-word pill, Style.space(58) wide, caption, on the LEFT
+//   identity   bodySmall bold; readings and detail caption, dim
+//   rhythm     Style.space(2) between a row's own lines, Style.spacing.md
+//              between rows in a section
+//
+// A row family may differ in what it SHOWS — this one carries a hashrate meter
+// and the pause controls, the AI rows a switch chip, the workload rows no
+// controls at all — but never in those numbers. Three lists that each picked
+// their own padding and their own fill is what made the panel read as three
+// different panels stacked in one popup.
 Item {
   id: root
 
@@ -42,9 +60,6 @@ Item {
   // formatting stays in one place, the same split the poller uses. Shown in
   // the hover detail, not the row lines.
   property string earningsText: ""
-  // One extra trailing fact on the second line — the krash3 rig's xmrig
-  // readout. Empty for peakminer rows.
-  property string extraText: ""
   // Who holds the pause (from the broker audit ledger), why, and when the
   // hold started. Empty when the user paused it themselves or it is not
   // paused. Shown inline on the row so a stranded hold is visible at a
@@ -67,6 +82,15 @@ Item {
   readonly property bool unknown: !!miner && miner.hostReachable === false && !online && !paused
   // Monitor-only rows (the Kryptex app rig) get no pause/resume at all.
   readonly property bool controllable: !root.miner || root.miner.controllable !== false
+  // The software chip that used to sit in the control rail is gone: it crowded
+  // the hashrate on the krash3 row. Nothing was lost by removing it, because
+  // peakminer (GPU) and xmrig (CPU) are separate LANES, not alternatives for
+  // one card — a slot chooses its own binary (gpu: peakminer | SRB Miner,
+  // cpu: xmrig | SRB Miner). That per-slot switch lives on the state pill now:
+  // middle-click only, so a stray left click is still inert and the rail keeps
+  // its width.
+  readonly property bool switchable: !!root.miner && !root.unknown
+    && !!root.miner.softwareOptions && root.miner.softwareOptions.length > 1
 
   // Fixed two-slot control lane. Both slots are reserved on every row, even
   // when only one is populated, so the meter column and the identity column
@@ -178,7 +202,7 @@ Item {
     return Qt.rgba(color.r, color.g, color.b, amount)
   }
 
-  implicitHeight: layout.implicitHeight + Style.spacing.xl * 2
+  implicitHeight: layout.implicitHeight + Style.spacing.lg * 2
 
   BorderSurface {
     anchors.fill: parent
@@ -200,7 +224,9 @@ Item {
     anchors.verticalCenter: parent.verticalCenter
     anchors.leftMargin: Style.space(10)
     anchors.rightMargin: Style.space(10)
-    spacing: Style.space(6)
+    // The row spec's rhythm: the readings sit under the headline at the same
+    // 2 px the other row families use for their second line.
+    spacing: Style.space(2)
 
     // ---- State, identity, hashrate against baseline, control ----------
     Item {
@@ -234,6 +260,17 @@ Item {
           font.pixelSize: Style.font.caption
           font.bold: root.online
           textFormat: Text.PlainText
+        }
+
+        // The per-slot software switch, off the crowded rail (see switchable).
+        // It cycles THIS slot's binaries, so the GPU row never offers a CPU
+        // miner and vice versa.
+        MouseArea {
+          anchors.fill: parent
+          hoverEnabled: true
+          acceptedButtons: Qt.MiddleButton
+          cursorShape: root.switchable ? Qt.PointingHandCursor : Qt.ArrowCursor
+          onClicked: if (root.switchable && root.fleet) root.fleet.switchSoftware(root.miner)
         }
       }
 
@@ -370,58 +407,15 @@ Item {
         }
       }
 
-      // Mining software selector: shows the active software and lets the
-      // user switch via fleet.switchSoftware. Only for NSSM-controlled hosts
-      // (krash3) that declare softwareOptions.
-      Item {
-        id: softwareSelect
-        anchors.left: controlLane.right
-        anchors.leftMargin: Style.space(4)
-        anchors.verticalCenter: parent.verticalCenter
-        visible: !root.unknown && root.controllable && root.miner && root.miner.softwareOptions !== undefined && root.miner.softwareOptions.length > 0
-        width: root.controlBoxSize + Style.space(10)
-        height: root.controlBoxSize
-
-        BorderSurface {
-          id: softwareBox
-          anchors.fill: parent
-          radius: Style.cornerRadius > 0 ? Math.round(root.controlBoxSize * 0.28) : 0
-          color: root.alpha(root.foreground, 0.08)
-          borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
-          opacity: root.busy ? 0.55 : 1
-
-          Text {
-            anchors.centerIn: parent
-            text: root.miner ? root.miner.software : "—"
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            font.bold: true
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-          }
-        }
-
-        MouseArea {
-          id: softwareMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: if (root.fleet) root.fleet.switchSoftware(root.miner)
-          PanelToolTip {
-            visible: softwareMouse.containsMouse
-            fontFamily: root.fontFamily
-            text: "Switch mining software · " + (root.miner ? root.miner.software : "—")
-          }
-        }
-      }
-
       // The meter column is fixed width so bars line up down the list: bar =
       // hashrate against the model's expected peak (Model.js), number beside
       // it. It anchors to the control rail, not to whichever button happens
       // to be visible, so a hold can never paint over the number.
       Item {
         id: rate
+        // Straight to the control rail. The software chip that used to sit
+        // between them is gone (it crowded the hashrate text on the krash3
+        // row for a fact the tooltip already carries).
         anchors.right: controlLane.left
         anchors.rightMargin: Style.spacing.md
         anchors.verticalCenter: parent.verticalCenter
@@ -512,7 +506,6 @@ Item {
           var parts = []
           if (root.power > 0) parts.push(Format.formatPower(root.power))
           if (root.shareText !== "") parts.push(root.shareText)
-          if (root.extraText !== "") parts.push(root.extraText)
           // The collector's SRB window ratio: the miner is running at less
           // than half its own sustained rate (the gaming-rig signal). The
           // word is the marker; the tooltip carries the numbers.
@@ -596,6 +589,16 @@ Item {
         lines.push("XMR " + root.miner.xmrigText + " · " + Number(root.miner.xmrigShares || 0).toFixed(0)
           + " shares of " + Number(root.miner.xmrigSharesTotal || 0).toFixed(0)
           + (root.miner.xmrigPool ? " · " + root.miner.xmrigPool : ""))
+      // The row no longer shows which software is running or the XMR lane:
+      // both crowded the hashrate. There is no switch behind them either —
+      // peakminer drives the GPU lane and xmrig the CPU lane, they are not
+      // alternatives for one card — so the software stays a hover fact.
+      if (String(root.miner.software || "") !== "")
+        lines.push("software: " + String(root.miner.software)
+          + (root.switchable
+            ? "  ·  middle-click the state to switch this slot ("
+              + root.miner.softwareOptions.map(function(o) { return String(o.displayName || o.key) }).join(" / ") + ")"
+            : ""))
       if (root.controllable && !root.unknown)
         lines.push(root.stopConfirm
           ? "click again to pause — stopping a miner needs confirmation"

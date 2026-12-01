@@ -99,6 +99,22 @@ class FleetContract(unittest.TestCase):
                 self.assertFalse(undeclared,
                                  f"{host}: allows units it never declares: {sorted(undeclared)}")
 
+    def test_windows_hosts_log_in_as_krash(self):
+        """Both krash boxes are the `krash` Windows account — never j_kro.
+
+        Operator rule, absolute: j_kro has no rights on those hosts, so a wrong
+        user turns every probe and every nssm verb into a silent auth failure.
+        fleet.py carried `user: j_kro` for krash3 until 2026-12-01 and only the
+        ssh alias (`User krash`) kept the reads working; the next fallback to
+        `user@ip` would have failed with no visible cause.
+        """
+        for spec_set in (self.fleet.FLEET, self.fleet.GPU_FLEET):
+            for host, spec in spec_set.items():
+                if spec.get("platform") != "windows":
+                    continue
+                self.assertEqual(spec.get("user"), "krash", host)
+                self.assertEqual(spec.get("ssh"), host, host)
+
     def test_no_retired_probes_and_no_pq2_switch_group(self):
         for host, spec in self.fleet.GPU_FLEET.items():
             for probe in spec.get("workloads") or []:

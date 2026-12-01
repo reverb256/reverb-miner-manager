@@ -297,6 +297,7 @@ def rows(host, config, summaries):
         row = poll.miner_record(host, config, entry, i, summaries.get(entry["port"]),
                                 True, False, [], session_text="")
         row.pop("sessionText", None)  # collector-only fact, not from the miners
+        row.pop("lastShareAgeSec", None)  # wall-clock delta — asserted separately below
         out.append(row)
     return out
 
@@ -316,6 +317,15 @@ else:
         failures.append("krash2 rows differ between collector and ssh inputs")
     if extras["sessionText"] != "none":
         failures.append(f"krash2 sessionText={extras['sessionText']!r}")
+    # The share fact: peakminer reports no share RATE, only the epoch of its
+    # last accepted share, so the row has to derive an age from `last_share_at`
+    # (whole seconds). Compare the collector row's value, not a rerun of the
+    # whole row — the delta is wall clock and cannot be part of an equality test.
+    age_row = poll.miner_record("krash2", cfg, cfg["miners"][0], 0,
+                                collected.get(4069), True, False, [], session_text="")
+    age = age_row.get("lastShareAgeSec")
+    if not isinstance(age, (int, float)) or age <= 0 or not float(age).is_integer():
+        failures.append(f"krash2 lastShareAgeSec={age!r} (last_share_at not used, or not whole seconds)")
     if extras["gpuPower"] != [117.87]:
         failures.append(f"krash2 gpuPower={extras['gpuPower']!r}")
 
@@ -330,11 +340,16 @@ else:
     collected3, extras3 = poll.collector_summaries(cfg3, validated3)
     gpu0 = fixture3["gpus"][0]
     gpu_port3 = cfg3["miners"][0]["port"]
-    ssh_shaped3 = poll.kryptex_summary(
-        gpu_port3,
-        fixture3["miners"][str(gpu_port3)], fixture3["miners"]["12000"],
-        gpu0["power_w"], gpu0["util_pct"],
-    )
+    cpu_port3 = (cfg3.get("auxPorts") or [12000])[0]
+    ssh_shaped3 = {
+        **poll.kryptex_summary(
+            gpu_port3, fixture3["miners"][str(gpu_port3)], None,
+            gpu0["power_w"], gpu0["util_pct"],
+        ),
+        **poll.kryptex_summary(
+            cpu_port3, None, fixture3["miners"][str(cpu_port3)], None, None,
+        ),
+    }
     if rows("krash3", cfg3, collected3) != rows("krash3", cfg3, ssh_shaped3):
         failures.append("krash3 rows differ between collector and ssh inputs")
     if extras3["sessionText"] != "in use":
@@ -430,6 +445,25 @@ if result != {4069: krash2["miners"]["4069"]}:
 def ssh_fallback(_):
     return {4069: {"sentinel": "ssh-path"}}
 
+# A VALID payload that carries none of the declared ports is ALSO a failed
+# probe. krash2 2026-12-01: a broken mask made the collector drop the miner
+# body, so it served `miners: {}` beside an `errors` line while the card
+# hashed at 100% util — the row must fall back to the ssh read instead of
+# rendering an empty host.
+empty = json.loads(json.dumps(krash2))
+empty["miners"] = {}
+server.body = json.dumps(empty).encode()
+poll.query_host_over_ssh = ssh_fallback
+try:
+    extras = {}
+    result = poll.probe_host("krash2", config_for(base), extras)
+    if result != {4069: {"sentinel": "ssh-path"}}:
+        failures.append(f"no-miner payload: no ssh fallback ({result!r})")
+    if extras:
+        failures.append(f"no-miner payload: collector extras kept ({extras!r})")
+finally:
+    poll.query_host_over_ssh = sentinel
+
 poll.query_host_over_ssh = ssh_fallback
 try:
     for label, body in cases:
@@ -450,8 +484,8 @@ finally:
     poll.query_host_over_ssh = sentinel
     server.shutdown()
 
-print("ok (4 hostile bodies rejected → probe failed → ssh fallback)" if not failures
-      else "FAIL:" + "; ".join(failures))
+print("ok (4 hostile bodies + 1 no-miner payload rejected → probe failed → ssh fallback)"
+      if not failures else "FAIL:" + "; ".join(failures))
 PY
 
 # --- AI workload control gates (ai-control + poll.py `ai` section) -----------

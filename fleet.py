@@ -21,7 +21,11 @@ Unit names are DATA, never derived. Each host names its miners its own way:
           windows-collector-contract.md); the ssh read stays as the fallback.
           The box is virus-quarantined: collector data is HOSTILE input and
           poll.py validates it before use. MONITOR-ONLY (control=none).
-  krash3  Windows 11, the Kryptex desktop app (krash3 SSH alias, user j_kro).
+  krash3  Windows 11, the Kryptex desktop app (krash3 SSH alias, user `krash`).
+          BOTH krash boxes log in as `krash` — never j_kro. j_kro is zephyr's
+          account and has no rights on these Windows hosts, so a wrong user
+          here turns every probe and every nssm control verb into a silent
+          auth failure.
           Monitor-only — there is no unit to control. Data comes from the
           collector first (source=collector), falling back to the ssh read:
           the app's bundled miners — SRBMiner HTTP API for PRL,
@@ -217,7 +221,9 @@ FLEET = _apply_host_overrides({
     "krash3": {
         "ssh": "krash3",
         "local": False,
-        "user": "j_kro",
+        # `krash`, not j_kro: this is the Windows account that owns the NSSM
+        # services on both krash hosts (verified with `whoami` -> krash3\krash).
+        "user": "krash",
         "platform": "windows",
         # The Kryptex desktop app is no longer the only miner on krash3:
         # NSSM services `krash-gpu-miner` (peakminer) and `krash-cpu-miner`
@@ -246,12 +252,13 @@ FLEET = _apply_host_overrides({
                 {"key": "srbminer", "displayName": "SRB Miner", "binary": "C:\\peakminer\\srbminer.exe"},
             ],
         },
-        # Read both miners over one ssh session (SRB binds 127.0.0.1 only,
-        # xmrig binds 127.0.0.1 only). The collector path is not used for
-        # krash3 because its data is stale/incomplete — the ssh/Kryptex path
-        # in poll.py queries both miners directly.
-        "source": "ssh",
-        # Collector endpoint: host-specific, from the local overrides file.
+        # Read over the collector first (both miner APIs bind 127.0.0.1), with
+        # the ssh/Kryptex read as the fallback when the collector fails. Until
+        # 2026-12-01 the collector served only the CPU lane, because its mask
+        # broke its own JSON re-check for any body carrying "user"/"wallet";
+        # that is why this profile read over ssh. Fixed host-side, so the
+        # collector is the primary again (and it also carries the session fact).
+        "source": "collector",
         "auxPorts": [12000],
         "miners": [
             {
@@ -412,7 +419,7 @@ GPU_FLEET = {
     "krash3": {
         "ssh": "krash3",
         "local": False,
-        "user": "j_kro",
+        "user": "krash",  # never j_kro — see the FLEET header
         "platform": "windows",
         "powerFallback": True,
         # Monitor-only (Kryptex app): GPU row only.

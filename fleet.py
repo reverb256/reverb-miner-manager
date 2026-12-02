@@ -131,7 +131,6 @@ FLEET = _apply_host_overrides({
                 # 120, not 100: the MINIMUM WATTAGE directive is scoped to
                 # the 4060s only (the 2070 that prompted it was removed 2026-12-02), so a 3060 Ti keeps
                 # 120 W even though its own min_limit is 100.
-                "powerLimit": 120,
                 "baseline": {"min": 56, "max": 64},
             },
             {
@@ -153,7 +152,6 @@ FLEET = _apply_host_overrides({
                 # the peakminer log, not in this table.
                 # Rollback to the verified 245 W profile if 220 drops the
                 # hashrate more than the watts it saves.
-                "powerLimit": 220,
                 "baseline": {"min": 85, "max": 100},
             },
         ],
@@ -176,7 +174,6 @@ FLEET = _apply_host_overrides({
                 # 120, not 100: the MINIMUM WATTAGE directive is scoped to
                 # the 4060s only (the 2070 that prompted it was removed 2026-12-02), so a 3060 Ti keeps
                 # 120 W even though its own min_limit is 100.
-                "powerLimit": 120,
                 "baseline": {"min": 56, "max": 64},
             },
         ],
@@ -200,7 +197,6 @@ FLEET = _apply_host_overrides({
                 # 90, not 118 (2026-12-01): the fleet directive for 4060s is
                 # 90 W and both forge cards now run it, in the manifests and
                 # on the hosts (sentry's 4060 runs 89 W, krash2's runs 90 W).
-                "powerLimit": 90,
                 "baseline": {"min": 60, "max": 68},
             },
             {
@@ -209,7 +205,6 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-1"},
                 "label": "RTX 4060 #2",
                 # 90, not 115 (2026-12-01): same directive as card #1.
-                "powerLimit": 90,
                 "baseline": {"min": 60, "max": 68},
             },
             # The RTX 2070 (TU106) that was fitted to forge on 2026-12-02 was
@@ -236,7 +231,6 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-sentry-4060-0"},
                 "label": "RTX 4060",
                 # 90 W: the same fleet directive as every other 4060.
-                "powerLimit": 90,
                 "baseline": {"min": 60, "max": 68},
             },
         ],
@@ -267,7 +261,6 @@ FLEET = _apply_host_overrides({
                 # 90, not 115 (2026-12-02): the fleet directive is 90 W for
                 # every 4060 and krash2's NSSM service already runs
                 # --gpu-power 90 (measured 89.98 W drawn).
-                "powerLimit": 90,
                 "baseline": {"min": 60, "max": 68},
             },
         ],
@@ -335,7 +328,6 @@ FLEET = _apply_host_overrides({
                 # (peakminer logs "power limit 105 W out of range
                 # [150-198 W] - skipped"), so anything under 150 is ignored
                 # by the card. Default 180 W, max 198 W, min 150 W.
-                "powerLimit": 150,
                 "baseline": {"min": 88, "max": 96},
             },
             {
@@ -345,7 +337,6 @@ FLEET = _apply_host_overrides({
                 # NSSM service identity for the CPU miner slot.
                 "unit": "krash-cpu-miner",
                 "label": "CPU",
-                "powerLimit": 0,
                 # SRBMiner has no xmrig-format API, so the CPU row reads
                 # offline until its --api-enable endpoint is wired into poll.py.
                 "baseline": {"min": 0, "max": 0},

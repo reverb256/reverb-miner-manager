@@ -165,8 +165,9 @@ Panel {
 
   // ------------------------------------------------------- rows + ordering
   // Every miner paired with the card it drives. Pairing is by host + model and
-  // each card is claimed once (forge runs two identical 4060s), so the mapping
-  // is stable: the same poll always produces the same pairs.
+  // each card is claimed once (forge now runs two identical 4060s plus one
+  // 2070), so the mapping is stable: the same poll always produces the same
+  // pairs.
   readonly property var rows: {
     var out = []
     if (!root.fleet) return out

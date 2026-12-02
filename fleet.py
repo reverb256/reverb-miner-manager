@@ -14,7 +14,8 @@ Unit names are DATA, never derived. Each host names its miners its own way:
           The old transient systemd-run drop-ins are dead: stopping one
           deletes it (the panel could never restart it), and reboots lose
           them — do not bring them back.
-          -> peakminer-forge-4060-0.service, peakminer-forge-4060-1.service
+          -> peakminer-forge-4060-0.service, peakminer-forge-4060-1.service,
+             peakminer-forge-2070.service (added 2026-12-01, 125 W cap)
   krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
           -> pearlhash (NSSM service name)
           Row data comes from the read-only collector (source=collector,
@@ -186,6 +187,16 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-1"},
                 "label": "RTX 4060 #2",
                 "powerLimit": 115,
+                "baseline": {"min": 60, "max": 68},
+            },
+            {
+                # Added 2026-12-01 at the card's MINIMUM power limit
+                # (nvidia-smi: min 125 W / default 175 W / max 190 W).
+                "port": 21551,
+                "unit": "peakminer-forge-2070.service",
+                "k8s": {"ns": "mining", "deploy": "peakminer-forge-2070"},
+                "label": "RTX 2070",
+                "powerLimit": 125,
                 "baseline": {"min": 60, "max": 68},
             },
         ],

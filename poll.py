@@ -15,7 +15,7 @@ Unit names are DATA, not derived. Each host owns its own naming:
           -> peakminer-3060ti.service, peakminer-3090.service
   nexus   Omarchy, service peakminer-nexus-3060ti (systemd)
   forge   Omarchy, persistent units
-          -> peakminer-forge-4060-0.service, peakminer-forge-4060-1.service
+          -> peakminer-forge-4060-0/1.service, peakminer-forge-2070.service
   krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
           -> pearlhash (NSSM service name)
   krash3  Windows 11, NSSM services krash-gpu-miner / krash-cpu-miner.

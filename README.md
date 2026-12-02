@@ -137,7 +137,7 @@ Miners by host (unchanged):
 |------|----------|-------|
 | zephyr | Omarchy | k3s `peakminer-zephyr-3060ti`, `peakminer-zephyr-3090` (rollback units: peakminer-3060ti.service, peakminer-3090.service) |
 | nexus | Omarchy | k3s `peakminer-nexus-3060ti` (rollback unit: peakminer-nexus-3060ti.service) |
-| forge | Omarchy | k3s `peakminer-forge-4060-0/1` (rollback units: peakminer-forge-4060-0/1.service) |
+| forge | Omarchy | k3s `peakminer-forge-4060-0/1`, `peakminer-forge-2070` (rollback units: peakminer-forge-*-*.service). The 2070 runs at its 125 W minimum power limit. |
 | krash2 | Windows 11 | pearlhash (NSSM service) — controllable via `nssm.exe` over ssh; pause/resume = stop/start (`NOT_PAUSABLE`) |
 | krash3 | Windows 11 | `krash-gpu-miner` + `krash-cpu-miner` (NSSM services) — controllable via `nssm.exe` over ssh |
 

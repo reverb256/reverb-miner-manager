@@ -219,17 +219,16 @@ FLEET = _apply_host_overrides({
                 # nvidia/bind` -> "Operation not permitted" here), so the row
                 # reads offline until that is done.
                 #
-                # powerLimit 60 = MINIMUM WATTAGE, but UNVERIFIED on this
-                # card: an unbound device reports no `power.min_limit`. 60 is
-                # the documented floor for a TU106 2070 and must be corrected
-                # from `nvidia-smi --query-gpu=power.min_limit` once it binds.
-                # pearlfik1080's published RTX 2070 figure (~60.28 TH/s at
-                # ~162 W) is a normal-cap number, NOT this cap.
+                # powerLimit 125 = MINIMUM WATTAGE, MEASURED after the
+                # 2026-12-02 reboot bound the driver: nvidia-smi reports
+                # power.min_limit 125 W (default 175 W). The 60 W first written
+                # here was the published TU106 figure and is wrong for this
+                # board — the card skips anything below 125.
                 "port": 21556,
                 "unit": "peakminer-forge-2070.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-2070"},
                 "label": "RTX 2070",
-                "powerLimit": 60,
+                "powerLimit": 125,
                 "baseline": {"min": 0, "max": 0},
             },
         ],

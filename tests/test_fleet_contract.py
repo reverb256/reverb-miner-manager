@@ -35,6 +35,10 @@ CANONICAL_MINERS = {
     "forge": [
         ("peakminer-forge-4060-0.service", "peakminer-forge-4060-0", 21550),
         ("peakminer-forge-4060-1.service", "peakminer-forge-4060-1", 21552),
+        # Miner-only card: no inference lane, so it has no entry in
+        # mining-k8s pauseScheduler.gpus (an empty `upstream` would answer
+        # 502). It is still a broker-owned Deployment and must be pausable.
+        ("peakminer-forge-2070.service", "peakminer-forge-2070", 21551),
     ],
     "sentry": [
         ("peakminer-sentry-4060-0.service", "peakminer-sentry-4060-0", 21555),

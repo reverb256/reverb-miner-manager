@@ -235,6 +235,21 @@ FLEET = _apply_host_overrides({
             },
         ],
     },
+    "sentry": {
+        "ssh": "sentry",
+        "local": False,
+        "user": "j_kro",
+        "miners": [
+            {
+                "port": 21555,
+                "unit": "peakminer-sentry-4060-0.service",
+                "k8s": {"ns": "mining", "deploy": "peakminer-sentry-4060-0"},
+                "label": "RTX 4060",
+                "powerLimit": 90,
+                "baseline": {"min": 60, "max": 68},
+            },
+        ],
+    },
     "krash2": {
         "ssh": "krash2",
         "local": False,

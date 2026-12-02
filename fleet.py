@@ -399,15 +399,17 @@ GPU_FLEET = {
             {"path": "/models", "depth": 3},
         ],
         "workloads": [
-            # llama-server trio: 4060 #0, 4060 #1, and the AMD (Vulkan) card.
-            # The 5700 XT lane is scaled to 0, so its probe reads offline until
-            # that Deployment is started — that is a state, not stale config.
-            # The old :1235 (LM Studio) and :11434 (ollama) probes are removed:
+            # llama-server on the two RTX 4060s. The AMD (Vulkan) pair now
+            # carries Qwen3 embed/rerank, but those lanes are read-only
+            # AI_WORKLOADS rows with no GPU_FLEET probe: they are batch
+            # endpoints, not panel-controlled llama lanes. The old
+            # llama-forge-5700xt Bonsai probe is dead — that Deployment was
+            # retired on 2026-12-02 (homelab-ops#609) along with -1. The old
+            # :1235 (LM Studio) and :11434 (ollama) probes are also removed:
             # verified 2026-11-27 that neither port has a listener or a k3s
             # Service on this host.
             {"type": "llama_server", "name": "llama-forge-4060-0", "kind": "llm", "port": 21582},
             {"type": "llama_server", "name": "llama-forge-4060-1", "kind": "llm", "port": 21583},
-            {"type": "llama_server", "name": "llama-forge-5700xt", "kind": "llm", "port": 21580},
         ],
     },
     "sentry": {
@@ -477,16 +479,20 @@ AI_WORKLOADS = {
         "label": "llama.cpp · 4060 #2", "kind": "llm",
         "probe": {"host": "forge", "name": "llama-forge-4060-1"},
     },
-    "llama-forge-5700xt": {
-        "ns": "mining", "deploy": "llama-forge-5700xt",
-        "host": "forge", "gpu": "RX 5600/5700 (Navi 10)",
-        "label": "llama.cpp · RX 5700 XT (Vulkan)", "kind": "llm",
-        "probe": {"host": "forge", "name": "llama-forge-5700xt"},
+    # Forge's two Navi 10 cards: the Bonsai lanes were retired on 2026-12-02
+    # (homelab-ops#609) and the cards now carry the Qwen3 embed/rerank pair.
+    # Both are live, GitOps-owned Deployments; read-only here because they are
+    # batch endpoints with no switch group and no panel control.
+    "llama-forge-5700xt-embed": {
+        "ns": "mining", "deploy": "llama-forge-5700xt-embed",
+        "host": "forge", "gpu": "RX 5700 XT (Vulkan0)",
+        "label": "llama.cpp · 5700 XT embed", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
     },
-    "llama-forge-5700xt-1": {
-        "ns": "mining", "deploy": "llama-forge-5700xt-1",
-        "host": "forge", "gpu": "RX 5600/5700 (Navi 10)",
-        "label": "llama.cpp · RX 5700 XT #2 (Vulkan)", "kind": "llm",
+    "llama-forge-5700xt-rerank": {
+        "ns": "mining", "deploy": "llama-forge-5700xt-rerank",
+        "host": "forge", "gpu": "RX 5700 XT (Vulkan1)",
+        "label": "llama.cpp · 5700 XT rerank", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
     },
     "llama-nexus-3060ti": {
@@ -545,6 +551,17 @@ AI_WORKLOADS = {
         "ns": "mining", "deploy": "llama-zephyr-3060ti",
         "host": "zephyr", "gpu": "RTX 3060 Ti",
         "label": "llama.cpp · 3060 ti", "kind": "llm",
+        "hint": "live in k3s; not panel-controlled",
+    },
+    # The RTX 4060 that replaced sentry's RX 5600 XT (2026-12-02). GitOps-owned
+    # and live; read-only here because sentry's llama front has no switch group.
+    # It was Degraded/CrashLoopBackOff at adoption (prism.hadamard.version 2
+    # unsupported by the pinned image) — that is a model/image fix, not a
+    # registry fix, so it is not encoded in this row.
+    "llama-sentry-4060-0": {
+        "ns": "mining", "deploy": "llama-sentry-4060-0",
+        "host": "sentry", "gpu": "RTX 4060",
+        "label": "llama.cpp · 4060 (sentry)", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
     },
     # The sentry RX 5600 XT was replaced by an RTX 4060 on 2026-12-02 and the

@@ -177,7 +177,10 @@ FLEET = _apply_host_overrides({
                 "unit": "peakminer-forge-4060-0.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-0"},
                 "label": "RTX 4060 #1",
-                "powerLimit": 118,
+                # 90, not 118 (2026-12-01): the fleet directive for 4060s is
+                # 90 W and both forge cards now run it, in the manifests and
+                # on the hosts (sentry's 4060 runs 89 W, krash2's runs 90 W).
+                "powerLimit": 90,
                 "baseline": {"min": 60, "max": 68},
             },
             {
@@ -185,7 +188,8 @@ FLEET = _apply_host_overrides({
                 "unit": "peakminer-forge-4060-1.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-1"},
                 "label": "RTX 4060 #2",
-                "powerLimit": 115,
+                # 90, not 115 (2026-12-01): same directive as card #1.
+                "powerLimit": 90,
                 "baseline": {"min": 60, "max": 68},
             },
         ],
@@ -240,7 +244,13 @@ FLEET = _apply_host_overrides({
         # active binary from the NSSM config.
         "software": {
             "gpu": "peakminer",
-            "cpu": "xmrig",
+            # srbminer, not xmrig (2026-12-01): there is NO xmrig binary on
+            # krash3 — C:\peakminer\xmrig.exe does not exist, so service
+            # krash-cpu-miner could never start (SERVICE_STOPPED on every
+            # START). It is repointed at srbminer.exe with randomx args and is
+            # Running. xmrig stays listed below as an option but needs its
+            # binary deployed first.
+            "cpu": "srbminer",
         },
         "softwareOptions": {
             "gpu": [
@@ -266,9 +276,17 @@ FLEET = _apply_host_overrides({
                 "port": 4069,
                 # NSSM service identity for the GPU miner slot.
                 "unit": "krash-gpu-miner",
-                "label": "RTX 4060",
-                "powerLimit": 115,
-                "baseline": {"min": 64, "max": 72},
+                # RTX 5060 Ti, not 4060 (2026-12-01): the card was renamed
+                # with the KMM takeover and this label is what the panel and
+                # the manifest both read. nvidia-smi reports "NVIDIA GeForce
+                # RTX 5060 Ti", driver 32.0.16.2147, pci 08:00.0.
+                "label": "RTX 5060 Ti",
+                # 150, not 115: the 5060 Ti's power floor is hardware-fixed
+                # (peakminer logs "power limit 105 W out of range
+                # [150-198 W] - skipped"), so anything under 150 is ignored
+                # by the card. Default 180 W, max 198 W, min 150 W.
+                "powerLimit": 150,
+                "baseline": {"min": 88, "max": 96},
             },
             {
                 # CPU: bundled xmrig's API port on the host (127.0.0.1 only,
@@ -278,6 +296,8 @@ FLEET = _apply_host_overrides({
                 "unit": "krash-cpu-miner",
                 "label": "CPU",
                 "powerLimit": 0,
+                # SRBMiner has no xmrig-format API, so the CPU row reads
+                # offline until its --api-enable endpoint is wired into poll.py.
                 "baseline": {"min": 0, "max": 0},
             },
         ],

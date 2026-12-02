@@ -547,24 +547,10 @@ AI_WORKLOADS = {
         "label": "llama.cpp · 3060 ti", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
     },
-    "llama-sentry-5600xt-chat": {
-        "ns": "mining", "deploy": "llama-sentry-5600xt-chat",
-        "host": "sentry", "gpu": "RX 5600/5700 (Navi 10)",
-        "label": "llama.cpp · chat (sentry)", "kind": "llm",
-        "hint": "live in k3s; not panel-controlled",
-    },
-    "llama-sentry-5600xt-embed": {
-        "ns": "mining", "deploy": "llama-sentry-5600xt-embed",
-        "host": "sentry", "gpu": "RX 5600/5700 (Navi 10)",
-        "label": "llama.cpp · embed (sentry)", "kind": "llm",
-        "hint": "live in k3s; not panel-controlled",
-    },
-    "llama-sentry-5600xt-rerank": {
-        "ns": "mining", "deploy": "llama-sentry-5600xt-rerank",
-        "host": "sentry", "gpu": "RX 5600/5700 (Navi 10)",
-        "label": "llama.cpp · rerank (sentry)", "kind": "llm",
-        "hint": "live in k3s; not panel-controlled",
-    },
+    # The sentry RX 5600 XT was replaced by an RTX 4060 on 2026-12-02 and the
+    # three llama-sentry-5600xt-* lanes were deleted from homelab-ops
+    # (fleet-gitops#598). Their read-only rows are gone too: a row with no live
+    # Deployment is exactly what reconcile.py reports as registryMissingLive.
     "fleet-llm-router": {
         "ns": "mining", "deploy": "fleet-llm-router",
         "host": "", "gpu": "",

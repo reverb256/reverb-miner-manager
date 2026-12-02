@@ -108,21 +108,51 @@ def windows_summary_command(config, miner):
     needs.
     """
     port = miner["port"]
-    plain = f'cmd /c "curl.exe -s --max-time 3 http://127.0.0.1:{port}/summary"'
+    # Every branch tags its own output with the port. Pairing payloads to ports
+    # by position meant one extra stdout line (a warning, a stray banner) slid
+    # every row one slot: krash3's GPU read `offline` while its CPU row showed
+    # the GPU's JSON. The tag makes that impossible.
+    plain = (f'cmd /c "echo MINER {port} & curl.exe -s --max-time 3 '
+             f'http://127.0.0.1:{port}/summary"')
     nssm = config.get("nssmPath")
     service = str(miner.get("unit") or "")
     # Both values are fleet.py DATA, but they are interpolated into a command,
     # so only a boring service name is accepted; anything else falls back.
     if not nssm or not re.fullmatch(r"[A-Za-z0-9._-]+", service):
         return plain
+    # NO `$` variables here, deliberately. A Windows host's ssh shell is
+    # itself PowerShell, and it expands `$p` / `$k` / `$h` inside this
+    # double-quoted -Command string BEFORE powershell.exe runs. They arrived
+    # empty, so the command died on "the ampersand character is not allowed"
+    # and every krash row read offline while its miner was alive. One
+    # expression with no variables is immune to that expansion.
+    #
+    # `X-API-Key` is the only credential peakminer accepts: an
+    # `Authorization: Bearer` header is read as no credential and answers 401
+    # (verified on the host: x-api-key=200, bearer=401, bare=401).
     return (
         'powershell -NoProfile -Command "'
-        f"$p=& '{nssm}' get {service} AppParameters; "
-        "$k=[regex]::Match($p,'--api-key\\s+(\\S+)').Groups[1].Value; "
-        "$h=@{}; if($k){$h['Authorization']='Bearer '+$k}; "
-        f"(Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Headers $h "
+        f"'MINER {port}'; "
+        + _windows_summary_expression(nssm, service, port)
+        + '"'
+    )
+
+
+def _windows_summary_expression(nssm, service, port):
+    """The bare `(Invoke-WebRequest ...).Content` expression, untagged.
+
+    Shared by the fleet read (which prefixes a `MINER <port>` tag) and the
+    Kryptex rig read (which partitions its own markers), so the credential
+    handling lives in exactly one place. It reads the peakminer key from the
+    service's own command line on the host; no `$` variables, because the
+    host's ssh shell (PowerShell) would expand them before the inner
+    powershell.exe sees the command.
+    """
+    return (
+        "(Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Headers @{'X-API-Key' = "
+        f"[regex]::Match((& '{nssm}' get {service} AppParameters), "
+        "'--api-key\\s+(\\S+)').Groups[1].Value} "
         f"-Uri 'http://127.0.0.1:{port}/summary').Content"
-        '"'
     )
 
 
@@ -176,21 +206,26 @@ def query_host_over_ssh(config):
     stdout_lines = (completed.stdout or "").splitlines()
 
     if is_windows:
-        # Windows: each curl outputs raw JSON on its own line(s), separated
-        # by newlines. Match them to ports in order (the script runs curls
-        # sequentially with `;`).
-        port_idx = 0
+        # Windows: each command prints `MINER <port>` then its JSON, so the
+        # payload is matched to its OWN port instead of to line order.
+        current = None
         for line in stdout_lines:
             line = line.strip()
             if not line or line.startswith("** "):
                 continue
-            if port_idx >= len(ports):
-                break
+            if line.startswith("MINER "):
+                try:
+                    current = int(line.split(" ", 2)[1])
+                except (IndexError, ValueError):
+                    current = None
+                continue
+            if current is None:
+                continue
             try:
-                results[ports[port_idx]] = json.loads(line)
+                results[current] = json.loads(line)
             except json.JSONDecodeError:
-                results[ports[port_idx]] = None
-            port_idx += 1
+                results[current] = None
+            current = None
         return results
 
     for line in stdout_lines:
@@ -866,8 +901,21 @@ def query_kryptex_rig(config):
 
     # The local-only reads over one ssh session. SRB_END and XMR_END separate
     # the blocks: cmd/curl prints multi-line JSON, nvidia-smi follows as text.
+    # The GPU row reads peakminer, which answers 401 to a keyless curl. Read
+    # its own `--api-key` from the service on the host (see
+    # _windows_summary_expression); a host with no nssm/unit pair falls back to
+    # the keyless curl, which is right for an open API.
+    _nssm = config.get("nssmPath")
+    _unit = str((config.get("miners") or [{}])[0].get("unit") or "")
+    if _nssm and re.fullmatch(r"[A-Za-z0-9._-]+", _unit):
+        gpu_read = ('powershell -NoProfile -Command "'
+                    + _windows_summary_expression(_nssm, _unit, gpu_port) + '"')
+    else:
+        gpu_read = (f"cmd /c 'curl.exe -s --max-time 3 "
+                    f"http://127.0.0.1:{gpu_port}/summary'")
+
     script = "; ".join([
-        "cmd /c 'curl.exe -s --max-time 3 http://127.0.0.1:4069/summary'",
+        gpu_read,
         "echo SRB_END",
         "cmd /c 'curl.exe -s --max-time 3 -H \"Authorization: Bearer x\" http://127.0.0.1:12000/2/summary'",
         "echo XMR_END",
@@ -892,7 +940,11 @@ def query_kryptex_rig(config):
             ["ssh", *_kryptex_ssh_opts, target, script],
             capture_output=True,
             text=True,
-            timeout=SSH_TIMEOUT_SECONDS,
+            # This rig's script fetches two miner APIs AND runs nvidia-smi
+            # twice in one session; the 12 s fleet budget is sized for a single
+            # curl and timed out often enough that the row flipped between
+            # `offline` and `mining` on consecutive polls.
+            timeout=max(SSH_TIMEOUT_SECONDS * 2, 25),
             check=False,
         )
         stdout = completed.stdout or ""

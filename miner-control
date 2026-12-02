@@ -366,7 +366,10 @@ def nssm_control(miner, action):
     """
     target, nssm_path = nssm_target(miner)
     config = nssm_config(miner)
-    pause_via_stop = config.get("pauseMode") == "stop"
+    # Per-miner override wins over the host default: one lane can be
+    # un-pausable while its sibling pauses fine (krash3's SRBMiner lane resets
+    # the whole machine on `nssm pause`).
+    pause_via_stop = (miner.get("pauseMode") or config.get("pauseMode")) == "stop"
     service = nssm_service_name(miner)
     if pause_via_stop and action == "pause":
         verb, expected = "stop", "stopped"

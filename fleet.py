@@ -337,6 +337,11 @@ FLEET = _apply_host_overrides({
                 # NSSM service identity for the CPU miner slot.
                 "unit": "krash-cpu-miner",
                 "label": "CPU",
+                # Pause MUST be stop/start on this lane. `nssm pause` on the
+                # bundled SRBMiner hard-resets the whole box (2026-12-02: the
+                # panel paused it and krash3 crashed and rebooted). The GPU
+                # lane keeps real pause: peakminer handles the console event.
+                "pauseMode": "stop",
                 # SRBMiner has no xmrig-format API, so the CPU row reads
                 # offline until its --api-enable endpoint is wired into poll.py.
                 "baseline": {"min": 0, "max": 0},

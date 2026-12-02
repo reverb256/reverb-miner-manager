@@ -129,7 +129,7 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3060ti"},
                 "label": "RTX 3060 Ti",
                 # 120, not 100: the MINIMUM WATTAGE directive is scoped to
-                # the 2070 and the 4060s only (2026-12-02), so a 3060 Ti keeps
+                # the 4060s only (the 2070 that prompted it was removed 2026-12-02), so a 3060 Ti keeps
                 # 120 W even though its own min_limit is 100.
                 "powerLimit": 120,
                 "baseline": {"min": 56, "max": 64},
@@ -139,19 +139,21 @@ FLEET = _apply_host_overrides({
                 "unit": "peakminer-3090.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3090"},
                 "label": "RTX 3090",
-                # 245, not 250 (2026-12-02): the verified Pearl top-efficiency
-                # profile is core 1650 / mem 5001 / 245 W (~243 W drawn,
-                # ~137.3 TH/s, ~565 GH/W). peakminer-zephyr-3090 now carries
-                # --gpu-lcore/--gpu-lmem to match (mining-k8s PR #345).
+                # 220, an OPERATOR DIRECTIVE (2026-12-02), down from 245.
+                # 245 is the verified Pearl top-efficiency profile: core 1650 /
+                # mem 5001, ~243 W drawn, ~137.3 TH/s, ~565 GH/W, PeakMiner
+                # OC Bench cd20927a. 220 is that profile capped, so the
+                # hashrate at 220 is NOT yet measured — re-read it from the
+                # peakminer API and record it here.
+                # peakminer-zephyr-3090 carries --gpu-lcore/--gpu-lmem to match
+                # (mining-k8s PR #345).
                 # baseline is NOT moved by that change: the band is 85-100 and
                 # the lock is new to the live card, so re-measure before
                 # tightening it — a lock that the silicon rejects shows up in
                 # the peakminer log, not in this table.
-                # 245: the verified Pearl top-efficiency profile (1650/5001,
-                # ~243 W drawn, ~137.3 TH/s). MINIMUM WATTAGE is scoped to
-                # the 2070 and the 4060s (2026-12-02), so this card keeps the
-                # efficiency profile rather than its 100 W min_limit floor.
-                "powerLimit": 245,
+                # Rollback to the verified 245 W profile if 220 drops the
+                # hashrate more than the watts it saves.
+                "powerLimit": 220,
                 "baseline": {"min": 85, "max": 100},
             },
         ],
@@ -172,7 +174,7 @@ FLEET = _apply_host_overrides({
                 "k8s": {"ns": "mining", "deploy": "peakminer-nexus-3060ti"},
                 "label": "RTX 3060 Ti",
                 # 120, not 100: the MINIMUM WATTAGE directive is scoped to
-                # the 2070 and the 4060s only (2026-12-02), so a 3060 Ti keeps
+                # the 4060s only (the 2070 that prompted it was removed 2026-12-02), so a 3060 Ti keeps
                 # 120 W even though its own min_limit is 100.
                 "powerLimit": 120,
                 "baseline": {"min": 56, "max": 64},
@@ -210,27 +212,12 @@ FLEET = _apply_host_overrides({
                 "powerLimit": 90,
                 "baseline": {"min": 60, "max": 68},
             },
-            {
-                # RTX 2070 (TU106) added to forge 2026-12-02. lspci reports it
-                # as 10de:1f07 [GeForce RTX 2070 Rev. A] at 0000:11:00.0, but
-                # NO driver is bound to that device, so nvidia-smi does not
-                # enumerate it and no miner can claim it yet. Binding needs root
-                # on this host (`echo 0000:11:00.0 > /sys/bus/pci/drivers/
-                # nvidia/bind` -> "Operation not permitted" here), so the row
-                # reads offline until that is done.
-                #
-                # powerLimit 125 = MINIMUM WATTAGE, MEASURED after the
-                # 2026-12-02 reboot bound the driver: nvidia-smi reports
-                # power.min_limit 125 W (default 175 W). The 60 W first written
-                # here was the published TU106 figure and is wrong for this
-                # board — the card skips anything below 125.
-                "port": 21556,
-                "unit": "peakminer-forge-2070.service",
-                "k8s": {"ns": "mining", "deploy": "peakminer-forge-2070"},
-                "label": "RTX 2070",
-                "powerLimit": 125,
-                "baseline": {"min": 0, "max": 0},
-            },
+            # The RTX 2070 (TU106) that was fitted to forge on 2026-12-02 was
+            # REMOVED the same day, so there is no row for it any more and no
+            # peakminer-forge-2070 lane in mining-k8s. While it was in the
+            # chassis it held NVML index 1, between the two 4060s, and that is
+            # what moved peakminer-forge-4060-1 onto the wrong card; the lanes
+            # are UUID-pinned now so an added card cannot do that again.
         ],
     },
     "sentry": {

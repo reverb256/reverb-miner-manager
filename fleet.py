@@ -128,6 +128,9 @@ FLEET = _apply_host_overrides({
                 "unit": "peakminer-3060ti.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3060ti"},
                 "label": "RTX 3060 Ti",
+                # 120, not 100: the MINIMUM WATTAGE directive is scoped to
+                # the 2070 and the 4060s only (2026-12-02), so a 3060 Ti keeps
+                # 120 W even though its own min_limit is 100.
                 "powerLimit": 120,
                 "baseline": {"min": 56, "max": 64},
             },
@@ -136,7 +139,19 @@ FLEET = _apply_host_overrides({
                 "unit": "peakminer-3090.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3090"},
                 "label": "RTX 3090",
-                "powerLimit": 250,
+                # 245, not 250 (2026-12-02): the verified Pearl top-efficiency
+                # profile is core 1650 / mem 5001 / 245 W (~243 W drawn,
+                # ~137.3 TH/s, ~565 GH/W). peakminer-zephyr-3090 now carries
+                # --gpu-lcore/--gpu-lmem to match (mining-k8s PR #345).
+                # baseline is NOT moved by that change: the band is 85-100 and
+                # the lock is new to the live card, so re-measure before
+                # tightening it — a lock that the silicon rejects shows up in
+                # the peakminer log, not in this table.
+                # 245: the verified Pearl top-efficiency profile (1650/5001,
+                # ~243 W drawn, ~137.3 TH/s). MINIMUM WATTAGE is scoped to
+                # the 2070 and the 4060s (2026-12-02), so this card keeps the
+                # efficiency profile rather than its 100 W min_limit floor.
+                "powerLimit": 245,
                 "baseline": {"min": 85, "max": 100},
             },
         ],
@@ -156,6 +171,9 @@ FLEET = _apply_host_overrides({
                 "unit": "peakminer-nexus-3060ti.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-nexus-3060ti"},
                 "label": "RTX 3060 Ti",
+                # 120, not 100: the MINIMUM WATTAGE directive is scoped to
+                # the 2070 and the 4060s only (2026-12-02), so a 3060 Ti keeps
+                # 120 W even though its own min_limit is 100.
                 "powerLimit": 120,
                 "baseline": {"min": 56, "max": 64},
             },
@@ -192,6 +210,49 @@ FLEET = _apply_host_overrides({
                 "powerLimit": 90,
                 "baseline": {"min": 60, "max": 68},
             },
+            {
+                # RTX 2070 (TU106) added to forge 2026-12-02. lspci reports it
+                # as 10de:1f07 [GeForce RTX 2070 Rev. A] at 0000:11:00.0, but
+                # NO driver is bound to that device, so nvidia-smi does not
+                # enumerate it and no miner can claim it yet. Binding needs root
+                # on this host (`echo 0000:11:00.0 > /sys/bus/pci/drivers/
+                # nvidia/bind` -> "Operation not permitted" here), so the row
+                # reads offline until that is done.
+                #
+                # powerLimit 60 = MINIMUM WATTAGE, but UNVERIFIED on this
+                # card: an unbound device reports no `power.min_limit`. 60 is
+                # the documented floor for a TU106 2070 and must be corrected
+                # from `nvidia-smi --query-gpu=power.min_limit` once it binds.
+                # pearlfik1080's published RTX 2070 figure (~60.28 TH/s at
+                # ~162 W) is a normal-cap number, NOT this cap.
+                "port": 21556,
+                "unit": "peakminer-forge-2070.service",
+                "k8s": {"ns": "mining", "deploy": "peakminer-forge-2070"},
+                "label": "RTX 2070",
+                "powerLimit": 60,
+                "baseline": {"min": 0, "max": 0},
+            },
+        ],
+    },
+    "sentry": {
+        # Read over this alias; the miner runs as a k3s Deployment, so the
+        # panel reads the cluster object rather than a unit on the host.
+        "ssh": "sentry",
+        "local": False,
+        "user": "j_kro",
+        "miners": [
+            {
+                "port": 21555,
+                # Adopted into helm/apps 2026-12-02 (mining-k8s PR #345): the
+                # miner had been started out-of-band with no manifest in Git, so
+                # the card was enumerated but no miner entry claimed it.
+                "unit": "peakminer-sentry-4060-0.service",
+                "k8s": {"ns": "mining", "deploy": "peakminer-sentry-4060-0"},
+                "label": "RTX 4060",
+                # 90 W: the same fleet directive as every other 4060.
+                "powerLimit": 90,
+                "baseline": {"min": 60, "max": 68},
+            },
         ],
     },
     "krash2": {
@@ -217,7 +278,10 @@ FLEET = _apply_host_overrides({
                 "port": 4069,
                 "unit": "pearlhash",
                 "label": "RTX 4060",
-                "powerLimit": 115,
+                # 90, not 115 (2026-12-02): the fleet directive is 90 W for
+                # every 4060 and krash2's NSSM service already runs
+                # --gpu-power 90 (measured 89.98 W drawn).
+                "powerLimit": 90,
                 "baseline": {"min": 60, "max": 68},
             },
         ],

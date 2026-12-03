@@ -84,6 +84,7 @@ Panel {
   // Which secondary sections are open. Collapsed they cost one line each; the
   // panel is sized for the collapsed pane, so expanding is a deliberate act.
   property bool workloadsExpanded: false
+  property bool aiExpanded: false
   property bool revenueExpanded: false
   property bool k8sExpanded: false
   property bool modelsExpanded: false
@@ -635,6 +636,87 @@ Panel {
           }
         }
 
+        // ---- Estimated earnings (collapsed to one line) ----------------
+        PanelSeparator {
+          visible: root.revenueReady || root.revenueError
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.revenueReady || root.revenueError
+          width: parent.width
+          label: "Earnings"
+          summaryText: root.revenueText
+          expanded: root.revenueExpanded
+          alarming: root.revenueError
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.revenueExpanded = !root.revenueExpanded
+        }
+
+        Column {
+          id: revenueSection
+          visible: root.revenueExpanded && root.revenueReady
+          width: parent.width
+          spacing: Style.space(4)
+
+          StatPill {
+            width: parent.width
+            label: "Est. per hour"
+            value: Format.formatFiat(root.fleet.totalDayFiat / 24, root.fleet.revenueCurrency)
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          StatPill {
+            width: parent.width
+            label: "Est. per day"
+            value: Format.formatFiat(root.fleet.totalDayFiat, root.fleet.revenueCurrency)
+              + "  ·  " + Format.formatCoins(root.fleet.earningsDayCoins(root.fleet.totalHashrate)) + " PRL"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          StatPill {
+            width: parent.width
+            label: "Est. per month"
+            value: Format.formatFiat(root.fleet.totalDayFiat * 30, root.fleet.revenueCurrency)
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Text {
+            width: parent.width
+            text: {
+              if (!root.fleet || !root.fleet.revenueReady) return ""
+              var line = "PRL " + Number(root.fleet.revenuePrice).toFixed(4) + " " + root.fleet.revenueCurrency
+              if (root.fleet.xmrRevenueReady)
+                line += "  ·  XMR " + Number(root.fleet.xmrRevenuePrice).toFixed(2)
+              return line + "  ·  pool rates  ·  updated " + Format.formatAgo(root.fleet.revenueUpdatedAt)
+            }
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
+        }
+
+        Text {
+          visible: root.revenueError
+          width: parent.width
+          text: root.fleet ? "Earnings estimate unavailable: " + root.fleet.revenueError : ""
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+        }
+
+
         // ---- Pause/resume history ----------------------------------------
         // Collapsed by default: it costs one line until opened. Every row says
         // when, which card, why and who did it; inferred resumes are dimmed
@@ -717,13 +799,16 @@ Panel {
           foreground: root.foreground
         }
 
-        SectionLabel {
+        CollapseLine {
           visible: root.aiList.length > 0
           width: parent.width
-          text: "AI models"
-          rightText: root.aiSummaryText
+          label: "AI models"
+          summaryText: root.aiSummaryText
+          expanded: root.aiExpanded
           foreground: root.foreground
+          urgent: root.urgent
           fontFamily: root.fontFamily
+          onToggled: root.aiExpanded = !root.aiExpanded
         }
 
         // The rows sit in their own tighter column (2 px gaps, like the
@@ -731,7 +816,7 @@ Panel {
         // push the pane against its height cap.
         Column {
           id: aiColumn
-          visible: root.aiList.length > 0
+          visible: root.aiExpanded && root.aiList.length > 0
           width: parent.width
           // Framed rows share one gap (Style.spacing.md), the same as the miner
           // rows and the workload rows; only the unframed sub-lists are
@@ -844,86 +929,6 @@ Panel {
               fontFamily: root.fontFamily
             }
           }
-        }
-
-        // ---- Estimated earnings (collapsed to one line) ----------------
-        PanelSeparator {
-          visible: root.revenueReady || root.revenueError
-          foreground: root.foreground
-        }
-
-        CollapseLine {
-          visible: root.revenueReady || root.revenueError
-          width: parent.width
-          label: "Earnings"
-          summaryText: root.revenueText
-          expanded: root.revenueExpanded
-          alarming: root.revenueError
-          foreground: root.foreground
-          urgent: root.urgent
-          fontFamily: root.fontFamily
-          onToggled: root.revenueExpanded = !root.revenueExpanded
-        }
-
-        Column {
-          id: revenueSection
-          visible: root.revenueExpanded && root.revenueReady
-          width: parent.width
-          spacing: Style.space(4)
-
-          StatPill {
-            width: parent.width
-            label: "Est. per hour"
-            value: Format.formatFiat(root.fleet.totalDayFiat / 24, root.fleet.revenueCurrency)
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          StatPill {
-            width: parent.width
-            label: "Est. per day"
-            value: Format.formatFiat(root.fleet.totalDayFiat, root.fleet.revenueCurrency)
-              + "  ·  " + Format.formatCoins(root.fleet.earningsDayCoins(root.fleet.totalHashrate)) + " PRL"
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          StatPill {
-            width: parent.width
-            label: "Est. per month"
-            value: Format.formatFiat(root.fleet.totalDayFiat * 30, root.fleet.revenueCurrency)
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          Text {
-            width: parent.width
-            text: {
-              if (!root.fleet || !root.fleet.revenueReady) return ""
-              var line = "PRL " + Number(root.fleet.revenuePrice).toFixed(4) + " " + root.fleet.revenueCurrency
-              if (root.fleet.xmrRevenueReady)
-                line += "  ·  XMR " + Number(root.fleet.xmrRevenuePrice).toFixed(2)
-              return line + "  ·  pool rates  ·  updated " + Format.formatAgo(root.fleet.revenueUpdatedAt)
-            }
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            horizontalAlignment: Text.AlignHCenter
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-          }
-        }
-
-        Text {
-          visible: root.revenueError
-          width: parent.width
-          text: root.fleet ? "Earnings estimate unavailable: " + root.fleet.revenueError : ""
-          color: root.dim
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          horizontalAlignment: Text.AlignHCenter
-          wrapMode: Text.WordWrap
-          textFormat: Text.PlainText
         }
 
         // ---- K8s GPU (collapsed to one line) ---------------------------

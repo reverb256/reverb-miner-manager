@@ -1002,15 +1002,19 @@ def number(value, fallback=0):
     return result
 
 
-def query_k8s_deploy_state():
-    """Spec + ready replicas per Deployment in namespace `mining`.
+def query_k8s_deploy_state(namespaces=("mining", "inference")):
+    """Spec + ready replicas per AI-workload Deployment across namespaces.
 
     On a k3s workload, replicas == 0 is a DELIBERATE pause (the panel's
     controls write that; the mining-k8s apps carry ignoreDifferences so it
-    sticks). Returns {deploy: {"spec": int, "ready": int}}; {} when kubectl
-    is unavailable or the API does not answer — callers then report
-    `unknown`, never a fake "paused".
+    sticks). Returns {deploy: {"spec": int, "ready": int, "ns": str}};
+    {} when kubectl is unavailable or no namespace answers — callers then
+    report `unknown`, never a fake "paused".
+
+    The registry spans `mining` and `inference` after homelab-ops#912; we
+    read both so a namespace move does not make a live workload look missing.
     """
+    ns_list = tuple(dict.fromkeys(str(n) for n in (namespaces or ("mining",)) if n))
     kubectl = shutil.which("kubectl")
     if not kubectl:
         candidates = sorted(Path.home().glob(".local/share/mise/installs/kubectl/*/kubectl"))
@@ -1025,26 +1029,30 @@ def query_k8s_deploy_state():
         return {}
     env = dict(os.environ)
     env.setdefault("KUBECONFIG", str(Path.home() / ".kube" / "config"))
-    try:
-        completed = subprocess.run(
-            [kubectl, "-n", "mining", "get", "deploy", "-o", "json"],
-            capture_output=True, text=True, timeout=6, check=False, env=env,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return {}
-    if completed.returncode != 0:
-        return {}
     state = {}
-    try:
-        for item in json.loads(completed.stdout).get("items", []):
-            name = item["metadata"]["name"]
-            state[name] = {
-                "spec": item.get("spec", {}).get("replicas", 1),
-                "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
-            }
-    except (ValueError, KeyError, TypeError):
-        return {}
-    return state
+    any_ok = False
+    for ns in ns_list:
+        try:
+            completed = subprocess.run(
+                [kubectl, "-n", ns, "get", "deploy", "-o", "json"],
+                capture_output=True, text=True, timeout=6, check=False, env=env,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            continue
+        if completed.returncode != 0:
+            continue
+        any_ok = True
+        try:
+            for item in json.loads(completed.stdout).get("items", []):
+                name = item["metadata"]["name"]
+                state[name] = {
+                    "spec": item.get("spec", {}).get("replicas", 1),
+                    "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
+                    "ns": ns,
+                }
+        except (ValueError, KeyError, TypeError):
+            continue
+    return state if any_ok else {}
 
 
 def query_k8s_deploy_replicas():
@@ -1304,61 +1312,53 @@ def _load_k8s_endpoints():
     return tuple(c for c in (line.split("#", 1)[0].strip() for line in lines) if c)
 
 
-def query_k8s_deploy_state_with_failover():
+def query_k8s_deploy_state_with_failover(namespaces=("mining", "inference")):
     """Like query_k8s_deploy_state(), but retries once via peer apiservers
     when the pinned endpoint is unreachable. Mirrors miner-control's failover
     so pause-vs-failure never collapses during an outage."""
     kubectl = kubectl_bin()
     if not kubectl:
         return {}
-    try:
-        completed = subprocess.run(
-            [kubectl, "-n", "mining", "get", "deploy", "-o", "json"],
-            capture_output=True, text=True, timeout=6, check=False,
-            env=dict(os.environ, KUBECONFIG=str(Path.home() / ".kube" / "config")),
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        completed = None
+    env = dict(os.environ, KUBECONFIG=str(Path.home() / ".kube" / "config"))
+    ns_list = tuple(dict.fromkeys(str(n) for n in (namespaces or ("mining",)) if n))
 
-    if completed is not None and completed.returncode == 0:
-        try:
-            state = {}
-            for item in json.loads(completed.stdout).get("items", []):
-                name = item["metadata"]["name"]
-                state[name] = {
-                    "spec": item.get("spec", {}).get("replicas", 1),
-                    "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
-                }
-            return state
-        except (ValueError, KeyError, TypeError):
-            pass
-
-    # Pinned endpoint failed or returned non-zero: try peers.
-    reason = ""
-    if completed is not None:
-        lines = (completed.stderr or "").strip().splitlines()
-        reason = lines[-1] if lines else "kubectl exit %d" % completed.returncode
-    for endpoint in _load_k8s_endpoints():
-        if not _k8s_endpoints_alive(endpoint):
-            continue
-        try:
-            retry = [kubectl, "--server", "https://%s" % endpoint,
-                     "-n", "mining", "get", "deploy", "-o", "json"]
-            completed2 = subprocess.run(
-                retry, capture_output=True, text=True, timeout=6, check=False,
-                env=dict(os.environ, KUBECONFIG=str(Path.home() / ".kube" / "config")),
-            )
-            if completed2.returncode == 0:
-                state = {}
-                for item in json.loads(completed2.stdout).get("items", []):
+    def _read(server=None):
+        state = {}
+        any_ok = False
+        for ns in ns_list:
+            cmd = [kubectl] + (["--server", "https://%s" % server] if server else []) + [
+                "-n", ns, "get", "deploy", "-o", "json"]
+            try:
+                completed = subprocess.run(
+                    cmd, capture_output=True, text=True, timeout=6, check=False, env=env,
+                )
+            except (subprocess.TimeoutExpired, OSError):
+                continue
+            if completed.returncode != 0:
+                continue
+            any_ok = True
+            try:
+                for item in json.loads(completed.stdout).get("items", []):
                     name = item["metadata"]["name"]
                     state[name] = {
                         "spec": item.get("spec", {}).get("replicas", 1),
                         "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
+                        "ns": ns,
                     }
-                return state
-        except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError):
+                continue
+        return state if any_ok else None
+
+    state = _read()
+    if state is not None:
+        return state
+
+    for endpoint in _load_k8s_endpoints():
+        if not _k8s_endpoints_alive(endpoint):
             continue
+        state = _read(server=endpoint)
+        if state is not None:
+            return state
     return {}
 
 

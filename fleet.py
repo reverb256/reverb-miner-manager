@@ -447,9 +447,11 @@ GPU_FLEET = {
 
 
 # ---------------------------------------------------------------------------
-# AI workload registry — the k3s Deployments in namespace `mining` that serve
-# models (llama.cpp, ComfyUI, YuE2). One source of truth for ai-control,
-# poll.py and the panel: workload ids are DATA, never derived.
+# AI workload registry — k3s Deployments that serve models (llama.cpp,
+# ComfyUI, YuE2). One source of truth for ai-control, poll.py and the panel:
+# workload ids are DATA, never derived. Most inference fronts now live in
+# namespace `inference` (homelab-ops#912 / fleet-gitops cutover); a few
+# mining-owned services remain in `mining`. Each row carries its own ns.
 #
 # Runtime control only (start/stop/restart/switch); config changes go through
 # git (reverb256/mining-k8s) + ArgoCD, same rule as the miners.
@@ -468,13 +470,13 @@ GPU_FLEET = {
 #   variant      the short label the switch chip shows for this member
 AI_WORKLOADS = {
     "llama-forge-4060-0": {
-        "ns": "mining", "deploy": "llama-forge-4060-0",
+        "ns": "inference", "deploy": "llama-forge-4060-0",
         "host": "forge", "gpu": "RTX 4060 #1",
         "label": "llama.cpp · 4060 #1", "kind": "llm",
         "probe": {"host": "forge", "name": "llama-forge-4060-0"},
     },
     "llama-forge-4060-1": {
-        "ns": "mining", "deploy": "llama-forge-4060-1",
+        "ns": "inference", "deploy": "llama-forge-4060-1",
         "host": "forge", "gpu": "RTX 4060 #2",
         "label": "llama.cpp · 4060 #2", "kind": "llm",
         "probe": {"host": "forge", "name": "llama-forge-4060-1"},
@@ -484,19 +486,19 @@ AI_WORKLOADS = {
     # Both are live, GitOps-owned Deployments; read-only here because they are
     # batch endpoints with no switch group and no panel control.
     "llama-forge-5700xt-embed": {
-        "ns": "mining", "deploy": "llama-forge-5700xt-embed",
+        "ns": "inference", "deploy": "llama-forge-5700xt-embed",
         "host": "forge", "gpu": "RX 5700 XT (Vulkan0)",
         "label": "llama.cpp · 5700 XT embed", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
     },
     "llama-forge-5700xt-rerank": {
-        "ns": "mining", "deploy": "llama-forge-5700xt-rerank",
+        "ns": "inference", "deploy": "llama-forge-5700xt-rerank",
         "host": "forge", "gpu": "RX 5700 XT (Vulkan1)",
         "label": "llama.cpp · 5700 XT rerank", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
     },
     "llama-nexus-3060ti": {
-        "ns": "mining", "deploy": "llama-nexus-3060ti",
+        "ns": "inference", "deploy": "llama-nexus-3060ti",
         "host": "nexus", "gpu": "RTX 3060 Ti",
         "label": "llama.cpp · 3060 Ti", "kind": "llm",
         # This card is arbitrated by the pause machinery (miner-pause-watchdog,
@@ -509,7 +511,7 @@ AI_WORKLOADS = {
                 "peakminer-nexus-3060ti runs",
     },
     "llama-nexus-cpu": {
-        "ns": "mining", "deploy": "llama-nexus-cpu",
+        "ns": "inference", "deploy": "llama-nexus-cpu",
         "host": "nexus", "gpu": "",
         "label": "llama.cpp · nexus CPU", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
@@ -518,7 +520,7 @@ AI_WORKLOADS = {
     # for the 3090 and forbids a second variant in functional values
     # (tests/test_lane_identity_contract.py). No switch group remains.
     "llama-zephyr-3090": {
-        "ns": "mining", "deploy": "llama-zephyr-3090",
+        "ns": "inference", "deploy": "llama-zephyr-3090",
         "host": "zephyr", "gpu": "RTX 3090",
         "label": "llama.cpp · 3090", "kind": "llm",
         "probe": {"host": "zephyr", "name": "llama-zephyr-3090"},
@@ -539,7 +541,7 @@ AI_WORKLOADS = {
         "probe": {"host": "zephyr", "name": "yue2"},
     },
     "comfyui-zephyr": {
-        "ns": "mining", "deploy": "comfyui-zephyr",
+        "ns": "inference", "deploy": "comfyui-zephyr",
         "host": "zephyr", "gpu": "RTX 3090",
         "label": "ComfyUI", "kind": "image",
         "probe": {"host": "zephyr", "name": "ComfyUI"},
@@ -548,7 +550,7 @@ AI_WORKLOADS = {
     # no switch group, no host/gpu pin). Read-only rows so they are visible
     # alongside the managed workloads instead of being invisible.
     "llama-zephyr-3060ti": {
-        "ns": "mining", "deploy": "llama-zephyr-3060ti",
+        "ns": "inference", "deploy": "llama-zephyr-3060ti",
         "host": "zephyr", "gpu": "RTX 3060 Ti",
         "label": "llama.cpp · 3060 ti", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
@@ -559,7 +561,7 @@ AI_WORKLOADS = {
     # unsupported by the pinned image) — that is a model/image fix, not a
     # registry fix, so it is not encoded in this row.
     "llama-sentry-4060-0": {
-        "ns": "mining", "deploy": "llama-sentry-4060-0",
+        "ns": "inference", "deploy": "llama-sentry-4060-0",
         "host": "sentry", "gpu": "RTX 4060",
         "label": "llama.cpp · 4060 (sentry)", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",
@@ -569,7 +571,7 @@ AI_WORKLOADS = {
     # (fleet-gitops#598). Their read-only rows are gone too: a row with no live
     # Deployment is exactly what reconcile.py reports as registryMissingLive.
     "fleet-llm-router": {
-        "ns": "mining", "deploy": "fleet-llm-router",
+        "ns": "inference", "deploy": "fleet-llm-router",
         "host": "", "gpu": "",
         "label": "fleet-llm-router", "kind": "llm",
         "hint": "live in k3s; not panel-controlled",

@@ -319,6 +319,11 @@ Item {
       else
         lines.push("should be running — not ready")
       if (root.detailText !== "") lines.push(root.detailText)
+      // HyperQwen profile/mode (from poll.py env read; empty elsewhere).
+      var prof = String(root.workload.profile || "")
+      var smode = String(root.workload.servingMode || "")
+      if (prof !== "" || smode !== "")
+        lines.push("profile " + (prof !== "" ? prof : "?") + (smode !== "" ? " · " + smode : ""))
       // A static card fact the reader needs before flipping the row (e.g.
       // the nexus 3060 Ti's arbitration by the pause machinery).
       if (String(root.workload.hint || "") !== "") lines.push(String(root.workload.hint))

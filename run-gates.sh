@@ -785,3 +785,26 @@ if poll._audit_view(events[0])["inferred"]:
 print("ok (1 inferred resume after grace, TTL reason, late terminal and hold untouched)"
       if not problems else "FAIL:" + "; ".join(problems))
 PY
+
+printf 'G42 hyperqwen registry+env: '
+python3 - <<'PYG42'
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("fleet_g42", "./fleet.py")
+spec = importlib.util.spec_from_loader("fleet_g42", loader)
+fleet = importlib.util.module_from_spec(spec); loader.exec_module(fleet)
+problems = []
+hq = fleet.AI_WORKLOADS.get("hyperqwen-zephyr-3090") or {}
+st = fleet.AI_WORKLOADS.get("strata-zephyr-3090") or {}
+if hq.get("ns") != "inference" or hq.get("deploy") != "hyperqwen-zephyr-3090":
+    problems.append("hyperqwen-registry")
+if st.get("switchGroup") != "zephyr-3090" or hq.get("switchGroup") != "zephyr-3090":
+    problems.append("switchgroup")
+src = open("poll.py", encoding="utf-8").read()
+for token in ("HQ_PROFILE", '"servingMode"', '"profile": profile'):
+    if token not in src:
+        problems.append("poll:" + token)
+ai_src = open("ai-control", encoding="utf-8").read()
+if "hyperqwen" not in ai_src and "AI_WORKLOADS" not in ai_src:
+    problems.append("ai-control-registry")
+print("ok (hyperqwen ns inference, switchGroup zephyr-3090, profile+servingMode in poll)" if not problems else "FAIL:" + "; ".join(problems))
+PYG42

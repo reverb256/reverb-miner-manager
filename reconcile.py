@@ -7,8 +7,8 @@ a registry row can outlive its Deployment and leave a dead control button.
 This check makes that drift a gate instead of a surprise.
 
 It NEVER writes: no scale, no rollout, no kubectl mutation, no file changes.
-The live read reuses poll.query_k8s_deploy_state() (one `kubectl get deploy`
-in ns `mining`), so the gate and the panel see the same protocol answer.
+The live read reuses poll.query_k8s_deploy_state() (reads `mining` and
+`inference` namespaces), so the gate and the panel see the same protocol answer.
 
 Exit codes: 0 = clean, 1 = drift, 2 = live API unavailable (unknown).
 """
@@ -60,7 +60,7 @@ def reconcile() -> dict:
         "retiredProbes": drift,
     }
     if not live:
-        result["error"] = "kubectl could not read ns mining; live state is unknown"
+        result["error"] = "kubectl could not read mining/inference deploy state; live state is unknown"
         return result
     registered = {entry["deploy"] for entry in AI_WORKLOADS.values()}
     result["registryMissingLive"] = sorted(registered - set(live))

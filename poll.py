@@ -11,11 +11,12 @@ of every tick).
 
 Unit names are DATA, not derived. Each host owns its own naming:
 
-  zephyr  Omarchy, units hand-managed in /etc/systemd/system
-          -> peakminer-3060ti.service, peakminer-3090.service
-  nexus   Omarchy, service peakminer-nexus-3060ti (systemd)
-  forge   Omarchy, persistent units
-          -> peakminer-forge-4060-0.service, peakminer-forge-4060-1.service
+  zephyr  Omarchy, k3s Deployment
+          -> peakminer-zephyr-3060ti, peakminer-zephyr-3090
+  nexus   Omarchy, k3s Deployment
+          -> peakminer-nexus-3060ti
+  forge   Omarchy, k3s Deployment
+          -> peakminer-forge-4060-0, peakminer-forge-4060-1
   krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
           -> pearlhash (NSSM service name)
   krash3  Windows 11, NSSM services krash-gpu-miner / krash-cpu-miner.
@@ -43,6 +44,7 @@ Samples average works.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -59,7 +61,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 TIMEOUT_SECONDS = 3
-SSH_TIMEOUT_SECONDS = 12
+SSH_TIMEOUT_SECONDS = 25
 HOST_NAME = socket.gethostname().split(".")[0]
 
 
@@ -83,47 +85,178 @@ from fleet import FLEET, SSH_OPTIONS, AI_WORKLOADS, switch_siblings  # noqa: E40
 import gpu  # noqa: E402
 
 
+MINER_API_KEY = os.environ.get("MINER_API_KEY", "")
+
 def query_miner(ip, port):
     """Read one miner's /summary over the network. None when unreachable."""
     try:
         request = urllib.request.Request(
             f"http://{ip}:{port}/summary",
-            headers={"Accept": "application/json"},
+            headers={
+                "Accept": "application/json",
+                "X-API-Key": MINER_API_KEY,
+            },
         )
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             return json.loads(response.read().decode())
     except Exception:
-        return None
+        # Retry without auth for miners that don't require it.
+        try:
+            request = urllib.request.Request(
+                f"http://{ip}:{port}/summary",
+                headers={"Accept": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+                return json.loads(response.read().decode())
+        except Exception:
+            return None
 
 
 def windows_summary_command(config, miner):
-    """The one ssh command that prints one miner's /summary on a Windows host.
-
-    A peakminer service started with `--api-key` answers 401 to a bare GET, so
-    the key is read ON THE HOST from the service's own command line
-    (`nssm get <service> AppParameters`) and used for that request only. The
-    key never enters this process's argv, its output, or a log line: the ssh
-    command carries a SERVICE NAME from fleet.py, never a credential. Hosts
-    with no nssmPath/unit pair keep the plain curl, which is what an open API
-    needs.
-    """
+    """One ssh command that prints one miner summary with a port marker."""
     port = miner["port"]
-    plain = f'cmd /c "curl.exe -s --max-time 3 http://127.0.0.1:{port}/summary"'
     nssm = config.get("nssmPath")
     service = str(miner.get("unit") or "")
-    # Both values are fleet.py DATA, but they are interpolated into a command,
-    # so only a boring service name is accepted; anything else falls back.
-    if not nssm or not re.fullmatch(r"[A-Za-z0-9._-]+", service):
-        return plain
-    return (
-        'powershell -NoProfile -Command "'
-        f"$p=& '{nssm}' get {service} AppParameters; "
-        "$k=[regex]::Match($p,'--api-key\\s+(\\S+)').Groups[1].Value; "
-        "$h=@{}; if($k){$h['Authorization']='Bearer '+$k}; "
-        f"(Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Headers $h "
-        f"-Uri 'http://127.0.0.1:{port}/summary').Content"
-        '"'
+    auth = "$h=@{}; "
+    if nssm and re.fullmatch(r"[A-Za-z0-9._-]+", service):
+        auth = (
+            f"$p=& '{nssm}' get {service} AppParameters; "
+            "$k=[regex]::Match($p,'--api-key\\s+(\\S+)').Groups[1].Value; "
+            "$h=@{}; if($k){$h['Authorization']='Bearer '+$k}; "
+        )
+    script = (
+        auth
+        + f"$c=(Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 -Headers $h "
+        + f"-Uri 'http://127.0.0.1:{port}/summary').Content; "
+        + f"Write-Output ('MINER {port} ' + ($c -replace '\\s+',' '))"
     )
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"powershell -NoProfile -EncodedCommand {encoded}"
+
+def normalize_cpu_summary(summary):
+    """Map an SRBMiner CPU payload onto the xmrig-shaped fields the row reads.
+
+    krash3's `krash-cpu-miner` is SRBMiner 3.9.0 (port 12000), not xmrig. Its
+    JSON has no gpus[] and no xmrig* keys, so the row used to read offline
+    while 12 threads hashed. The values are copied verbatim; nothing is
+    invented when the payload lacks them.
+    """
+    if not isinstance(summary, dict) or summary.get("gpus"):
+        return summary
+    algorithms = summary.get("algorithms")
+    if not isinstance(algorithms, list) or not algorithms:
+        return summary
+    algorithm = algorithms[0] if isinstance(algorithms[0], dict) else {}
+    hashrate = algorithm.get("hashrate") if isinstance(algorithm.get("hashrate"), dict) else {}
+    shares = algorithm.get("shares") if isinstance(algorithm.get("shares"), dict) else {}
+    pool = algorithm.get("pool") if isinstance(algorithm.get("pool"), dict) else {}
+    cpu_devices = summary.get("cpu_devices") if isinstance(summary.get("cpu_devices"), list) else []
+    cpu0 = cpu_devices[0] if cpu_devices and isinstance(cpu_devices[0], dict) else {}
+    normalized = dict(summary)
+    normalized["xmrigOnline"] = True
+    normalized["xmrigHashrate"] = number(hashrate.get("1min") or hashrate.get("15min") or hashrate.get("1hr"), 0)
+    normalized["xmrigShares"] = number(shares.get("accepted"), 0)
+    normalized["xmrigSharesTotal"] = number(shares.get("total"), 0)
+    normalized["xmrigAlgo"] = str(algorithm.get("name") or "")
+    normalized["xmrigPool"] = str(pool.get("pool") or "")
+    normalized["xmrigCpu"] = str(cpu0.get("model") or "")
+    return normalized
+
+
+API_TIMEOUT_SECONDS = 8
+
+
+def api_request(config, method, path, body=None):
+    """One HTTP call to the rig's KrashMinerManager fleet API.
+
+    The manager owns the miner APIs (bound 127.0.0.1) and NSSM, so this is
+    the only surface that can both read and control them. Returns the JSON
+    object, or None when the rig cannot be reached.
+    """
+    base = str(config.get("api") or "").rstrip("/")
+    if not base:
+        return None
+    payload = None
+    headers = {"Accept": "application/json"}
+    token = str(config.get("apiToken") or "")
+    if token:
+        headers["X-Api-Key"] = token
+    if body is not None:
+        payload = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        f"{base}{path}", data=payload, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=API_TIMEOUT_SECONDS) as response:
+            raw = response.read().decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 - unreachable is a row state, not a crash
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def summary_from_data(data):
+    """Rebuild a peakminer-shaped summary from the manager's MinerData.
+
+    When the rig's API answers but the manager cannot keep the verbatim body
+    (krash2's manager still held a 401 at the time of writing), `data` is the
+    same numbers the manager already parsed. A card row that says offline
+    against a hashing miner is worse than a row built from parsed data.
+    """
+    if not isinstance(data, dict):
+        return None
+    cards = data.get("Cards") or data.get("cards") or []
+    hashrate = data.get("hashrate") or data.get("Hashrate") or {}
+    min1 = number(hashrate.get("1min"), 0) if isinstance(hashrate, dict) else 0
+    gpus = []
+    for card in cards if isinstance(cards, list) else []:
+        if not isinstance(card, dict):
+            continue
+        gpus.append({
+            "id": card.get("Id", card.get("id", 0)),
+            "name": card.get("Name", card.get("name", "GPU")),
+            "hashrate": number(card.get("Hashrate", card.get("hashrate")), 0),
+            "temperature_c": number(card.get("TempC", card.get("tempC")), None),
+            "fan_pct": number(card.get("FanPct", card.get("fanPct")), None),
+            "utilization_pct": number(card.get("UtilPct", card.get("utilPct")), None),
+            "power_w": number(card.get("PowerW", card.get("powerW")), None),
+        })
+    if not gpus and min1 <= 0:
+        return None
+    return {"hashrate": min1, "gpus": gpus}
+
+
+def query_host_api(config):
+    """Read a rig through the manager API and reshape its raw miner JSON."""
+    status = api_request(config, "GET", "/v1/status")
+    if not isinstance(status, dict):
+        return None
+    ports = {miner["port"] for miner in config.get("miners") or []}
+    aux = config.get("auxPorts") or [12000]
+    gpu_port = min(ports) if ports else None
+    cpu_port = aux[0] if aux else 12000
+    results = {}
+    for slot, port in (("gpu", gpu_port), ("cpu", cpu_port)):
+        entry = status.get(slot)
+        if not isinstance(entry, dict) or not isinstance(port, int):
+            continue
+        raw = entry.get("raw")
+        parsed = None
+        if raw:
+            try:
+                parsed = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                parsed = None
+        if parsed is None:
+            parsed = summary_from_data(entry.get("data"))
+        if parsed is None:
+            continue
+        results[port] = (
+            normalize_cpu_summary(parsed) if slot == "cpu" else parsed
+        )
+    return results or None
 
 
 def query_host_over_ssh(config):
@@ -176,21 +309,23 @@ def query_host_over_ssh(config):
     stdout_lines = (completed.stdout or "").splitlines()
 
     if is_windows:
-        # Windows: each curl outputs raw JSON on its own line(s), separated
-        # by newlines. Match them to ports in order (the script runs curls
-        # sequentially with `;`).
-        port_idx = 0
         for line in stdout_lines:
             line = line.strip()
-            if not line or line.startswith("** "):
+            if not line.startswith("MINER "):
                 continue
-            if port_idx >= len(ports):
-                break
+            parts = line.split(" ", 2)
+            if len(parts) < 2:
+                continue
             try:
-                results[ports[port_idx]] = json.loads(line)
+                port = int(parts[1])
+            except ValueError:
+                continue
+            try:
+                results[port] = normalize_cpu_summary(
+                    json.loads(parts[2]) if len(parts) == 3 else None
+                )
             except json.JSONDecodeError:
-                results[ports[port_idx]] = None
-            port_idx += 1
+                results[port] = None
         return results
 
     for line in stdout_lines:
@@ -554,8 +689,6 @@ def probe_host(name, config, extras_sink=None):
             # said so (krash2 2026-12-01: a broken mask left miners:{} while the
             # card hashed at 100% util, and the row read as no-miner). Nothing
             # from such a payload is used, not even the session text.
-    if config.get("kind") == "kryptex":
-        return query_kryptex_rig(config)
     return query_host_over_ssh(config)
 
 
@@ -1050,6 +1183,11 @@ def query_k8s_deploy_state(namespaces=("mining", "inference")):
                     "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
                     "ns": ns,
                 }
+                if name == "hyperqwen-zephyr-3090":
+                    containers = (item.get("spec", {}).get("template", {}).get("spec", {})
+                                  .get("containers") or [])
+                    if containers and containers[0].get("env"):
+                        state[name]["env"] = containers[0]["env"]
         except (ValueError, KeyError, TypeError):
             continue
     return state if any_ok else {}
@@ -1415,16 +1553,18 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     k8s = entry.get("k8s") or {}
     record = {
         "host": host,
-        "ip": config["ip"],
+        "ip": config.get("ip") or config.get("ssh", ""),
         "local": is_local(host, config),
         "user": config.get("user", ""),
-        "unit": entry["unit"],
+        "unit": entry.get("unit", ""),
         "port": entry["port"],
         # Lets a row tell "stopped" apart from "we could not ask".
         "hostReachable": bool(reachable),
         # The GPU names itself when it is running; the configured label
         # keeps a stopped miner identifiable.
-        "label": gpu_entry.get("name") or entry["label"],
+        "label": (gpu_entry.get("name")
+                  or (summary.get("xmrigCpu") if summary else "")
+                  or entry["label"]),
         "powerLimit": number(entry.get("powerLimit")),
         # Measured TH/s band for this exact miner, from fleet.py. The panel
         # meters against the row's own band instead of a GPU-name table in
@@ -1451,6 +1591,8 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
         "temp": number(gpu_entry.get("temperature_c")),
         "fan": number(gpu_entry.get("fan_pct")),
         "util": number(gpu_entry.get("utilization_pct")),
+        "coreClock": gpu_entry.get("core_clock_mhz"),
+        "memClock": gpu_entry.get("mem_clock_mhz"),
     }
     # The Kryptex app rig has no unit to control: the panel hides the
     # pause/resume button when controllable is false.
@@ -1543,6 +1685,17 @@ def build_ai_rows(deploy_state, workloads=None):
             else:
                 state = "inactive"
         counts[state] = counts.get(state, 0) + 1
+        # HyperQwen profile label: read HQ_PROFILE/MODE env from the live
+        # Deployment spec when the poller fetched it (deploy_state env
+        # block). Absent on every stale/offline row: profile stays "".
+        profile = ""
+        mode_env = ""
+        if isinstance(k8s_state, dict):
+            for _e in (k8s_state.get("env") or []):
+                if _e.get("name") == "HQ_PROFILE":
+                    profile = str(_e.get("value") or "")
+                elif _e.get("name") == "MODE":
+                    mode_env = str(_e.get("value") or "")
 
         probe_spec = entry.get("probe") or {}
         probe = probe_index.get((probe_spec.get("host"), probe_spec.get("name"))) \
@@ -1575,6 +1728,10 @@ def build_ai_rows(deploy_state, workloads=None):
             "model": live_model,
             "kind": entry.get("kind", "llm"),
             "variant": entry.get("variant", ""),
+            # HyperQwen-only detail (empty elsewhere): A/B/C profile and
+            # serving mode from the pod env, for the row tooltip/bar label.
+            "profile": profile,
+            "servingMode": mode_env,
             # managed = a k3s Deployment owns this workload, so its spec is
             # the DESIRED state the panel's checkbox shows (checked =
             # replicas != 0, even while a transient fault is being healed).
@@ -1702,7 +1859,7 @@ def poll_fleet():
             if vm_host is not None:
                 summary = vm_host.get(entry["port"])
             elif is_local(host, config):
-                summary = query_miner(config["ip"], entry["port"])
+                summary = query_miner(config.get("ip") or config.get("ssh", ""), entry["port"])
             else:
                 summary = host_summaries.get(entry["port"])
 
@@ -1732,7 +1889,7 @@ def poll_fleet():
                 host_paused += 1
 
         hosts[host] = {
-            "ip": config["ip"],
+            "ip": config.get("ip") or config.get("ssh", ""),
             "local": is_local(host, config),
             # Unreachable is a third state, distinct from "miner stopped": a host
             # we cannot ssh into tells us nothing about its miners.
@@ -1770,11 +1927,8 @@ def poll_fleet():
             _audit_by_miner.setdefault(_entry["miner"], []).append(_entry)
 
     for _record in miners:
-        _unit = str(_record.get("unit") or "")
-        _deploy = _unit[:-8] if _unit.endswith(".service") else _unit
         _k8s = _record.get("k8s") or {}
-        if _k8s.get("deploy"):
-            _deploy = str(_k8s["deploy"])
+        _deploy = str(_k8s["deploy"]) if _k8s.get("deploy") else str(_record.get("unit") or "")
         _keys = {_deploy}
         if _deploy.startswith("peakminer-"):
             _keys.add(_deploy[len("peakminer-"):])

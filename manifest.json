@@ -2,14 +2,28 @@
   "schemaVersion": 1,
   "id": "io.github.reverb256.miners",
   "name": "GPU Fleet",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "author": "reverb256",
   "license": "MIT",
-  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings; LLM, image/audio and Jellyfin transcode workloads; k3s GPU pods; on-disk model inventory. Read-only by default — the only control (miner pause/resume, through the k3s miner-pause-broker) needs an explicit click plus confirmation; AI workloads are read-only.",
+  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings; LLM, image/audio and Jellyfin transcode workloads; k3s GPU pods; on-disk model inventory. Read-only by default \u2014 the only control (miner pause/resume, through the k3s miner-pause-broker) needs an explicit click plus confirmation; AI workloads are read-only.",
   "homepage": "https://github.com/reverb256/omarchy-miners",
   "repository": "https://github.com/reverb256/omarchy-miners",
-  "keywords": ["mining", "gpu", "hashrate", "peakminer", "fleet", "nvidia", "amd", "prl", "earnings", "llm", "vram"],
-  "kinds": ["bar-widget"],
+  "keywords": [
+    "mining",
+    "gpu",
+    "hashrate",
+    "peakminer",
+    "fleet",
+    "nvidia",
+    "amd",
+    "prl",
+    "earnings",
+    "llm",
+    "vram"
+  ],
+  "kinds": [
+    "bar-widget"
+  ],
   "entryPoints": {
     "barWidget": "BarWidget.qml"
   },
@@ -17,7 +31,12 @@
     "displayName": "GPU Fleet",
     "description": "Fleet hashrate, loaded model count and GPU alerts; panel shows every GPU, workload, k3s GPU pod and on-disk model in the homelab.",
     "category": "System",
-    "aliases": ["miners", "mining", "gpu", "gpus"],
+    "aliases": [
+      "miners",
+      "mining",
+      "gpu",
+      "gpus"
+    ],
     "allowMultiple": false,
     "defaultSection": "left",
     "defaults": {
@@ -43,13 +62,18 @@
         "key": "barDisplay",
         "type": "enum",
         "label": "What to show on the bar",
-        "options": ["Hashrate", "Hashrate and power", "Earnings ($/day)", "Icon only"],
+        "options": [
+          "Hashrate",
+          "Hashrate and power",
+          "Earnings ($/day)",
+          "Icon only"
+        ],
         "defaultValue": "Hashrate"
       },
       {
         "key": "tempWarnC",
         "type": "integer",
-        "label": "Warn above (°C)",
+        "label": "Warn above (\u00b0C)",
         "description": "Drives miner and GPU temperature warnings. GPUs with a flagged-unreliable temp sensor never alert.",
         "min": 40,
         "max": 100,
@@ -59,7 +83,7 @@
       {
         "key": "tempAlarmC",
         "type": "integer",
-        "label": "Alarm above (°C)",
+        "label": "Alarm above (\u00b0C)",
         "min": 40,
         "max": 110,
         "step": 1,
@@ -70,7 +94,12 @@
         "type": "enum",
         "label": "Earnings currency",
         "description": "Fiat currency for the earnings estimate, converted from the pool's live rates feed.",
-        "options": ["USD", "CAD", "EUR", "GBP"],
+        "options": [
+          "USD",
+          "CAD",
+          "EUR",
+          "GBP"
+        ],
         "defaultValue": "USD"
       },
       {

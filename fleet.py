@@ -3,25 +3,16 @@
 
 Unit names are DATA, never derived. Each host names its miners its own way:
 
-  zephyr  Omarchy. Units are hand-managed in /etc/systemd/system, so LIVE
-          SYSTEMD is the truth for this host — not any Nix config.
-          -> peakminer-3060ti.service, peakminer-3090.service
-  nexus   Omarchy (converted from NixOS). Hand-managed unit.
-          -> peakminer-nexus-3060ti.service
-  forge   Omarchy (reinstalled 2026-09-17). Persistent units
-          peakminer-forge-4060-0/1.service with a direct ExecStart:
-          /usr/local/bin/peakminer (fleet-consistent binary), no drop-ins.
-          The old transient systemd-run drop-ins are dead: stopping one
-          deletes it (the panel could never restart it), and reboots lose
-          them — do not bring them back.
-          -> peakminer-forge-4060-0.service, peakminer-forge-4060-1.service
+  zephyr  Omarchy. -> peakminer-zephyr-3060ti, peakminer-zephyr-3090 (k3s Deployments)
+  nexus   Omarchy (converted from NixOS). -> peakminer-nexus-3060ti (k3s Deployment)
+  forge   Omarchy (reinstalled 2026-09-17). -> peakminer-forge-4060-0, peakminer-forge-4060-1 (k3s Deployments)
   krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
           -> pearlhash (NSSM service name)
           Row data comes from the read-only collector (source=collector,
           windows-collector-contract.md); the ssh read stays as the fallback.
           The box is virus-quarantined: collector data is HOSTILE input and
           poll.py validates it before use. MONITOR-ONLY (control=none).
-  krash3  Windows 11, the Kryptex desktop app (krash3 SSH alias, user `krash`).
+  krash3  Windows 11, managed by KrashMinerManager (krash3 SSH alias, user `krash`).
           BOTH krash boxes log in as `krash` — never j_kro. j_kro is zephyr's
           account and has no rights on these Windows hosts, so a wrong user
           here turns every probe and every nssm control verb into a silent
@@ -32,19 +23,11 @@ Unit names are DATA, never derived. Each host names its miners its own way:
           xmrig HTTP API for XMR (127.0.0.1 only; read over ssh), and
           nvidia-smi for the GPU.
 
-Forge runs PERSISTENT units — standard systemctl-managed service files.
-The old transient drop-in path (systemd-run + imp.sh scripts) is dead.
-
-Deriving a unit from the API port (what this plugin used to do) matched no
-unit on any host, so every pause silently did nothing. Verify a name against
-the host with `systemctl is-active <unit>` before you change it here.
-
-k3s MIGRATION (2026-09-21): the five Linux miners now run as k3s Deployments
+k3s MIGRATION (2026-09-21): all six Linux miners now run as k3s Deployments
 in namespace `mining` (repo reverb256/mining-k8s + ArgoCD, root app
-`mining-helm`). Each of those miners carries a "k8s" mapping; when present,
-miner-control routes start/stop/restart/status through kubectl (runtime
-control only — config changes go through git + ArgoCD). The systemd units are
-stopped+disabled and remain the documented rollback path.
+`mining-helm`). Each k3s miner carries a "k8s" mapping; miner-control routes
+start/stop/restart/status through kubectl (runtime control only — config
+changes go through git + ArgoCD).
 """
 
 from __future__ import annotations
@@ -69,7 +52,7 @@ HOSTS_CONFIG_PATH = "~/.config/omarchy/miners-hosts.json"
 #   local     run systemctl here instead of over ssh
 #   unit      the EXACT systemd unit, verified on the host
 #   platform  "linux" (default) or "windows" (NSSM services)
-#   kind      "peakminer" (default) or "kryptex" (the Kryptex app rig)
+#   kind      "peakminer" (default for every Windows rig)
 #   control   "none" makes a host monitor-only (no unit to start/stop)
 #   source    "collector" reads the host's read-only collector FIRST, with
 #             the ssh probe as the fallback (windows-collector contract §5).
@@ -125,7 +108,6 @@ FLEET = _apply_host_overrides({
         "miners": [
             {
                 "port": 21553,
-                "unit": "peakminer-3060ti.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3060ti"},
                 "label": "RTX 3060 Ti",
                 "powerLimit": 120,
@@ -133,7 +115,6 @@ FLEET = _apply_host_overrides({
             },
             {
                 "port": 21554,
-                "unit": "peakminer-3090.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3090"},
                 "label": "RTX 3090",
                 "powerLimit": 250,
@@ -151,9 +132,6 @@ FLEET = _apply_host_overrides({
         "miners": [
             {
                 "port": 21551,
-                # Verified with `systemctl list-units` on the host: the unit is
-                # hand-managed under Omarchy, not a NixOS drop-in.
-                "unit": "peakminer-nexus-3060ti.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-nexus-3060ti"},
                 "label": "RTX 3060 Ti",
                 "powerLimit": 120,
@@ -168,13 +146,9 @@ FLEET = _apply_host_overrides({
         "ssh": "forge",
         "local": False,
         "user": "j_kro",
-        # Persistent units: peakminer-forge-4060-0/1.service (NOT transient dropins).
-        # The old transient imp.sh + systemd-run path is dead; these are standard
-        # systemctl-managed units now.
         "miners": [
             {
                 "port": 21550,
-                "unit": "peakminer-forge-4060-0.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-0"},
                 "label": "RTX 4060 #1",
                 "powerLimit": 118,
@@ -182,7 +156,6 @@ FLEET = _apply_host_overrides({
             },
             {
                 "port": 21552,
-                "unit": "peakminer-forge-4060-1.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-1"},
                 "label": "RTX 4060 #2",
                 "powerLimit": 115,
@@ -197,7 +170,6 @@ FLEET = _apply_host_overrides({
         "miners": [
             {
                 "port": 21555,
-                "unit": "peakminer-sentry-4060-0.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-sentry-4060-0"},
                 "label": "RTX 4060",
                 "powerLimit": 90,
@@ -207,6 +179,7 @@ FLEET = _apply_host_overrides({
     },
     "krash2": {
         "ssh": "krash2",
+        # token comes from ~/.config/omarchy/miners-hosts.json (0600)
         "local": False,
         "user": "krash",
         "platform": "windows",
@@ -214,7 +187,7 @@ FLEET = _apply_host_overrides({
         # virus-quarantined: its payload is HOSTILE input, validated in poll.py
         # before use and never interpolated into a shell, a path, or a unit
         # name. Any collector failure falls back to the ssh probe below.
-        "source": "collector",
+        "source": "api",
         # Collector endpoint: host-specific, from the local overrides file.
         # Declared so a payload's ports are checked against a known set.
         # NSSM control over ssh: the collector stays report-only, but the
@@ -235,18 +208,19 @@ FLEET = _apply_host_overrides({
     },
     "krash3": {
         "ssh": "krash3",
+        # token comes from ~/.config/omarchy/miners-hosts.json (0600)
         "local": False,
         # `krash`, not j_kro: this is the Windows account that owns the NSSM
         # services on both krash hosts (verified with `whoami` -> krash3\krash).
         "user": "krash",
         "platform": "windows",
-        # The Kryptex desktop app is no longer the only miner on krash3:
+        # KrashMinerManager owns both NSSM services on krash3:
         # NSSM services `krash-gpu-miner` (peakminer) and `krash-cpu-miner`
-        # (xmrig) are controlled by the Krash Miner Manager WPF app and can
+        # (SRBMiner) are controlled by the Krash Miner Manager WPF app and can
         # also be paused/resumed/started/stopped from this panel over ssh via
         # `nssm.exe` at C:\peakminer\nssm.exe.
         "control": "nssm",
-        "kind": "kryptex",
+        "kind": "peakminer",
         "nssmPath": "C:\\peakminer\\nssm.exe",
         "gpuService": "krash-gpu-miner",
         "cpuService": "krash-cpu-miner",
@@ -255,7 +229,7 @@ FLEET = _apply_host_overrides({
         # active binary from the NSSM config.
         "software": {
             "gpu": "peakminer",
-            "cpu": "xmrig",
+            "cpu": "srbminer",
         },
         "softwareOptions": {
             "gpu": [
@@ -268,12 +242,12 @@ FLEET = _apply_host_overrides({
             ],
         },
         # Read over the collector first (both miner APIs bind 127.0.0.1), with
-        # the ssh/Kryptex read as the fallback when the collector fails. Until
+        # the ssh read as the fallback when the collector fails. Until
         # 2026-12-01 the collector served only the CPU lane, because its mask
         # broke its own JSON re-check for any body carrying "user"/"wallet";
         # that is why this profile read over ssh. Fixed host-side, so the
         # collector is the primary again (and it also carries the session fact).
-        "source": "collector",
+        "source": "api",
         "auxPorts": [12000],
         "miners": [
             {
@@ -281,9 +255,9 @@ FLEET = _apply_host_overrides({
                 "port": 4069,
                 # NSSM service identity for the GPU miner slot.
                 "unit": "krash-gpu-miner",
-                "label": "RTX 4060",
-                "powerLimit": 115,
-                "baseline": {"min": 64, "max": 72},
+                "label": "RTX 5060 Ti",
+                "powerLimit": 145,
+                "baseline": {"min": 90, "max": 105},
             },
             {
                 # CPU: bundled xmrig's API port on the host (127.0.0.1 only,
@@ -439,7 +413,7 @@ GPU_FLEET = {
         "user": "krash",  # never j_kro — see the FLEET header
         "platform": "windows",
         "powerFallback": True,
-        # Monitor-only (Kryptex app): GPU row only.
+        # Monitor-only (KrashMinerManager): GPU row only.
         "models": [],
         "workloads": [],
     },
@@ -519,6 +493,25 @@ AI_WORKLOADS = {
     # One card, one canonical front: mining-k8s pins `bonsai2.5-27b-ptq1-mtp`
     # for the 3090 and forbids a second variant in functional values
     # (tests/test_lane_identity_contract.py). No switch group remains.
+    # HyperQwen (patched vLLM) on the zephyr 3090, ns inference. One card,
+    # one workload: switchGroup zephyr-3090 pairs it with strata-zephyr-3090.
+    # Read-only in the panel (ai-control refuses writes); profile A/B/C is
+    # selected by git values (mining-k8s chart + homelab-ops inventory),
+    # and the row labels it from the pod HQ_PROFILE env via deploy annotations.
+    "hyperqwen-zephyr-3090": {
+        "ns": "inference", "deploy": "hyperqwen-zephyr-3090",
+        "host": "zephyr", "gpu": "RTX 3090",
+        "label": "HyperQwen · 3090", "kind": "llm",
+        "switchGroup": "zephyr-3090", "variant": "hyperqwen",
+        "hint": "profiles A/B/C via git values (PROFILES.md in the chart); panel is read-only",
+    },
+    "strata-zephyr-3090": {
+        "ns": "inference", "deploy": "strata-zephyr-3090",
+        "host": "zephyr", "gpu": "RTX 3090",
+        "label": "Strata · 3090", "kind": "llm",
+        "switchGroup": "zephyr-3090", "variant": "strata",
+        "hint": "paused while HyperQwen holds the card; switch via git values",
+    },
     "llama-zephyr-3090": {
         "ns": "inference", "deploy": "llama-zephyr-3090",
         "host": "zephyr", "gpu": "RTX 3090",
@@ -610,11 +603,18 @@ def hosts():
 
 
 def find_miner(host, unit):
-    """The configured miner for one host/unit pair, or None."""
+    """The configured miner for one host/unit pair, or None.
+
+    Matches by k8s deploy name for k3s miners, by NSSM unit name for Windows.
+    """
     config = FLEET.get(host)
     if not config:
         return None
     for miner in config["miners"]:
-        if miner["unit"] == unit or miner["unit"] == f"{unit}.service":
+        k8s = miner.get("k8s") or {}
+        if k8s.get("deploy") == unit:
+            return miner
+        miner_unit = miner.get("unit") or ""
+        if miner_unit == unit or miner_unit == f"{unit}.service":
             return miner
     return None

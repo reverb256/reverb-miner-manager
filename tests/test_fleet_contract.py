@@ -23,21 +23,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # mining-k8s helm/charts/gpu-scheduling/values.yaml -> pauseScheduler.gpus[],
 # mirrored here so a typo in the panel cannot silently point a control at a
-# Deployment the broker does not own. host -> (systemd unit, deploy, port).
+# Deployment the broker does not own. host -> (deploy, port).
 CANONICAL_MINERS = {
     "zephyr": [
-        ("peakminer-3060ti.service", "peakminer-zephyr-3060ti", 21553),
-        ("peakminer-3090.service", "peakminer-zephyr-3090", 21554),
+        ("peakminer-zephyr-3060ti", 21553),
+        ("peakminer-zephyr-3090", 21554),
     ],
     "nexus": [
-        ("peakminer-nexus-3060ti.service", "peakminer-nexus-3060ti", 21551),
+        ("peakminer-nexus-3060ti", 21551),
     ],
     "forge": [
-        ("peakminer-forge-4060-0.service", "peakminer-forge-4060-0", 21550),
-        ("peakminer-forge-4060-1.service", "peakminer-forge-4060-1", 21552),
+        ("peakminer-forge-4060-0", 21550),
+        ("peakminer-forge-4060-1", 21552),
     ],
     "sentry": [
-        ("peakminer-sentry-4060-0.service", "peakminer-sentry-4060-0", 21555),
+        ("peakminer-sentry-4060-0", 21555),
     ],
 }
 
@@ -63,7 +63,7 @@ class FleetContract(unittest.TestCase):
         actual = {}
         for host, spec in self.fleet.FLEET.items():
             rows = [
-                (m["unit"], m["k8s"]["deploy"], m["port"])
+                (m["k8s"]["deploy"], m["port"])
                 for m in spec["miners"]
                 if m.get("k8s")
             ]
@@ -178,15 +178,16 @@ class FleetContract(unittest.TestCase):
         """
         for host, spec in self.fleet.FLEET.items():
             for miner in spec["miners"]:
-                with self.subTest(host=host, unit=miner["unit"]):
+                key = miner.get("unit") or (miner.get("k8s") or {}).get("deploy") or miner.get("label")
+                with self.subTest(host=host, unit=key):
                     band = miner.get("baseline")
-                    self.assertIsInstance(band, dict, f"{host}/{miner['unit']}: no band")
+                    self.assertIsInstance(band, dict, f"{host}/{key}: no band")
                     self.assertGreaterEqual(band["min"], 0,
-                                            f"{host}/{miner['unit']}: negative band floor")
+                                            f"{host}/{key}: negative band floor")
                     self.assertGreaterEqual(band["max"], band["min"],
-                                            f"{host}/{miner['unit']}: band is inverted")
+                                            f"{host}/{key}: band is inverted")
                     self.assertTrue(band["min"] > 0 or band["max"] == 0,
-                                    f"{host}/{miner['unit']}: an upper band with no floor "
+                                    f"{host}/{key}: an upper band with no floor "
                                     "would alert on every reading")
         model_js = (ROOT / "Model.js").read_text(encoding="utf-8")
         self.assertNotIn("var baselines =", model_js)

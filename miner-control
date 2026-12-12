@@ -185,7 +185,7 @@ def find_miner(host, unit):
     if not config:
         fail(f"Unknown host: {host}")
     for miner in config["miners"]:
-        if miner["unit"] == unit:
+        if miner.get("unit", "") == unit:
             return config, miner
     fail(f"Unknown unit for {host}: {unit}")
 
@@ -331,7 +331,41 @@ SSH_OPTIONS = [
 ]
 
 
+def api_request(config, method, path, body=None):
+    """One HTTP call to the rig's KrashMinerManager fleet API."""
+    base = str(config.get("api") or "").rstrip("/")
+    if not base:
+        return None
+    payload = None
+    headers = {"Accept": "application/json"}
+    token = str(config.get("apiToken") or "")
+    if token:
+        headers["X-Api-Key"] = token
+    if body is not None:
+        payload = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        f"{base}{path}", data=payload, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            raw = response.read().decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def api_slot(config, service):
+    """(slot, service status) for one NSSM service name."""
+    if service == config.get("gpuService"):
+        return "gpu", config.get("gpuService")
+    return "cpu", config.get("cpuService")
+
+
 def nssm_config(miner):
+
     """The FLEET entry that owns this miner, or {}."""
     for spec in FLEET.values():
         for m in spec.get("miners") or []:
@@ -364,10 +398,22 @@ def nssm_control(miner, action):
     `nssm pause`/`continue`; those hosts set pauseMode="stop", which maps the
     panel's pause/resume to stop/start instead.
     """
-    target, nssm_path = nssm_target(miner)
     config = nssm_config(miner)
-    pause_via_stop = config.get("pauseMode") == "stop"
     service = nssm_service_name(miner)
+    if config.get("api"):
+        slot, _ = api_slot(config, service)
+        result = api_request(config, "POST", "/v1/control",
+                             {"slot": slot, "action": action})
+        if not isinstance(result, dict) or not result.get("ok"):
+            return False, "unknown", "manager API refused the control"
+        status_ok, state, _ = nssm_status(miner)
+        expected = {"start": "running", "stop": "stopped", "pause": "paused",
+                    "resume": "running", "restart": "running"}[action]
+        if config.get("pauseMode") == "stop" and action in ("pause", "resume"):
+            expected = "stopped" if action == "pause" else "running"
+        return status_ok and state == expected, state, ""
+    target, nssm_path = nssm_target(miner)
+    pause_via_stop = config.get("pauseMode") == "stop"
     if pause_via_stop and action == "pause":
         verb, expected = "stop", "stopped"
     elif pause_via_stop and action == "resume":
@@ -395,8 +441,19 @@ def nssm_status(miner):
 
     Returns (ok, state, error). state is "running"/"stopped"/"paused"/"unknown".
     """
-    target, nssm_path = nssm_target(miner)
+    config = nssm_config(miner)
     service = nssm_service_name(miner)
+    if config.get("api"):
+        status = api_request(config, "GET", "/v1/status")
+        if isinstance(status, dict):
+            slot, _ = api_slot(config, service)
+            entry = status.get(slot + "Service")
+            text = str((entry or {}).get("Status") or "").lower()
+            for state in ("running", "paused", "stopped"):
+                if state in text:
+                    return True, state, ""
+        return False, "unknown", "manager API has no service status"
+    target, nssm_path = nssm_target(miner)
     script = f'cmd /c "sc query {service}"'
     try:
         completed = subprocess.run(
@@ -420,8 +477,15 @@ def nssm_set_application(miner, binary_path):
 
     Returns (ok, state, error).
     """
-    target, nssm_path = nssm_target(miner)
+    config = nssm_config(miner)
     service = nssm_service_name(miner)
+    if config.get("api"):
+        slot, _ = api_slot(config, service)
+        result = api_request(config, "POST", "/v1/control",
+                             {"slot": slot, "action": "set", "path": binary_path})
+        ok = isinstance(result, dict) and bool(result.get("ok"))
+        return ok, "unknown", "" if ok else "manager API refused the set"
+    target, nssm_path = nssm_target(miner)
     script = f'cmd /c "{nssm_path} set {service} Application {binary_path}"'
     try:
         completed = subprocess.run(
@@ -463,7 +527,9 @@ def main():
     if is_windows:
         unit = args.unit  # NSSM service names have no .service suffix
     else:
-        unit = args.unit if args.unit.endswith(".service") else f"{args.unit}.service"
+        # All Linux miners are k3s Deployments (deploy name, no .service suffix).
+        # systemd units are retired; no .service suffix is appended.
+        unit = args.unit
 
     config, miner = find_miner(args.host, unit)
     command, mode = build_command(args.host, unit, args.action, miner)

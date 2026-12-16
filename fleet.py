@@ -336,7 +336,8 @@ GPU_FLEET = {
             # service exists, so it only produced dead rows. Fleetrouter is
             # the local router now; PAIR / LM Studio / llmster are retired
             # (#18) and must not be re-added.
-            {"type": "llama_swap", "name": "llama-zephyr-3090", "kind": "llm", "port": 21590},
+            # llama-zephyr-3090 Bonsai lane retired 2026-12-16 (homelab-ops 64ff8e2).
+            # hyperqwen-zephyr-3090 / strata-zephyr-3090 now own the 3090.
             # k3s ComfyUI on the 3090 (NodePort published on every node).
             {"type": "comfyui", "name": "ComfyUI", "kind": "image", "port": 32188},
             # k3s voice-models (TTS) on the 3060 Ti (NodePort).
@@ -382,8 +383,8 @@ GPU_FLEET = {
             # :1235 (LM Studio) and :11434 (ollama) probes are also removed:
             # verified 2026-11-27 that neither port has a listener or a k3s
             # Service on this host.
-            {"type": "llama_server", "name": "llama-forge-4060-0", "kind": "llm", "port": 21582},
-            {"type": "llama_server", "name": "llama-forge-4060-1", "kind": "llm", "port": 21583},
+            # llama-forge-4060-0/1 Bonsai lanes retired 2026-12-16 (homelab-ops 64ff8e2).
+            # No replacement llama-server probe on forge yet.
         ],
     },
     "sentry": {
@@ -443,89 +444,17 @@ GPU_FLEET = {
 #                the same card may share a group.
 #   variant      the short label the switch chip shows for this member
 AI_WORKLOADS = {
-    "llama-forge-4060-0": {
-        "ns": "inference", "deploy": "llama-forge-4060-0",
-        "host": "forge", "gpu": "RTX 4060 #1",
-        "label": "llama.cpp · 4060 #1", "kind": "llm",
-        "probe": {"host": "forge", "name": "llama-forge-4060-0"},
-    },
-    "llama-forge-4060-1": {
-        "ns": "inference", "deploy": "llama-forge-4060-1",
-        "host": "forge", "gpu": "RTX 4060 #2",
-        "label": "llama.cpp · 4060 #2", "kind": "llm",
-        "probe": {"host": "forge", "name": "llama-forge-4060-1"},
-    },
-    # Forge's two Navi 10 cards: the Bonsai lanes were retired on 2026-12-02
-    # (homelab-ops#609) and the cards now carry the Qwen3 embed/rerank pair.
-    # Both are live, GitOps-owned Deployments; read-only here because they are
-    # batch endpoints with no switch group and no panel control.
-    "llama-forge-5700xt-embed": {
-        "ns": "inference", "deploy": "llama-forge-5700xt-embed",
-        "host": "forge", "gpu": "RX 5700 XT (Vulkan0)",
-        "label": "llama.cpp · 5700 XT embed", "kind": "llm",
-        "hint": "live in k3s; not panel-controlled",
-    },
-    "llama-forge-5700xt-rerank": {
-        "ns": "inference", "deploy": "llama-forge-5700xt-rerank",
-        "host": "forge", "gpu": "RX 5700 XT (Vulkan1)",
-        "label": "llama.cpp · 5700 XT rerank", "kind": "llm",
-        "hint": "live in k3s; not panel-controlled",
-    },
-    "llama-nexus-3060ti": {
-        "ns": "inference", "deploy": "llama-nexus-3060ti",
-        "host": "nexus", "gpu": "RTX 3060 Ti",
-        "label": "llama.cpp · 3060 Ti", "kind": "llm",
-        # This card is arbitrated by the pause machinery (miner-pause-watchdog,
-        # ns mining): the miner wins contention, and a member scaled up while
-        # peakminer-nexus-3060ti runs is force-scaled back to 0 within one
-        # 30 s sweep (reason=miner-running, seen 2026-10-16). Not a plugin
-        # rule — the panel only says so.
-        "hint": "arbitrated card: the miner wins contention; the pause "
-                "machinery force-scales llama back to 0 while "
-                "peakminer-nexus-3060ti runs",
-    },
-    "llama-nexus-cpu": {
-        "ns": "inference", "deploy": "llama-nexus-cpu",
-        "host": "nexus", "gpu": "",
-        "label": "llama.cpp · nexus CPU", "kind": "llm",
-        "hint": "live in k3s; not panel-controlled",
-    },
-    # One card, one canonical front: mining-k8s pins `bonsai2.5-27b-ptq1-mtp`
-    # for the 3090 and forbids a second variant in functional values
-    # (tests/test_lane_identity_contract.py). No switch group remains.
-    # HyperQwen (patched vLLM) on the zephyr 3090, ns inference. One card,
-    # one workload: switchGroup zephyr-3090 pairs it with strata-zephyr-3090.
-    # Read-only in the panel (ai-control refuses writes); profile A/B/C is
-    # selected by git values (mining-k8s chart + homelab-ops inventory),
-    # and the row labels it from the pod HQ_PROFILE env via deploy annotations.
     "hyperqwen-zephyr-3090": {
         "ns": "inference", "deploy": "hyperqwen-zephyr-3090",
         "host": "zephyr", "gpu": "RTX 3090",
         "label": "HyperQwen · 3090", "kind": "llm",
-        "switchGroup": "zephyr-3090", "variant": "hyperqwen",
         "hint": "profiles A/B/C via git values (PROFILES.md in the chart); panel is read-only",
     },
     "strata-zephyr-3090": {
         "ns": "inference", "deploy": "strata-zephyr-3090",
         "host": "zephyr", "gpu": "RTX 3090",
         "label": "Strata · 3090", "kind": "llm",
-        "switchGroup": "zephyr-3090", "variant": "strata",
         "hint": "paused while HyperQwen holds the card; switch via git values",
-    },
-    "llama-zephyr-3090": {
-        "ns": "inference", "deploy": "llama-zephyr-3090",
-        "host": "zephyr", "gpu": "RTX 3090",
-        "label": "llama.cpp · 3090", "kind": "llm",
-        "probe": {"host": "zephyr", "name": "llama-zephyr-3090"},
-    },
-    # Retired lane: disabled in mining-k8s but still present in ns mining at
-    # replicas 0 because ArgoCD prunes nothing. Kept registered so G39 reads
-    # live reality honestly; never revived and never a switch target.
-    "llama-zephyr-3090-pq2": {
-        "ns": "mining", "deploy": "llama-zephyr-3090-pq2",
-        "host": "zephyr", "gpu": "RTX 3090",
-        "label": "llama.cpp · 3090 pq2 (retired)", "kind": "llm",
-        "hint": "retired in mining-k8s; live orphan scaled to 0 — do not start",
     },
     "yue2-zephyr": {
         "ns": "mining", "deploy": "yue2-zephyr",
@@ -542,33 +471,6 @@ AI_WORKLOADS = {
     # Live in k3s ns `mining` but not controlled from the panel (no probe,
     # no switch group, no host/gpu pin). Read-only rows so they are visible
     # alongside the managed workloads instead of being invisible.
-    "llama-zephyr-3060ti": {
-        "ns": "inference", "deploy": "llama-zephyr-3060ti",
-        "host": "zephyr", "gpu": "RTX 3060 Ti",
-        "label": "llama.cpp · 3060 ti", "kind": "llm",
-        "hint": "live in k3s; not panel-controlled",
-    },
-    # The RTX 4060 that replaced sentry's RX 5600 XT (2026-12-02). GitOps-owned
-    # and live; read-only here because sentry's llama front has no switch group.
-    # It was Degraded/CrashLoopBackOff at adoption (prism.hadamard.version 2
-    # unsupported by the pinned image) — that is a model/image fix, not a
-    # registry fix, so it is not encoded in this row.
-    "llama-sentry-4060-0": {
-        "ns": "inference", "deploy": "llama-sentry-4060-0",
-        "host": "sentry", "gpu": "RTX 4060",
-        "label": "llama.cpp · 4060 (sentry)", "kind": "llm",
-        "hint": "live in k3s; not panel-controlled",
-    },
-    # The sentry RX 5600 XT was replaced by an RTX 4060 on 2026-12-02 and the
-    # three llama-sentry-5600xt-* lanes were deleted from homelab-ops
-    # (fleet-gitops#598). Their read-only rows are gone too: a row with no live
-    # Deployment is exactly what reconcile.py reports as registryMissingLive.
-    "fleet-llm-router": {
-        "ns": "inference", "deploy": "fleet-llm-router",
-        "host": "", "gpu": "",
-        "label": "fleet-llm-router", "kind": "llm",
-        "hint": "live in k3s; not panel-controlled",
-    },
     "music-site": {
         "ns": "mining", "deploy": "music-site",
         "host": "", "gpu": "",

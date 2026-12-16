@@ -30,7 +30,7 @@ from poll import query_k8s_deploy_state  # noqa: E402
 # k3s Deployments that belong in AI_WORKLOADS. Miners (`peakminer-*`) are a
 # separate registry (FLEET) and are deliberately excluded here; gpu.py's
 # wider pod regex includes them because the GPU view shows pods, not controls.
-AI_WORKLOAD = re.compile(r"^(llama-|llmster|comfyui-|yue2-)")
+AI_WORKLOAD = re.compile(r"^(llama-|llmster|comfyui-|yue2-|hyperqwen-|strata-)")
 # Retired local clients: PAIR aggregator, LM Studio and the llmster pod.
 # Fleetrouter replaced them (issue #18); a probe for them is dead weight.
 RETIRED_PROBE = re.compile(r"pair|lm ?studio|llmster", re.I)

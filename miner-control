@@ -3,19 +3,24 @@
 
 The panel never builds a control command itself: it calls
 
-    miner-control <start|stop|pause|resume|restart|status> <host> <unit>
+    miner-control <start|stop|pause|resume|evict|restart|status> <host> <unit>
 
 and this script resolves the host, checks the unit against the fleet
 definition, and runs the ONE allowed control path:
 
   * k3s miners (every Linux miner): pause/resume go through the
     miner-pause-broker (mining-k8s gpu-scheduling chart), never kubectl scale.
-    stop  = POST /hold    {"gpu", "actor": "omarchy-panel", "reason"}
+    stop/pause = POST /hold   {"gpu", "actor": "omarchy-panel", "reason",
+                               "mode": "hold"} (pauses the miner; keeps a
+                               holdPreservesResident card's model resident)
+    evict = POST /hold        {"gpu", "actor": "omarchy-panel", "reason":
+                               "panel-evict", "mode": "evict"} (also scales the
+                               resident to 0 for extra RAM/VRAM)
     start = POST /start   {"gpu", "actor": "omarchy-panel"}
                               (actor-scoped: resumes only a pause this actor
                                owns and defers to another actor's hold; use
                                force-release for a genuine override)
-    holds = GET  /holds   (lists all active holds: actor, reason, timestamps)
+    holds = GET  /holds   (lists all active holds: mode, actor, reason, timestamps)
     force-release = POST /force-release {"gpu", "actor", "reason"}
                               (unconditional override: clears ANY hold,
                                including one owned by another actor)
@@ -52,7 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fleet import FLEET  # noqa: E402
 
-ACTIONS = ("start", "stop", "pause", "resume", "restart", "status", "set", "holds", "force-release")
+ACTIONS = ("start", "stop", "pause", "resume", "evict", "restart", "status", "set", "holds", "force-release")
 KUBECONFIG = str(Path.home() / ".kube" / "config")
 
 # --- k8s API endpoint failover -------------------------------------------------
@@ -340,15 +345,18 @@ def broker_control(k8s, action):
     """stop/pause -> /hold, start/resume -> /start (actor-scoped reconcile_start: resumes
     only a broker-owned pause, defers to another owner's hold). Returns
     (ok, state, error)."""
-    pausing = action in ("stop", "pause")
-    suffix = "paused" if pausing else "resuming"
+    pausing = action in ("stop", "pause", "evict")
+    evicting = action == "evict"
+    suffix = "evicted" if evicting else ("paused" if pausing else "resuming")
     gpu = broker_gpu_id(k8s)
 
     def send(gpu_id):
         if pausing:
             return broker_call_cached("POST", "/hold", {
                 "gpu": gpu_id, "actor": BROKER_ACTOR, "owner": BROKER_ACTOR,
-                "reason": "panel-pause"}, timeout=BROKER_HOLD_TIMEOUT)
+                "reason": "panel-evict" if evicting else "panel-pause",
+                "mode": "evict" if evicting else "hold"},
+                timeout=BROKER_HOLD_TIMEOUT)
         return broker_call_cached("POST", "/start", {
             "gpu": gpu_id, "actor": BROKER_ACTOR}, timeout=BROKER_HOLD_TIMEOUT)
 
@@ -360,6 +368,11 @@ def broker_control(k8s, action):
         if payload.get("deferred"):
             return True, "deferred", ""
         return True, suffix, ""
+    # A legitimate deferral (another owner's lease, renderer queue unknown) is
+    # an expected pending state, not a panel error. The broker returns 409 with
+    # state=deferred; the old code showed bare "HTTP 409" and hid the detail.
+    if code == 409 and (payload.get("deferred") or payload.get("state") == "deferred"):
+        return True, "deferred", ""
     return False, "unknown", f"broker {action} {gpu}: HTTP {code} {payload.get('error', '')}".strip()
 
 def broker_holds():
@@ -568,9 +581,11 @@ def nssm_set_application(miner, binary_path):
 def build_command(host, unit, action, miner):
     k8s = miner.get("k8s")
     if k8s:
-        if action in ("start", "stop", "pause", "resume", "holds", "force-release"):
+        if action in ("start", "stop", "pause", "resume", "evict", "holds", "force-release"):
             return None, "broker"
         return build_k8s_command(k8s, action), "k8s"
+    if action == "evict":
+        fail(f"evict is only available for broker-managed k3s miners ({host}/{unit})")
     # Windows NSSM hosts: control via nssm.exe over ssh. The host entry owns
     # the decision (miners are just slots), so check FLEET, not the miner.
     if FLEET.get(host, {}).get("control") == "nssm":

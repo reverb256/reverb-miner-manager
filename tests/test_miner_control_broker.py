@@ -90,6 +90,28 @@ class BrokerHotPath(unittest.TestCase):
         self.assertEqual([c[2] for c in calls], ["/hold"])
         self.assertEqual(calls[0][3]["gpu"], "zephyr-3090")
         self.assertEqual(calls[0][3]["actor"], "omarchy-panel")
+        self.assertEqual(calls[0][3]["mode"], "hold")
+        self.assertEqual(calls[0][3]["reason"], "panel-pause")
+
+    def test_evict_posts_hold_in_evict_mode(self):
+        calls = []
+
+        def fake_call(base, method, path, body=None, timeout=60):
+            calls.append((base, method, path, body))
+            return 200, {"ok": True}
+
+        with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
+                mock.patch.object(self.mc, "broker_call", fake_call):
+            ok, state, error = self.mc.broker_control(
+                {"deploy": "peakminer-zephyr-3090"}, "evict"
+            )
+        self.assertTrue(ok)
+        self.assertEqual(state, "evicted")
+        self.assertEqual(error, "")
+        self.assertEqual(calls[0][2], "/hold")
+        self.assertEqual(calls[0][3]["mode"], "evict")
+        self.assertEqual(calls[0][3]["reason"], "panel-evict")
+        self.assertEqual(calls[0][3]["actor"], "omarchy-panel")
 
     def test_resume_posts_start_directly(self):
         calls = []
@@ -107,6 +129,36 @@ class BrokerHotPath(unittest.TestCase):
         self.assertEqual(state, "resuming")
         self.assertEqual(calls[0][0], "/start")
         self.assertEqual(calls[0][1], {"gpu": "zephyr-3090", "actor": "omarchy-panel"})
+
+    def test_deferred_start_is_a_pending_state_not_a_panel_error(self):
+        def fake_call(base, method, path, body=None, timeout=60):
+            return 409, {"state": "deferred", "deferred": True,
+                         "detail": "renderer queue unknown",
+                         "error": "renderer queue unknown"}
+
+        with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
+                mock.patch.object(self.mc, "broker_call", fake_call):
+            ok, state, error = self.mc.broker_control(
+                {"deploy": "peakminer-zephyr-3090"}, "resume"
+            )
+        self.assertTrue(ok)
+        self.assertEqual(state, "deferred")
+        self.assertEqual(error, "")
+
+    def test_refused_start_surfaces_the_broker_error_detail(self):
+        def fake_call(base, method, path, body=None, timeout=60):
+            return 409, {"state": "blocked",
+                         "error": "GPU zephyr-3090 is manual-pause-only"}
+
+        with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
+                mock.patch.object(self.mc, "broker_call", fake_call):
+            ok, state, error = self.mc.broker_control(
+                {"deploy": "peakminer-zephyr-3090"}, "resume"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(state, "unknown")
+        self.assertIn("HTTP 409", error)
+        self.assertIn("manual-pause-only", error)
 
     def test_unknown_gpu_falls_back_to_status_and_retries(self):
         calls = []

@@ -1667,6 +1667,7 @@ def apply_broker_status(record, status):
     record["brokerResidentEvicted"] = bool(status.get("resident_evicted"))
     record["brokerHeld"] = held
     record["brokerHoldActor"] = actor
+    record["brokerHoldMode"] = str(hold.get("mode") or "")
     record["brokerHoldExpires"] = str(hold.get("expires") or "")
     record["brokerHoldSecondsRemaining"] = number(hold.get("seconds_remaining"), None)
     if held:
@@ -1832,6 +1833,7 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     record["brokerResidentEvicted"] = False
     record["brokerHeld"] = False
     record["brokerHoldActor"] = ""
+    record["brokerHoldMode"] = ""
     record["brokerHoldExpires"] = ""
     record["brokerHoldSecondsRemaining"] = None
     apply_broker_status(record, broker_status)

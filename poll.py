@@ -86,30 +86,69 @@ import gpu  # noqa: E402
 
 
 MINER_API_KEY = os.environ.get("MINER_API_KEY", "")
+_MINER_API_KEY_FROM_K8S = None
+
+
+def _k8s_miner_api_key():
+    """Read the local miner API key from the k3s Secret (read-only).
+
+    The zephyr peakminer pods mount MINER_API_KEY from
+    Secret/mining/miner-api-key (key api-key), so a local /summary request
+    without it gets HTTP 401. Cache the value for this poll only and never log
+    it. Returns "" when kubectl or the Secret is unavailable.
+    """
+    global _MINER_API_KEY_FROM_K8S
+    if _MINER_API_KEY_FROM_K8S is not None:
+        return _MINER_API_KEY_FROM_K8S
+    _MINER_API_KEY_FROM_K8S = ""
+    kubectl = kubectl_bin()
+    if not kubectl:
+        return ""
+    env = dict(os.environ)
+    env.setdefault("KUBECONFIG", str(Path.home() / ".kube" / "config"))
+    try:
+        completed = subprocess.run(
+            [kubectl, "-n", "mining", "get", "secret", "miner-api-key",
+             "-o", "json", "--request-timeout=4s"],
+            capture_output=True, text=True, timeout=5, check=False, env=env,
+        )
+        if completed.returncode != 0:
+            return ""
+        data = (json.loads(completed.stdout) or {}).get("data") or {}
+        encoded = data.get("api-key") or ""
+        if isinstance(encoded, str) and encoded:
+            _MINER_API_KEY_FROM_K8S = base64.b64decode(encoded).decode("utf-8").strip()
+    except Exception:  # noqa: BLE001 - missing Secret leaves the row offline
+        return ""
+    return _MINER_API_KEY_FROM_K8S
+
 
 def query_miner(ip, port):
     """Read one miner's /summary over the network. None when unreachable."""
-    try:
-        request = urllib.request.Request(
-            f"http://{ip}:{port}/summary",
-            headers={
-                "Accept": "application/json",
-                "X-API-Key": MINER_API_KEY,
-            },
-        )
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return json.loads(response.read().decode())
-    except Exception:
-        # Retry without auth for miners that don't require it.
+    key = MINER_API_KEY or _k8s_miner_api_key()
+    if key:
         try:
             request = urllib.request.Request(
                 f"http://{ip}:{port}/summary",
-                headers={"Accept": "application/json"},
+                headers={
+                    "Accept": "application/json",
+                    "X-API-Key": key,
+                },
             )
             with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
                 return json.loads(response.read().decode())
         except Exception:
-            return None
+            pass
+    # Retry without auth for miners that don't require it.
+    try:
+        request = urllib.request.Request(
+            f"http://{ip}:{port}/summary",
+            headers={"Accept": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            return json.loads(response.read().decode())
+    except Exception:
+        return None
 
 
 def windows_summary_command(config, miner):

@@ -50,7 +50,8 @@ HOSTS_CONFIG_PATH = "~/.config/omarchy/miners-hosts.json"
 
 # host -> connection facts + configured miners.
 #   local     run systemctl here instead of over ssh
-#   unit      the EXACT systemd unit, verified on the host
+#   unit      stable control id used by miner-control and busy keys; k3s
+#             rows keep their legacy unit name, Windows rows the NSSM name
 #   platform  "linux" (default) or "windows" (NSSM services)
 #   kind      "peakminer" (default for every Windows rig)
 #   control   "none" makes a host monitor-only (no unit to start/stop)
@@ -108,6 +109,7 @@ FLEET = _apply_host_overrides({
         "miners": [
             {
                 "port": 21553,
+                "unit": "peakminer-3060ti.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3060ti"},
                 "label": "RTX 3060 Ti",
                 "powerLimit": 120,
@@ -115,6 +117,7 @@ FLEET = _apply_host_overrides({
             },
             {
                 "port": 21554,
+                "unit": "peakminer-3090.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3090"},
                 "label": "RTX 3090",
                 "powerLimit": 250,
@@ -132,6 +135,7 @@ FLEET = _apply_host_overrides({
         "miners": [
             {
                 "port": 21551,
+                "unit": "peakminer-nexus-3060ti.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-nexus-3060ti"},
                 "label": "RTX 3060 Ti",
                 "powerLimit": 120,
@@ -149,6 +153,7 @@ FLEET = _apply_host_overrides({
         "miners": [
             {
                 "port": 21550,
+                "unit": "peakminer-forge-4060-0.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-0"},
                 "label": "RTX 4060 #1",
                 "powerLimit": 118,
@@ -156,6 +161,7 @@ FLEET = _apply_host_overrides({
             },
             {
                 "port": 21552,
+                "unit": "peakminer-forge-4060-1.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-1"},
                 "label": "RTX 4060 #2",
                 "powerLimit": 115,
@@ -170,6 +176,7 @@ FLEET = _apply_host_overrides({
         "miners": [
             {
                 "port": 21555,
+                "unit": "peakminer-sentry-4060-0.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-sentry-4060-0"},
                 "label": "RTX 4060",
                 "powerLimit": 90,
@@ -242,6 +249,8 @@ SSH_OPTIONS = [
 #   powerFallback     true = also run `nvidia-smi -q -d POWER`; some builds
 #                     report an N/A instantaneous draw and the Power Samples
 #                     average is the only usable number
+#   cpuPower          true = read CPU package power from RAPL/powercap
+#                     (sudo -n is tried when the energy file is root-only)
 #   models            on-disk model roots; depth = find -maxdepth
 #   workloads         endpoint probes. type:
 #                     llama_server / llama_swap / lmstudio / ollama /
@@ -252,6 +261,9 @@ GPU_FLEET = {
         "ssh": "zephyr",
         "local": True,
         "user": "j_kro",
+        # CPU package power (RAPL) feeds the panel's power strip beside both
+        # GPU draws. Optional: a host that cannot read RAPL reports no value.
+        "cpuPower": True,
         "gpu_notes": [
             {
                 "match": "3090",
@@ -450,16 +462,20 @@ def hosts():
 def find_miner(host, unit):
     """The configured miner for one host/unit pair, or None.
 
-    Matches by k8s deploy name for k3s miners, by NSSM unit name for Windows.
+    Matches a k3s Deployment name or the miner's stable control id, with or
+    without a legacy .service suffix. An empty target matches nothing.
     """
+    if not unit:
+        return None
     config = FLEET.get(host)
     if not config:
         return None
+    bare = unit[:-8] if unit.endswith(".service") else unit
     for miner in config["miners"]:
         k8s = miner.get("k8s") or {}
-        if k8s.get("deploy") == unit:
+        if k8s.get("deploy") in (unit, bare):
             return miner
         miner_unit = miner.get("unit") or ""
-        if miner_unit == unit or miner_unit == f"{unit}.service":
+        if miner_unit and miner_unit in (unit, bare, f"{bare}.service"):
             return miner
     return None

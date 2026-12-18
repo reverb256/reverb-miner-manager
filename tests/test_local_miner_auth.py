@@ -1,0 +1,116 @@
+"""Hermetic guards for the local k3s miner API key lookup.
+
+The zephyr peakminer pods mount MINER_API_KEY from Secret/mining/miner-api-key;
+a local /summary request without it returns HTTP 401 and the panel row reads
+Inactive even while the pod hashes. The poller reads that Secret read-only and
+never logs or returns the key.
+
+Run by `.github/workflows/ci.yml` via `python3 -m unittest discover`.
+"""
+
+from __future__ import annotations
+
+import base64
+import importlib.machinery
+import importlib.util
+import json
+import os
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_poll():
+    os.environ["OMARCHY_MINERS_HOSTS"] = str(ROOT / "tests" / "no-host-overrides.json")
+    loader = importlib.machinery.SourceFileLoader("poll_local_auth", str(ROOT / "poll.py"))
+    spec = importlib.util.spec_from_loader("poll_local_auth", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class LocalMinerAuth(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.poll = load_poll()
+
+    def setUp(self):
+        self.poll.MINER_API_KEY = ""
+        self.poll._MINER_API_KEY_FROM_K8S = None
+
+    def test_k8s_secret_supplies_and_caches_api_key(self):
+        payload = base64.b64encode(b"secret-key").decode("ascii")
+        completed = mock.Mock(returncode=0, stdout=json.dumps({"data": {"api-key": payload}}))
+        with mock.patch.object(self.poll, "kubectl_bin", return_value="/usr/bin/kubectl"), \
+                mock.patch.object(self.poll.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(self.poll._k8s_miner_api_key(), "secret-key")
+            self.assertEqual(self.poll._k8s_miner_api_key(), "secret-key")
+        self.assertEqual(run.call_count, 1)
+        args = run.call_args[0][0]
+        self.assertEqual(args[:8], ["/usr/bin/kubectl", "-n", "mining", "get", "secret",
+                                    "miner-api-key", "-o", "json"])
+
+    def test_missing_kubectl_or_secret_is_empty_not_fatal(self):
+        with mock.patch.object(self.poll, "kubectl_bin", return_value=None):
+            self.assertEqual(self.poll._k8s_miner_api_key(), "")
+        self.poll._MINER_API_KEY_FROM_K8S = None
+        failed = mock.Mock(returncode=1, stdout="")
+        with mock.patch.object(self.poll, "kubectl_bin", return_value="/usr/bin/kubectl"), \
+                mock.patch.object(self.poll.subprocess, "run", return_value=failed):
+            self.assertEqual(self.poll._k8s_miner_api_key(), "")
+        self.poll._MINER_API_KEY_FROM_K8S = None
+        broken = mock.Mock(returncode=0, stdout="{not json")
+        with mock.patch.object(self.poll, "kubectl_bin", return_value="/usr/bin/kubectl"), \
+                mock.patch.object(self.poll.subprocess, "run", return_value=broken):
+            self.assertEqual(self.poll._k8s_miner_api_key(), "")
+
+    def test_query_miner_sends_k8s_key(self):
+        seen = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def read(self):
+                return b'{"gpus": []}'
+
+        def fake_urlopen(request, timeout=3):
+            seen.append({k.lower(): v for k, v in dict(request.header_items()).items()})
+            return Response()
+
+        with mock.patch.object(self.poll, "_k8s_miner_api_key", return_value="from-secret"), \
+                mock.patch.object(self.poll.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertEqual(self.poll.query_miner("127.0.0.1", 21554), {"gpus": []})
+        self.assertEqual(seen[0].get("x-api-key"), "from-secret")
+
+    def test_query_miner_falls_back_to_unauthenticated(self):
+        seen = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def read(self):
+                return b'{"gpus": []}'
+
+        def fake_urlopen(request, timeout=3):
+            seen.append({k.lower(): v for k, v in dict(request.header_items()).items()})
+            return Response()
+
+        with mock.patch.object(self.poll, "_k8s_miner_api_key", return_value=""), \
+                mock.patch.object(self.poll.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertEqual(self.poll.query_miner("127.0.0.1", 21551), {"gpus": []})
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn("x-api-key", seen[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

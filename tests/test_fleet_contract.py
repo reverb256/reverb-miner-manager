@@ -123,6 +123,31 @@ class FleetContract(unittest.TestCase):
             self.assertFalse(entry.get("switchGroup"), f"{wid}: stale switch group")
             self.assertEqual(self.fleet.switch_siblings(wid), [], f"{wid}: stale siblings")
 
+    def test_k3s_miners_have_unique_control_targets(self):
+        seen = {}
+        for host, spec in self.fleet.FLEET.items():
+            for miner in spec["miners"]:
+                target = miner.get("unit") or (miner.get("k8s") or {}).get("deploy") or ""
+                self.assertTrue(target, f"{host}: empty control target")
+                self.assertNotIn(target, seen,
+                                 f"{target} reused by {seen.get(target)} and {host}")
+                seen[target] = host
+
+    def test_fleet_find_miner_accepts_deploy_or_legacy_unit(self):
+        self.assertEqual(
+            self.fleet.find_miner("zephyr", "peakminer-3090.service")["k8s"]["deploy"],
+            "peakminer-zephyr-3090",
+        )
+        self.assertEqual(
+            self.fleet.find_miner("zephyr", "peakminer-zephyr-3090")["k8s"]["deploy"],
+            "peakminer-zephyr-3090",
+        )
+        self.assertEqual(
+            self.fleet.find_miner("zephyr", "peakminer-3090")["k8s"]["deploy"],
+            "peakminer-zephyr-3090",
+        )
+        self.assertIsNone(self.fleet.find_miner("zephyr", ""))
+
     def test_hyperqwen_is_a_registered_vllm_probe(self):
         probes = [
             probe for probe in self.fleet.GPU_FLEET["zephyr"]["workloads"]
@@ -351,9 +376,21 @@ class BrokerStatusMerge(unittest.TestCase):
             "zephyr", config, entry, 0, summary, True, False, [],
             broker_status=self.status(True))
         self.assertEqual(record["k8s"]["deploy"], "peakminer-zephyr-3090")
+        # A k3s row without an explicit legacy unit falls back to the deploy
+        # name, which the panel passes to miner-control as its unique target.
+        self.assertEqual(record["unit"], "peakminer-zephyr-3090")
         self.assertTrue(record["paused"])
         self.assertFalse(record["online"])
         self.assertTrue(record["brokerHeld"])
+
+    def test_miner_record_keeps_explicit_control_id(self):
+        config = {"control": "broker"}
+        entry = {"port": 21554, "label": "RTX 3090",
+                 "unit": "peakminer-3090.service",
+                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3090"}}
+        record = self.poll.miner_record(
+            "zephyr", config, entry, 0, {"gpus": []}, True, False, [])
+        self.assertEqual(record["unit"], "peakminer-3090.service")
 
 
 class HyperqwenVisualContract(unittest.TestCase):
@@ -366,8 +403,12 @@ class HyperqwenVisualContract(unittest.TestCase):
         self.assertIn("requestsRunning", panel)
         self.assertIn("companionText", miner_row)
         self.assertIn("companionTooltip", miner_row)
+        self.assertIn("c.model", miner_row)
+        self.assertIn("probe down", miner_row)
         self.assertIn("activityText", ai_row)
         self.assertIn("hasLiveProbe", ai_row)
+        self.assertIn("probe down", ai_row)
+        self.assertNotIn("Paused by you", ai_row)
 
 
 if __name__ == "__main__":

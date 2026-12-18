@@ -544,15 +544,16 @@ Item {
     process.running = true
   }
 
-  // Pause/resume: NSSM-controlled hosts (krash3) use nssm pause/continue;
-  // k3s hosts use the broker's hold/start. Both are reached through miner-control
-  // with the "pause"/"resume" actions — miner-control maps them to the right
-  // path per host type.
+  // Pause/resume: k3s-managed miners (krash2, krash3) use the miner-pause-broker
+  // hold/start API via miner-control. miner-control maps "pause"/"resume" to the
+  // right path per host type — broker for k3s miners, NSSM for any remaining
+  // Windows NSSM hosts.
   function pause(miner) { runAction("pause", miner) }
   function resume(miner) { runAction("resume", miner) }
 
   // Switch mining software: `miner-control set <host> <unit> <binary>` writes
-  // the new NSSM Application binary, then starts the service.
+  // the new NSSM Application binary, then starts the service. k3s-managed
+  // miners (krash2, krash3) have no softwareOptions — this is a no-op for them.
   function switchSoftware(miner) {
     if (!miner || !miner.softwareOptions || miner.softwareOptions.length === 0) return
     var options = miner.softwareOptions

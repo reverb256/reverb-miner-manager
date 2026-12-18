@@ -53,6 +53,37 @@ Item {
     && root.workload.controllable !== false && !root.unknown
   readonly property bool chipVisible: root.switchTo !== null && !root.unknown && root.controllable
 
+  // Inline live activity for workloads that publish it (HyperQwen/vLLM:
+  // profile + request count). Empty on every other row, so their grid
+  // does not change.
+  readonly property var probeData: root.workload && root.workload.probe ? root.workload.probe : ({})
+  readonly property bool hasLiveProbe: String(root.probeData.type || "") === "vllm"
+    || root.probeData.requestsRunning !== undefined
+    || (root.workload && root.workload.requestsRunning !== undefined)
+  readonly property string activityText: {
+    if (!root.workload) return ""
+    var prof = String(root.workload.profile || "")
+    if (prof === "" && !root.hasLiveProbe) return ""
+    var parts = []
+    if (prof !== "") parts.push(prof)
+    if (root.unknown) return parts.join(" · ")
+    if (root.paused) {
+      parts.push("paused")
+      return parts.join(" · ")
+    }
+    var p = root.probeData || ({})
+    var running = Number(p.requestsRunning !== undefined ? p.requestsRunning
+      : (root.workload.requestsRunning !== undefined ? root.workload.requestsRunning : 0))
+    var waiting = Number(p.requestsWaiting !== undefined ? p.requestsWaiting
+      : (root.workload.requestsWaiting !== undefined ? root.workload.requestsWaiting : 0))
+    if (p.health === true || root.hasLiveProbe) {
+      parts.push(running > 0 ? running + " req" : "idle")
+      if (waiting > 0) parts.push("+" + waiting + " queued")
+    }
+    return parts.join(" · ")
+  }
+  readonly property bool hasActivityText: root.activityText !== ""
+
   // Fixed two-slot control lane, mirroring MinerRow. Both slots stay reserved
   // when hidden: a switch chip or checkbox appearing could otherwise squeeze
   // the identity column sideways and make the rows look like they overlap.
@@ -179,15 +210,29 @@ Item {
     Text {
       id: nameText
       anchors.left: statePill.right
-      anchors.right: controlsLane.left
+      anchors.right: root.hasActivityText ? activityLabel.left : controlsLane.left
       anchors.leftMargin: Style.spacing.md
-      anchors.rightMargin: Style.spacing.md
+      anchors.rightMargin: root.hasActivityText ? Style.spacing.sm : Style.spacing.md
       anchors.verticalCenter: parent.verticalCenter
       text: root.workload ? String(root.workload.id || "") : ""
       color: root.online ? root.foreground : root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
       font.bold: true
+      elide: Text.ElideRight
+      textFormat: Text.PlainText
+    }
+
+    Text {
+      id: activityLabel
+      visible: root.hasActivityText
+      anchors.right: controlsLane.left
+      anchors.rightMargin: Style.spacing.md
+      anchors.verticalCenter: parent.verticalCenter
+      text: root.activityText
+      color: root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
       elide: Text.ElideRight
       textFormat: Text.PlainText
     }

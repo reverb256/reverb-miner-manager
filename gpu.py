@@ -219,6 +219,29 @@ def _linux_script(config, include_models):
             parts += curl(f"http://127.0.0.1:{port}/queue")
             parts.append('echo "#STATS"')
             parts += curl(f"http://127.0.0.1:{port}/system_stats")
+        elif ptype == "vllm":
+            # /health returns 200 with an empty body: capture only the
+            # status code. /v1/models names the live model; /metrics is
+            # filtered to the few busy/cache series we render (no HELP
+            # lines: gpu.py treats any "#" line as an inner marker).
+            parts.append('echo "#HEALTH"')
+            parts.append(
+                f"curl -s --connect-timeout 1 --max-time 2 -o /dev/null "
+                f"-w '%{{http_code}}' http://127.0.0.1:{port}/health 2>/dev/null"
+            )
+            parts.append('echo ""')
+            parts.append('echo "#MODELS"')
+            parts += curl(f"http://127.0.0.1:{port}/v1/models")
+            parts.append('echo "#METRICS"')
+            parts.append(
+                f"curl -s --connect-timeout 1 --max-time 2 "
+                f"http://127.0.0.1:{port}/metrics 2>/dev/null | "
+                "grep -E '^vllm:(num_requests_running|num_requests_waiting|"
+                "kv_cache_usage_perc|prefix_cache_queries_total|"
+                "prefix_cache_hits_total|prompt_tokens_total|"
+                "generation_tokens_total)' | head -20"
+            )
+            parts.append('echo ""')
         elif ptype == "http":
             path = probe.get("healthPath", "/")
             parts.append('echo "#HEALTH"')
@@ -811,6 +834,80 @@ def parse_http(host, probe, section):
     }
 
 
+def _metric_value(lines, metric):
+    """Sum one vLLM Prometheus series across its label sets (0 if absent)."""
+    pattern = re.compile(
+        r"^vllm:" + re.escape(metric) + r"(?:\{[^}]*\})?\s+"
+        r"([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)\s*$"
+    )
+    total = 0.0
+    for line in lines or []:
+        match = pattern.match(line.strip())
+        if match:
+            total += float(match.group(1))
+    return total
+
+
+def parse_vllm(host, probe, section):
+    """Parse a vLLM OpenAI server probe: /health, /v1/models, /metrics.
+
+    vLLM publishes no fixed slot count, and its token counters are
+    process-cumulative rather than the active job's tokens. A running
+    request is therefore the busy signal (`processing`, which the bar's
+    inference indicator counts); cumulative totals ride along as
+    tokensInTotal/tokensOutTotal for the tooltip only.
+    """
+    health_lines = _sub(section, "HEALTH")
+    health_code = next((line.strip() for line in health_lines if line.strip()), "")
+    models_doc = _parse_json(_sub(section, "MODELS"))
+    items = models_doc.get("data") if isinstance(models_doc, dict) else None
+    if not isinstance(items, list):
+        items = []
+    healthy = health_code == "200" or (not health_code and bool(items))
+    models = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "")
+        if not model_id:
+            continue
+        models.append({
+            "id": model_id,
+            "quant": quant_of(model_id),
+            "context": _int(item.get("max_model_len")),
+            "loaded": True,
+        })
+    metric_lines = _sub(section, "METRICS")
+    running = int(round(_metric_value(metric_lines, "num_requests_running")))
+    waiting = int(round(_metric_value(metric_lines, "num_requests_waiting")))
+    kv_usage = _metric_value(metric_lines, "kv_cache_usage_perc")
+    queries = _metric_value(metric_lines, "prefix_cache_queries_total")
+    hits = _metric_value(metric_lines, "prefix_cache_hits_total")
+    hit_rate = (hits / queries) if queries > 0 else 0.0
+    prompt_total = int(round(_metric_value(metric_lines, "prompt_tokens_total")))
+    generation_total = int(round(_metric_value(metric_lines, "generation_tokens_total")))
+    return {
+        "host": host, "kind": probe.get("kind", "llm"), "type": "vllm",
+        "name": probe.get("name", "vLLM"),
+        "endpoint": f"127.0.0.1:{probe.get('port')}",
+        "health": bool(healthy),
+        "state": "loaded" if healthy else "down",
+        "loadedCount": len(models) if healthy else 0,
+        "catalogCount": len(models),
+        "processing": running if healthy else 0,
+        "slotsTotal": 0,
+        "tokensIn": 0, "tokensOut": 0,
+        "tokensInTotal": prompt_total,
+        "tokensOutTotal": generation_total,
+        "requestsRunning": running if healthy else 0,
+        "requestsWaiting": waiting if healthy else 0,
+        "kvCacheUsage": round(kv_usage, 4) if healthy else 0.0,
+        "prefixCacheHitRate": round(hit_rate, 4) if healthy else 0.0,
+        "models": models,
+        "error": "" if healthy else "no health response",
+    }
+
+
 def parse_k8s_deploy(host, probe, section, deploy_replicas):
     replicas = deploy_replicas.get(probe.get("deploy", ""))
     body = "\n".join(_sub(section, "SVC") or []).strip()
@@ -1153,6 +1250,8 @@ def _probe_all(include_models, k8s):
                     record = parse_comfyui(name, probe, section)
                 elif ptype == "http":
                     record = parse_http(name, probe, section)
+                elif ptype == "vllm":
+                    record = parse_vllm(name, probe, section)
                 elif ptype == "k8s_deploy":
                     record = parse_k8s_deploy(name, probe, section, deploy_replicas)
                 elif ptype == "transcodes":

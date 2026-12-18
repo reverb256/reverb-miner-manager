@@ -147,7 +147,8 @@ BarWidget {
       if (fleetData.inferenceQueueRunning > 0)
         run += "  ·  queue " + fleetData.inferenceQueueRunning
           + (fleetData.inferenceQueuePending > 0 ? " (+" + fleetData.inferenceQueuePending + ")" : "")
-      run += "  ·  " + fleetData.inferenceTokensIn + " tok in / " + fleetData.inferenceTokensOut + " out"
+      if (fleetData.inferenceTokensIn > 0 || fleetData.inferenceTokensOut > 0)
+        run += "  ·  " + fleetData.inferenceTokensIn + " tok in / " + fleetData.inferenceTokensOut + " out"
       lines.push("Inference  " + run)
     }
     for (var a = 0; a < fleetData.gpuAlertList.length && a < 3; a++)

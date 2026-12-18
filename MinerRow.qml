@@ -70,6 +70,9 @@ Item {
   // Reference to the fleet (Main instance) so the force-release button can
   // call fleet.forceRelease(). Set by the panel when creating each row.
   property var fleet: null
+  // Resident AI workload sharing this card (brokerResident), resolved by
+  // Panel from the AI rows. Shown inline and in the hover detail.
+  property var companion: null
 
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property bool online: !!miner && miner.online === true
@@ -165,6 +168,62 @@ Item {
     if (root.pausedReason !== "") parts.push(root.pausedReason)
     if (root.holdAgeText !== "") parts.push(root.holdAgeText)
     return parts.join("  ·  ")
+  }
+
+  // One-line co-tenant summary (e.g. "HyperQwen C · 1 req"): profile +
+  // live request count from the AI row on this card. Empty when none.
+  readonly property string companionText: {
+    if (!root.companion) return ""
+    var c = root.companion
+    var p = c.probe || ({})
+    var name = String(c.label || c.id || "")
+    var cut = name.indexOf(" · ")
+    if (cut > 0) name = name.slice(0, cut)
+    var prof = String(c.profile || "")
+    var head = name + (prof !== "" ? " " + prof : "")
+    var activity = ""
+    if (String(c.state || "") === "paused") activity = "paused"
+    else if (p.health === true) {
+      var run = Number(p.requestsRunning || 0)
+      var wait = Number(p.requestsWaiting || 0)
+      activity = run > 0 ? run + " req" : "idle"
+      if (wait > 0) activity += " +" + wait
+    }
+    return activity !== "" ? head + " · " + activity : head
+  }
+
+  function compactCount(value) {
+    var n = Number(value || 0)
+    if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, "") + "B"
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
+    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k"
+    return String(Math.round(n))
+  }
+
+  // Hover details for the resident workload: profile/mode, live model,
+  // running/waiting requests, KV pressure, cache hit rate, token totals.
+  readonly property string companionTooltip: {
+    if (!root.companion) return ""
+    var c = root.companion
+    var p = c.probe || ({})
+    var bits = []
+    if (String(c.profile || "") !== "")
+      bits.push("profile " + c.profile
+        + (String(c.servingMode || "") !== "" ? " (" + c.servingMode + ")" : ""))
+    if (String(p.model || "") !== "") bits.push("model " + String(p.model))
+    if (p.health === true) {
+      bits.push(Number(p.requestsRunning || 0) + " running")
+      if (Number(p.requestsWaiting || 0) > 0) bits.push(Number(p.requestsWaiting) + " waiting")
+      if (Number(p.kvCacheUsage || 0) > 0) bits.push("KV " + Math.round(Number(p.kvCacheUsage) * 100) + "%")
+      if (Number(p.prefixCacheHitRate || 0) > 0)
+        bits.push("cache " + Math.round(Number(p.prefixCacheHitRate) * 100) + "%")
+      if (Number(p.tokensInTotal || 0) > 0 || Number(p.tokensOutTotal || 0) > 0)
+        bits.push("tok " + root.compactCount(p.tokensInTotal) + " in / "
+          + root.compactCount(p.tokensOutTotal) + " out")
+    }
+    var line = "resident " + String(c.label || c.id || "")
+    if (bits.length > 0) line += "  ·  " + bits.join("  ·  ")
+    return line
   }
 
   signal toggleRequested()
@@ -501,10 +560,12 @@ Item {
           if (!root.online) {
             var parts = []
             if (root.holdDetailText !== "") parts.push(root.holdDetailText)
+            if (root.companionText !== "") parts.push(root.companionText)
             return parts.join("  ·  ")
           }
           var parts = []
           if (root.power > 0) parts.push(Format.formatPower(root.power))
+          if (root.companionText !== "") parts.push(root.companionText)
           if (root.shareText !== "") parts.push(root.shareText)
           // The collector's SRB window ratio: the miner is running at less
           // than half its own sustained rate (the gaming-rig signal). The
@@ -542,7 +603,11 @@ Item {
         + "  ·  port " + String(root.miner.port))
       lines.push(root.online
         ? root.miner.hashrateText + " · " + Format.formatPower(root.power) + " · " + root.temp.toFixed(0) + "°C"
-        : root.stateLabel + (root.paused ? " (deployment scaled to 0)" : ""))
+        : root.stateLabel + (root.paused
+            ? (root.miner.brokerHeld === true ? " (broker hold)" : " (deployment scaled to 0)")
+            : ""))
+      if (root.pausedBy === "" && root.miner.brokerHeld === true && root.companionText !== "")
+        lines.push("co-mining: " + root.companionText)
       // Hold detail from the broker audit ledger: who holds the pause, why,
       // and since when. Only meaningful when another actor holds it.
       if (root.pausedBy !== "") {
@@ -577,6 +642,7 @@ Item {
         if (used !== "") lines.push(used)
         if (root.gpu.owner) lines.push("on card: " + String(root.gpu.owner))
       }
+      if (root.companionTooltip !== "") lines.push(root.companionTooltip)
       var expected = Model.baselineText(root.miner)
       if (expected !== "" && root.online) lines.push(expected)
       if (root.gpu && root.gpu.note) lines.push(String(root.gpu.note))

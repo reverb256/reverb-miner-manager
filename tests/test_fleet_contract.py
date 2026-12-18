@@ -18,6 +18,7 @@ import os
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -122,6 +123,19 @@ class FleetContract(unittest.TestCase):
             self.assertFalse(entry.get("switchGroup"), f"{wid}: stale switch group")
             self.assertEqual(self.fleet.switch_siblings(wid), [], f"{wid}: stale siblings")
 
+    def test_hyperqwen_is_a_registered_vllm_probe(self):
+        probes = [
+            probe for probe in self.fleet.GPU_FLEET["zephyr"]["workloads"]
+            if probe.get("name") == "HyperQwen"
+        ]
+        self.assertEqual(len(probes), 1)
+        probe = probes[0]
+        self.assertEqual(probe.get("type"), "vllm")
+        self.assertEqual(probe.get("kind"), "llm")
+        self.assertEqual(probe.get("port"), 8000)
+        entry = self.fleet.AI_WORKLOADS.get("hyperqwen-zephyr-3090") or {}
+        self.assertEqual(entry.get("probe"), {"host": "zephyr", "name": "HyperQwen"})
+
     def test_every_llm_probe_is_managed(self):
         probes = {
             probe["name"]
@@ -224,6 +238,136 @@ class FleetContract(unittest.TestCase):
         self.assertIn('"model": live_model', poll_src)
         panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
         self.assertIn('String(workload.model || "")', panel)
+
+
+def load_poll():
+    os.environ["OMARCHY_MINERS_HOSTS"] = str(ROOT / "tests" / "no-host-overrides.json")
+    loader = importlib.machinery.SourceFileLoader("poll_contract", str(ROOT / "poll.py"))
+    spec = importlib.util.spec_from_loader("poll_contract", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class BrokerStatusMerge(unittest.TestCase):
+    """API-mode HOLD keeps replicas=1; broker /status is the live truth."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.poll = load_poll()
+
+    def status(self, held, actor="omarchy-panel", reason="panel-pause",
+               activity=False, paused=None):
+        return {
+            "gpu": "zephyr-3090",
+            "miner": "peakminer-zephyr-3090",
+            "resident": "hyperqwen-zephyr-3090",
+            "resident_evicted": False,
+            "paused": held if paused is None else paused,
+            "activity_paused": activity,
+            "hold": {
+                "held": held,
+                "actor": actor if held else None,
+                "reason": reason if held else None,
+                "since": "2026-12-18T02:00:00Z" if held else None,
+                "expires": None,
+                "seconds_remaining": None,
+            },
+        }
+
+    def test_panel_hold_marks_row_paused_and_user_owned(self):
+        record = {"online": True, "paused": False, "state": "mining"}
+        self.poll.apply_broker_status(record, self.status(True))
+        self.assertTrue(record["paused"])
+        self.assertFalse(record["online"])
+        self.assertEqual(record["state"], "paused")
+        self.assertEqual(record["brokerResident"], "hyperqwen-zephyr-3090")
+        self.assertTrue(record["brokerHeld"])
+        self.assertEqual(record["brokerHoldActor"], "omarchy-panel")
+        # The user paused it themselves: no stranded-hold attribution.
+        self.assertEqual(record["pausedBy"], "")
+        self.assertEqual(record["pausedSince"], 0)
+
+    def test_another_actors_hold_keeps_attribution_and_hold_age(self):
+        record = {"online": True, "paused": False, "state": "mining"}
+        self.poll.apply_broker_status(
+            record, self.status(True, actor="game-watch", reason="game lease"))
+        self.assertTrue(record["paused"])
+        self.assertEqual(record["pausedBy"], "game-watch")
+        self.assertEqual(record["pausedReason"], "game lease")
+        self.assertEqual(record["pausedSince"],
+                         self.poll._broker_epoch_ms("2026-12-18T02:00:00Z"))
+        self.assertGreater(record["pausedSince"], 0)
+
+    def test_started_broker_clears_a_stale_audit_hold(self):
+        record = {"online": True, "paused": False, "state": "mining",
+                  "pausedBy": "game-watch", "pausedReason": "old", "pausedSince": 123}
+        self.poll.apply_broker_status(record, self.status(False, paused=False))
+        self.assertFalse(record["paused"])
+        self.assertEqual(record["pausedBy"], "")
+        self.assertEqual(record["pausedSince"], 0)
+        self.assertEqual(record["brokerResident"], "hyperqwen-zephyr-3090")
+
+    def test_running_broker_does_not_clear_a_deployment_scale_zero_pause(self):
+        record = {"online": False, "paused": True, "state": "paused",
+                  "pausedBy": "omarchy-panel", "pausedReason": "scale", "pausedSince": 5}
+        self.poll.apply_broker_status(record, self.status(False, paused=False))
+        self.assertTrue(record["paused"])
+        self.assertEqual(record["pausedBy"], "omarchy-panel")
+
+    def test_scheduler_activity_pause_is_not_a_user_pause(self):
+        record = {"online": True, "paused": False, "state": "mining"}
+        self.poll.apply_broker_status(record, self.status(False, activity=True, paused=True))
+        self.assertFalse(record["paused"])
+        self.assertTrue(record["brokerActivityPaused"])
+        self.assertEqual(record["pausedBy"], "")
+
+    def test_failover_deploy_state_carries_hyperqwen_profile_and_mode(self):
+        payload = {"items": [{
+            "metadata": {"name": "hyperqwen-zephyr-3090"},
+            "spec": {"replicas": 1, "template": {"spec": {"containers": [{
+                "env": [{"name": "HQ_PROFILE", "value": "C"},
+                        {"name": "MODE", "value": "agent"}],
+            }]}}},
+            "status": {"readyReplicas": 1},
+        }]}
+        done = mock.Mock(returncode=0, stdout=json.dumps(payload))
+        with mock.patch.object(self.poll, "kubectl_bin", return_value="kubectl"), \
+                mock.patch.object(self.poll.subprocess, "run", return_value=done) as run:
+            state = self.poll.query_k8s_deploy_state_with_failover(
+                namespaces=("inference",))
+        self.assertEqual(run.call_count, 1)
+        rows = self.poll.build_ai_rows(state, {"llm": []})["rows"]
+        row = next(r for r in rows if r["id"] == "hyperqwen-zephyr-3090")
+        self.assertEqual((row["profile"], row["servingMode"]), ("C", "agent"))
+
+    def test_miner_record_carries_k8s_mapping_and_broker_status(self):
+        config = {"control": "broker"}
+        entry = {"port": 21554, "label": "RTX 3090",
+                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3090"},
+                 "baseline": {"min": 85, "max": 100}}
+        summary = {"gpus": [{"id": 0, "hashrate": 100e12, "power_w": 250}]}
+        record = self.poll.miner_record(
+            "zephyr", config, entry, 0, summary, True, False, [],
+            broker_status=self.status(True))
+        self.assertEqual(record["k8s"]["deploy"], "peakminer-zephyr-3090")
+        self.assertTrue(record["paused"])
+        self.assertFalse(record["online"])
+        self.assertTrue(record["brokerHeld"])
+
+
+class HyperqwenVisualContract(unittest.TestCase):
+    def test_co_mining_visuals_are_wired_into_the_panel(self):
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        miner_row = (ROOT / "MinerRow.qml").read_text(encoding="utf-8")
+        ai_row = (ROOT / "AiRow.qml").read_text(encoding="utf-8")
+        self.assertIn("residentForMiner", panel)
+        self.assertIn("companion: root.residentForMiner(modelData.miner)", panel)
+        self.assertIn("requestsRunning", panel)
+        self.assertIn("companionText", miner_row)
+        self.assertIn("companionTooltip", miner_row)
+        self.assertIn("activityText", ai_row)
+        self.assertIn("hasLiveProbe", ai_row)
 
 
 if __name__ == "__main__":

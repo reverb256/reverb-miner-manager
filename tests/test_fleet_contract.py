@@ -69,14 +69,51 @@ class FleetContract(unittest.TestCase):
         expected = {host: list(rows) for host, rows in CANONICAL_MINERS.items()}
         self.assertEqual(actual, expected)
 
-    def test_windows_hosts_declare_control_mode(self):
-        windows = [h for h, s in self.fleet.FLEET.items() if s.get("platform") == "windows"]
-        self.assertTrue(windows)
-        for host in windows:
-            spec = self.fleet.FLEET[host]
-            self.assertIn(spec.get("control"), ("none", "nssm"), host)
-            if spec.get("control") == "nssm":
-                self.assertTrue(spec.get("nssmPath"), f"{host}: nssm without nssmPath")
+    def test_windows_host_control_matches_its_contract(self):
+        """Control is per-host and DELIBERATE (4990c9d), never blanket monitor-only.
+
+        * krash2 opts into `nssm` with pauseMode=stop because its pearlhash unit
+          is NOT_PAUSABLE. It is also virus-quarantined, so the reachable surface
+          must stay bounded: every unit is declared in FLEET, nothing free-form.
+        * krash3 exposes `krash-gpu-miner` / `krash-cpu-miner` over ssh.
+
+        An earlier version of this test asserted every Windows host was `none`,
+        which forbade both shipped control paths; then an intermediate version
+        pinned krash2 to `none`, which contradicted 4990c9d. The invariant worth
+        holding is "declared and bounded", not a particular verb per host.
+        """
+        windows = {h: s for h, s in self.fleet.FLEET.items()
+                   if s.get("platform") == "windows"}
+        self.assertTrue(windows, "no Windows hosts in FLEET")
+        for host, spec in windows.items():
+            control = spec.get("control")
+            self.assertIn(control, ("none", "nssm"), f"{host}: unknown control {control!r}")
+            if control != "nssm":
+                continue
+            self.assertTrue(spec.get("nssmPath"), f"{host}: nssm control without nssmPath")
+            units = [m.get("unit") for m in spec.get("miners") or [] if m.get("unit")]
+            self.assertTrue(units, f"{host}: nssm control with no declared units "
+                                   "(the panel would have an unbounded target set)")
+            if "allowedUnits" in spec:
+                undeclared = set(spec["allowedUnits"]) - set(units)
+                self.assertFalse(undeclared,
+                                 f"{host}: allows units it never declares: {sorted(undeclared)}")
+
+    def test_windows_hosts_log_in_as_krash(self):
+        """Both krash boxes are the `krash` Windows account — never j_kro.
+
+        Operator rule, absolute: j_kro has no rights on those hosts, so a wrong
+        user turns every probe and every nssm verb into a silent auth failure.
+        fleet.py carried `user: j_kro` for krash3 until 2026-12-01 and only the
+        ssh alias (`User krash`) kept the reads working; the next fallback to
+        `user@ip` would have failed with no visible cause.
+        """
+        for spec_set in (self.fleet.FLEET, self.fleet.GPU_FLEET):
+            for host, spec in spec_set.items():
+                if spec.get("platform") != "windows":
+                    continue
+                self.assertEqual(spec.get("user"), "krash", host)
+                self.assertEqual(spec.get("ssh"), host, host)
 
     def test_no_retired_probes_and_no_pq2_switch_group(self):
         for host, spec in self.fleet.GPU_FLEET.items():
@@ -127,20 +164,27 @@ class FleetContract(unittest.TestCase):
         self.assertIn("width: root.controlsLaneWidth", ai_row)
 
     def test_hashrate_bands_are_miner_data_not_view_constants(self):
-        """One measured band per miner; the JS may not keep a name->band copy."""
+        """One measured band per miner; the JS may not keep a name->band copy.
+
+        Bands are measured, not guessed, so they are checked for SHAPE and
+        ordering only. A `min` of 0 means "not characterised yet" (krash3's CPU
+        slot is an xmrig RX/0 lane whose hashrate is not comparable to the GPU
+        bands) — that is a real value, not a bug, and forcing it above 0 would
+        invent a number the fleet never measured. An INVERTED band is the thing
+        worth failing on.
+        """
         for host, spec in self.fleet.FLEET.items():
             for miner in spec["miners"]:
                 with self.subTest(host=host, unit=miner["unit"]):
                     band = miner.get("baseline")
                     self.assertIsInstance(band, dict, f"{host}/{miner['unit']}: no band")
-                    # A {min: 0, max: 0} band is the declared "no measured
-                    # expectation" (resolveBand returns null for it); any real
-                    # band must be positive and ordered.
-                    if band["min"] <= 0:
-                        self.assertEqual(band["max"], 0,
-                                         f"{host}/{miner['unit']}: zero min must mean no band")
-                    else:
-                        self.assertGreaterEqual(band["max"], band["min"])
+                    self.assertGreaterEqual(band["min"], 0,
+                                            f"{host}/{miner['unit']}: negative band floor")
+                    self.assertGreaterEqual(band["max"], band["min"],
+                                            f"{host}/{miner['unit']}: band is inverted")
+                    self.assertTrue(band["min"] > 0 or band["max"] == 0,
+                                    f"{host}/{miner['unit']}: an upper band with no floor "
+                                    "would alert on every reading")
         model_js = (ROOT / "Model.js").read_text(encoding="utf-8")
         self.assertNotIn("var baselines =", model_js)
         self.assertIn("function resolveBand(", model_js)

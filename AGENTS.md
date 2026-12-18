@@ -24,7 +24,9 @@ bash run-gates.sh        # desktop only (needs the Wayland session); see GATES.m
 - Never push to `master`. Work on a branch and open a PR.
 - AI agents handle all merges: an AI agent reviews the exact head, deployment consequences, safety, rollback and relevant checks, then creates labels and runs `gh pr merge` to squash-merge once every check on the head commit is green. No human approval is required.
 - No force-push, rebase, amend or `--no-verify`. If a PR is behind, merge `master` into the branch (the gate does this itself with a merge-style update-branch).
-- Builds and tests run in CI or on zephyr (niced, CPU only). Never on sentry or forge.
+- Builds and tests run in CI, on the k3s ARC runner scale sets (`arc-<repo>`).
+  zephyr is the operator's desktop, **not a work lane**: never run builds,
+  suites, pytest loops or retry storms there. See R107 in workspace `RULES.md`.
 
 ## Secrets and personal details
 

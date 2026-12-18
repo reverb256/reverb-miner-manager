@@ -153,8 +153,12 @@ to physical ranges, strings truncated/stripped, only the declared ports
 accepted. `miners.<port>` then feeds the same parsing code the ssh read uses.
 
 **Fallback order: collector → ssh read → host offline.** Any collector failure
-(timeout, non-200, redirect, oversized body, bad JSON, failed validation) is a
-failed probe, never data. Payload data never reaches a shell, a file path, or
+(timeout, non-200, redirect, oversized body, bad JSON, failed validation, or a
+body that validates but carries **none** of the host's declared ports) is a
+failed probe, never data. That last case is not theoretical: on 2026-12-01
+krash2's collector served `miners: {}` beside `"4069: masked payload failed
+JSON re-check"` while the card hashed at 100% util and 104 W — a row built from
+that payload reads as a host with no miner at all. Payload data never reaches a shell, a file path, or
 a unit name. Windows control is explicit per host: `control: "none"` keeps a
 row monitor-only, while `control: "nssm"` permits start/stop/pause/resume over
 ssh through `nssm.exe` (krash2's `pearlhash` is NOT_PAUSABLE, so that host sets
@@ -234,7 +238,11 @@ figures stay per-coin; the price caption lists both pool rates.
   `sudo systemctl` over SSH with touchless key auth (no password prompt).
 - **No secrets in argv**: All SSH connections use key-based auth via
   `~/.ssh/config` aliases. The market-data fetches need no API key. The
-  GPU probes need no credential of any kind.
+  GPU probes need no credential of any kind. A peakminer service started with
+  `--api-key` answers 401 to a bare GET, so the ssh read extracts that key
+  **on the host** from the service's own command line (`nssm get <service>
+  AppParameters`) and uses it for that one request: the ssh command carries a
+  service name from `fleet.py`, never the key, and `poll.py` never sees it.
 - **Bounded output**: All subprocess calls have timeouts and bounded output.
 
 ## Architecture

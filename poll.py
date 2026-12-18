@@ -43,6 +43,7 @@ Samples average works.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -59,7 +60,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 TIMEOUT_SECONDS = 3
-SSH_TIMEOUT_SECONDS = 12
+SSH_TIMEOUT_SECONDS = 25
 HOST_NAME = socket.gethostname().split(".")[0]
 
 
@@ -96,6 +97,28 @@ def query_miner(ip, port):
         return None
 
 
+def windows_summary_command(config, miner):
+    """One ssh command that prints one miner summary with a port marker."""
+    port = miner["port"]
+    nssm = config.get("nssmPath")
+    service = str(miner.get("unit") or "")
+    auth = "$h=@{}; "
+    if nssm and re.fullmatch(r"[A-Za-z0-9._-]+", service):
+        auth = (
+            f"$p=& '{nssm}' get {service} AppParameters; "
+            "$k=[regex]::Match($p,'--api-key\\s+(\\S+)').Groups[1].Value; "
+            "$h=@{}; if($k){$h['Authorization']='Bearer '+$k}; "
+        )
+    script = (
+        auth
+        + f"$c=(Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 -Headers $h "
+        + f"-Uri 'http://127.0.0.1:{port}/summary').Content; "
+        + f"Write-Output ('MINER {port} ' + ($c -replace '\\s+',' '))"
+    )
+    # Encoded so cmd.exe (krash2) and PowerShell (krash3) login shells both run it.
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"powershell -NoProfile -EncodedCommand {encoded}"
+
 def query_host_over_ssh(config):
     """Read every miner on a remote host in ONE ssh connection.
 
@@ -115,8 +138,7 @@ def query_host_over_ssh(config):
     is_windows = config.get("platform") == "windows"
     if is_windows:
         script = "; ".join(
-            f'cmd /c "curl.exe -s --max-time 3 http://127.0.0.1:{port}/summary"'
-            for port in ports
+            windows_summary_command(config, miner) for miner in config["miners"]
         )
     else:
         script = "; ".join(
@@ -147,21 +169,23 @@ def query_host_over_ssh(config):
     stdout_lines = (completed.stdout or "").splitlines()
 
     if is_windows:
-        # Windows: each curl outputs raw JSON on its own line(s), separated
-        # by newlines. Match them to ports in order (the script runs curls
-        # sequentially with `;`).
-        port_idx = 0
+        # Windows: each probe prefixes its own `MINER <port>` marker, so a
+        # slow/empty summary can never be assigned to the other miner.
         for line in stdout_lines:
             line = line.strip()
-            if not line or line.startswith("** "):
+            if not line.startswith("MINER "):
                 continue
-            if port_idx >= len(ports):
-                break
+            parts = line.split(" ", 2)
+            if len(parts) < 2:
+                continue
             try:
-                results[ports[port_idx]] = json.loads(line)
+                port = int(parts[1])
+            except ValueError:
+                continue
+            try:
+                results[port] = json.loads(parts[2]) if len(parts) == 3 else None
             except json.JSONDecodeError:
-                results[ports[port_idx]] = None
-            port_idx += 1
+                results[port] = None
         return results
 
     for line in stdout_lines:
@@ -443,13 +467,19 @@ def collector_summaries(config, payload):
         port = config["miners"][0]["port"]
         aux = next(iter(config.get("auxPorts") or []), None)
         gpu0 = payload["gpus"][0] if payload["gpus"] else {}
+        # TWO records, exactly like query_kryptex_rig(): the GPU lane on the
+        # peakminer/SRB port and the CPU lane on the aux xmrig port. Returning
+        # only the GPU half (as this used to) made the collector transport drop
+        # the CPU row that the ssh transport still showed.
         summaries = kryptex_summary(
             port,
-            miners.get(port),
-            miners.get(aux) if aux else None,
+            normalize_peakminer_summary(miners.get(port)),
+            None,
             number(gpu0.get("power_w"), None),
             gpu0.get("util_pct"),
         )
+        if aux:
+            summaries.update(kryptex_summary(aux, None, miners.get(aux), None, None))
     else:
         summaries = {
             miner["port"]: miners[miner["port"]]
@@ -509,9 +539,16 @@ def probe_host(name, config, extras_sink=None):
         collected = query_collector(name, config)
         if collected is not None:
             summaries, extras = collected
-            if extras_sink is not None:
-                extras_sink[name] = extras
-            return summaries
+            declared = {miner["port"] for miner in config["miners"]}
+            if summaries and declared & set(summaries):
+                if extras_sink is not None:
+                    extras_sink[name] = extras
+                return summaries
+            # A payload that VALIDATED but carries none of this host's declared
+            # ports is a collector failure, not an empty host — its `errors`
+            # said so (krash2 2026-12-01: a broken mask left miners:{} while the
+            # card hashed at 100% util, and the row read as no-miner). Nothing
+            # from such a payload is used, not even the session text.
     if config.get("kind") == "kryptex":
         return query_kryptex_rig(config)
     return query_host_over_ssh(config)
@@ -643,6 +680,49 @@ def broker_covered(vm_summaries, deploy_replicas):
 KRYPTEX_THROTTLE_RATIO = 0.5  # 1min under half its sustained rate = throttled
 
 
+def normalize_peakminer_summary(payload):
+    """peakminer's /summary -> the shape kryptex_summary() consumes.
+
+    BOTH transports call this: the ssh read (query_kryptex_rig) and the
+    collector (collector_summaries) hand over the same verbatim body, so a row
+    must not depend on which one answered. Skipping it on the collector path is
+    how krash3's GPU row lost its hashrate and model (2026-12-01: passed in raw,
+    so `algorithms[]` was absent and the row read 0 / "GPU").
+
+    A body that already carries `algorithms` is SRB's own shape and is returned
+    unchanged.
+    """
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("algorithms"):
+        return payload
+    gpu_devices = []
+    for gpu in payload.get("gpus") or []:
+        if not isinstance(gpu, dict):
+            continue
+        gpu_devices.append({
+            "model": gpu.get("name", "GPU"),
+            "temperature": gpu.get("temperature_c"),
+            "fan_speed_percent": gpu.get("fan_pct"),
+        })
+    pool = payload.get("pool") if isinstance(payload.get("pool"), dict) else {}
+    return {
+        "algorithms": [{
+            "hashrate": {"1min": payload.get("hashrate", 0)},
+            "pool": {"wallet": pool.get("wallet", "")},
+        }],
+        "gpu_devices": gpu_devices,
+        "miner_version": payload.get("version", ""),
+        # The miner's OWN wattage: the collector's nvidia-smi read is null on
+        # these boxes (instantaneous draw N/A) and the ssh path's Power Samples
+        # average is not always there either, so the row uses this as its
+        # fallback instead of showing 0 W on a card that is plainly drawing.
+        "power_w": payload.get("power_w"),
+        # Carried through so the row can show the last-share age.
+        "last_share_at": payload.get("last_share_at"),
+    }
+
+
 def kryptex_summary(port, srb, xmrig, power, utilization):
     """The Kryptex row summary from verbatim miner API payloads.
 
@@ -729,6 +809,10 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
     if utilization is None:
         utilization = 100.0 if prl_hashrate > 0 else 0.0
 
+    # Card power when the host could read it, otherwise the miner's own
+    # wattage — never 0 W just because nvidia-smi answered N/A.
+    card_power = power if power else number((srb or {}).get("power_w"), None)
+
     return {
         port: {
             "version": f"kryptex-app {(srb or {}).get('miner_version', '')}".strip(),
@@ -741,7 +825,7 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
                     "temperature_c": gpu_stats.get("temperature"),
                     "fan_pct": gpu_stats.get("fan_speed_percent"),
                     "utilization_pct": utilization,
-                    "power_w": power,
+                    "power_w": card_power,
                 }
             ] if srb else [],
             # Passed through to the record for the xmrig readout in the panel.
@@ -752,116 +836,42 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
             "xmrigPool": xmr_pool,
             "xmrigCpu": xmr_cpu,
             "xmrigOnline": xmrig_online,
-            # The throttle signal and its windows ride the summary so the
-            # record builder passes them through for both transports.
+                        # The throttle signal and its windows ride the summary so the
+            # record builder passes them through for both transports, and the
+            # last accepted share's epoch lets the row show its age (peakminer
+            # reports no share RATE).
             "srbWindows": windows,
             "throttled": throttled,
             "throttleRatio": ratio,
+            "last_share_at": (srb or {}).get("last_share_at"),
         }
     }
 
 
 def query_kryptex_rig(config):
-    """Read the Kryptex app rig (krash3) over one ssh session.
+    """Kryptex rig: use the same authenticated SSH probe as every Windows host.
 
-    Both miners bind 127.0.0.1 only, so SRB (port 4069) and xmrig (port 12000)
-    plus nvidia-smi are all gathered over ONE ssh session. Returns
-    {gpu_port: summary, cpu_port: summary}, or None when unreachable.
+    The old path ran `cmd /c 'curl ...'` with no API key. On krash3 the SSH
+    login shell is PowerShell, so those quotes reached cmd verbatim and every
+    request 401'd; the GPU row then read offline while the miner hashed at
+    99 TH/s. query_host_over_ssh reads the NSSM-stored key and emits
+    `MINER <port>` markers, so both lanes map correctly.
     """
+    raw = query_host_over_ssh(config)
+    if raw is None:
+        return None
     gpu_port = config["miners"][0]["port"]
-    # CPU port is declared in auxPorts; fall back to 12000 if not present.
     cpu_port = (config.get("auxPorts") or [12000])[0]
-
-    # The local-only reads over one ssh session. SRB_END and XMR_END separate
-    # the blocks: cmd/curl prints multi-line JSON, nvidia-smi follows as text.
-    script = "; ".join([
-        "cmd /c 'curl.exe -s --max-time 3 http://127.0.0.1:4069/summary'",
-        "echo SRB_END",
-        "cmd /c 'curl.exe -s --max-time 3 -H \"Authorization: Bearer x\" http://127.0.0.1:12000/2/summary'",
-        "echo XMR_END",
-        "nvidia-smi -q -d POWER",
-        "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits",
-    ])
-    target = config.get("ssh") or f"{config['user']}@{config['ip']}"
-    srb = None
-    xmrig = None
-    power = 0.0
-    utilization = None
-    # SSH options without ControlMaster: krash3's multi-command script
-    # (SRB + xmrig + nvidia-smi over one ssh session) breaks when run through
-    # a multiplexed ControlMaster connection from the shared fleet options.
-    _kryptex_ssh_opts = [
-        "-o", "BatchMode=yes",
-        "-o", "ConnectTimeout=6",
-        "-o", "ServerAliveInterval=5",
-    ]
-    try:
-        completed = subprocess.run(
-            ["ssh", *_kryptex_ssh_opts, target, script],
-            capture_output=True,
-            text=True,
-            timeout=SSH_TIMEOUT_SECONDS,
-            check=False,
-        )
-        stdout = completed.stdout or ""
-        srb_part, _, rest = stdout.partition("SRB_END")
-        xmr_part, _, nvidia_part = rest.partition("XMR_END")
-        try:
-            srb = json.loads(srb_part.strip())
-        except (json.JSONDecodeError, ValueError):
-            srb = None
-        try:
-            xmrig = json.loads(xmr_part.strip())
-        except (json.JSONDecodeError, ValueError):
-            xmrig = None
-        powers = parse_nvidia_power(nvidia_part)
-        if powers:
-            power = powers[0]
-        # The utilization CSV prints its bare number on the last line.
-        tail = (nvidia_part or "").strip().splitlines()
-        if tail and tail[-1].strip().isdigit():
-            utilization = number(tail[-1].strip(), None)
-    except (subprocess.TimeoutExpired, OSError):
-        pass
-
-    # If ssh failed entirely, the host is unreachable.
-    if srb is None and xmrig is None and power == 0.0 and utilization is None:
-        if not _ssh_ok(config):
-            return None
-
-    # Normalize SRB's native response shape into what kryptex_summary expects:
-    #   algorithms[].pool.hashrate.1min   <- top-level hashrate
-    #   algorithms[].pool.wallet           <- pool.wallet
-    #   gpu_devices[].model                <- gpus[].name
-    #   gpu_devices[].temperature          <- gpus[].temperature_c
-    #   gpu_devices[].fan_speed_percent    <- gpus[].fan_pct
-    if srb and isinstance(srb, dict):
-        gpus_list = srb.get("gpus", [])
-        gpu_devices = []
-        for g in gpus_list:
-            gpu_devices.append({
-                "model": g.get("name", "GPU"),
-                "temperature": g.get("temperature_c"),
-                "fan_speed_percent": g.get("fan_pct"),
-            })
-        _hashrate = srb.get("hashrate", 0)
-        srb = {
-            "algorithms": [{
-                "hashrate": {"1min": _hashrate},
-                "pool": {
-                    "wallet": (srb.get("pool") or {}).get("wallet", ""),
-                }
-            }],
-            "gpu_devices": gpu_devices,
-            "miner_version": srb.get("version", ""),
-        }
-
-    # Split into two records: GPU (SRB) on gpu_port, CPU (xmrig) on cpu_port.
-    # kryptex_summary returns {port: summary}, so unwrap it.
-    gpu_summary = kryptex_summary(gpu_port, srb, None, power, utilization)[gpu_port]
-    cpu_summary = kryptex_summary(cpu_port, None, xmrig, None, None)[cpu_port]
+    gpu_raw = raw.get(gpu_port)
+    srb = normalize_peakminer_summary(gpu_raw)
+    gpu0 = ((gpu_raw or {}).get("gpus") or [{}])[0] if isinstance(gpu_raw, dict) else {}
+    gpu_summary = kryptex_summary(
+        gpu_port, srb, None,
+        number((gpu_raw or {}).get("power_w"), None) if isinstance(gpu_raw, dict) else None,
+        gpu0.get("utilization_pct") if isinstance(gpu0, dict) else None,
+    )[gpu_port]
+    cpu_summary = kryptex_summary(cpu_port, None, raw.get(cpu_port), None, None)[cpu_port]
     return {gpu_port: gpu_summary, cpu_port: cpu_summary}
-
 
 def parse_nvidia_power(output):
     """Parse `nvidia-smi -q -d POWER` output.
@@ -1391,7 +1401,18 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     # rigs) do not report it — 0 there, and the row says so rather
     # than inventing a rate.
     record["shareRatePerHour"] = number((summary or {}).get("share_rate_per_hour"))
-    record["lastShareAgeSec"] = number((summary or {}).get("last_share_age_seconds"))
+    # peakminer's API reports no share RATE, but it does carry the epoch of its
+    # last accepted share (`last_share_at`). The row's contract is "shares/hour,
+    # or the age of the last accepted share", so the age is derived from that
+    # epoch rather than leaving a Windows row with no share fact at all. Whole
+    # seconds: this is a wall-clock delta, and two reads of the SAME payload
+    # must not disagree.
+    age = (summary or {}).get("last_share_age_seconds")
+    if age is None:
+        last_share_at = number((summary or {}).get("last_share_at"), None)
+        if last_share_at:
+            age = round(max(0.0, time.time() - last_share_at))
+    record["lastShareAgeSec"] = number(age)
     record["xmrigHashrate"] = number((summary or {}).get("xmrigHashrate"))
     record["xmrigShares"] = number((summary or {}).get("xmrigShares"))
     record["xmrigSharesTotal"] = number((summary or {}).get("xmrigSharesTotal"))
@@ -1603,7 +1624,10 @@ def poll_fleet():
         host_power = 0.0
         host_online = 0
         host_paused = 0
-        probe_result = covered.get(host) or remote_summaries.get(host)
+        if config.get("platform") == "windows":
+            probe_result = remote_summaries.get(host) or covered.get(host)
+        else:
+            probe_result = covered.get(host) or remote_summaries.get(host)
         host_summaries = probe_result or {}
         # A host ssh answered is reachable even when its miner replied
         # nothing: "miner stopped" and "host down" are different states.

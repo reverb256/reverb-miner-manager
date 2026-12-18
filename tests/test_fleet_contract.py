@@ -39,6 +39,12 @@ CANONICAL_MINERS = {
     "sentry": [
         ("peakminer-sentry-4060-0", 21555),
     ],
+    "krash2": [
+        ("peakminer-krash2-4060", 4069),
+    ],
+    "krash3": [
+        ("peakminer-krash3-5060ti", 4069),
+    ],
 }
 
 RETIRED_PROBE = re.compile(r"pair|lm ?studio|llmster", re.I)
@@ -73,21 +79,14 @@ class FleetContract(unittest.TestCase):
         self.assertEqual(actual, expected)
 
     def test_windows_host_control_matches_its_contract(self):
-        """Control is per-host and DELIBERATE (4990c9d), never blanket monitor-only.
+        """Control is per-host and DELIBERATE, never blanket.
 
-        * krash2 opts into `nssm` with pauseMode=stop because its pearlhash unit
-          is NOT_PAUSABLE. It is also virus-quarantined, so the reachable surface
-          must stay bounded: every unit is declared in FLEET, nothing free-form.
-        * krash3 exposes `krash-gpu-miner` / `krash-cpu-miner` over ssh.
-
-        An earlier version of this test asserted every Windows host was `none`,
-        which forbade both shipped control paths; then an intermediate version
-        pinned krash2 to `none`, which contradicted 4990c9d. The invariant worth
-        holding is "declared and bounded", not a particular verb per host.
+        Legacy Windows hosts (when present) use nssm with declared units. krash2/3
+        were migrated to WSL2 k3s agents (mining-k8s #316) and are now k8s-managed
+        miner rows with no Windows platform/control surface in FLEET.
         """
         windows = {h: s for h, s in self.fleet.FLEET.items()
                    if s.get("platform") == "windows"}
-        self.assertTrue(windows, "no Windows hosts in FLEET")
         for host, spec in windows.items():
             control = spec.get("control")
             self.assertIn(control, ("none", "nssm"), f"{host}: unknown control {control!r}")
@@ -103,13 +102,10 @@ class FleetContract(unittest.TestCase):
                                  f"{host}: allows units it never declares: {sorted(undeclared)}")
 
     def test_windows_hosts_log_in_as_krash(self):
-        """Both krash boxes are the `krash` Windows account — never j_kro.
+        """Legacy Windows hosts (when present) use the `krash` account, never j_kro.
 
-        Operator rule, absolute: j_kro has no rights on those hosts, so a wrong
-        user turns every probe and every nssm verb into a silent auth failure.
-        fleet.py carried `user: j_kro` for krash3 until 2026-12-01 and only the
-        ssh alias (`User krash`) kept the reads working; the next fallback to
-        `user@ip` would have failed with no visible cause.
+        krash2/3 are now WSL2 k3s agents (k8s-managed miner rows) so they are no
+        longer Windows-platform entries; this guard remains for any future Windows row.
         """
         for spec_set in (self.fleet.FLEET, self.fleet.GPU_FLEET):
             for host, spec in spec_set.items():

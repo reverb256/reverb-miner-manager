@@ -360,6 +360,29 @@ Panel {
     return root.mediaDetail(probe)
   }
 
+  // The resident AI workload on this card. The broker names it
+  // (`brokerResident`); fall back to the active LLM row on the same
+  // host when /status was unreachable. Null on mining-only cards.
+  function residentForMiner(miner) {
+    if (!miner) return null
+    var rows = root.aiList
+    if (!rows || rows.length === 0) return null
+    var want = String(miner.brokerResident || "")
+    if (want !== "") {
+      for (var i = 0; i < rows.length; i++)
+        if (String(rows[i].id || "") === want) return rows[i]
+    }
+    var card = Model.gpuShortName(String(miner.label || ""))
+    for (var j = 0; j < rows.length; j++) {
+      var row = rows[j]
+      if (String(row.kind || "") !== "llm") continue
+      if (String(row.host || "") !== String(miner.host || "")) continue
+      if (card !== "" && String(row.gpu || "") !== card) continue
+      if (String(row.state || "") === "active") return row
+    }
+    return null
+  }
+
   function workloadHealthy(workload) {
     return !!workload && (workload.health === true || workload.asleep === true)
   }
@@ -395,6 +418,14 @@ Panel {
 
   readonly property bool revenueError: !!root.fleet && root.fleet.revenueError !== "" && root.fleet.anyOnline
 
+  function compactCount(value) {
+    var n = Number(value || 0)
+    if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, "") + "B"
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"
+    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k"
+    return String(Math.round(n))
+  }
+
   function llmDetail(workload) {
     if (!workload) return ""
     if (workload.health !== true && workload.error) return String(workload.error)
@@ -415,6 +446,21 @@ Panel {
     var loaded = Number(workload.loadedCount || 0)
     if (loaded > 1) parts.push(loaded + " loaded")
     if (Number(workload.catalogCount || 0) > 0) parts.push("catalog " + Number(workload.catalogCount))
+    // vLLM (HyperQwen) live work: running/waiting requests, KV-cache
+    // pressure, prefix-cache hit rate and cumulative token totals.
+    if (workload.requestsRunning !== undefined || workload.requestsWaiting !== undefined) {
+      var run = Number(workload.requestsRunning || 0)
+      var wait = Number(workload.requestsWaiting || 0)
+      parts.push(run + " running" + (wait > 0 ? "  ·  " + wait + " waiting" : ""))
+      var kv = Number(workload.kvCacheUsage || 0)
+      if (kv > 0) parts.push("KV " + Math.round(kv * 100) + "%")
+      var hit = Number(workload.prefixCacheHitRate || 0)
+      if (hit > 0) parts.push("cache " + Math.round(hit * 100) + "%")
+      var tin = Number(workload.tokensInTotal || 0)
+      var tout = Number(workload.tokensOutTotal || 0)
+      if (tin > 0 || tout > 0)
+        parts.push(root.compactCount(tin) + " in / " + root.compactCount(tout) + " out")
+    }
     return parts.join("  ·  ")
   }
 
@@ -631,6 +677,7 @@ Panel {
           pausedBy: modelData.miner ? String(modelData.miner.pausedBy || "") : ""
           pausedReason: modelData.miner ? String(modelData.miner.pausedReason || "") : ""
           pausedSince: modelData.miner ? String(modelData.miner.pausedSince || "") : ""
+          companion: root.residentForMiner(modelData.miner)
           fleet: root.fleet
           onToggleRequested: if (root.fleet && modelData.miner) root.fleet.toggle(modelData.miner)
           }

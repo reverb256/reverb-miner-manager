@@ -307,7 +307,7 @@ SSH_OPTIONS = [
 #   models            on-disk model roots; depth = find -maxdepth
 #   workloads         endpoint probes. type:
 #                     llama_server / llama_swap / lmstudio / ollama /
-#                     comfyui / http / transcodes / k8s_deploy
+#                     vllm / comfyui / http / transcodes / k8s_deploy
 # ---------------------------------------------------------------------------
 GPU_FLEET = {
     "zephyr": {
@@ -338,6 +338,10 @@ GPU_FLEET = {
             # (#18) and must not be re-added.
             # llama-zephyr-3090 Bonsai lane retired 2026-12-16 (homelab-ops 64ff8e2).
             # hyperqwen-zephyr-3090 / strata-zephyr-3090 now own the 3090.
+            # HyperQwen on the 3090: vLLM OpenAI server, hostNetwork :8000.
+            # Read-only telemetry probe; the broker owns miner contention
+            # (zephyr-3090 activityPauses is false, panel HOLD is manual).
+            {"type": "vllm", "name": "HyperQwen", "kind": "llm", "port": 8000},
             # k3s ComfyUI on the 3090 (NodePort published on every node).
             {"type": "comfyui", "name": "ComfyUI", "kind": "image", "port": 32188},
             # k3s voice-models (TTS) on the 3060 Ti (NodePort).
@@ -448,7 +452,8 @@ AI_WORKLOADS = {
         "ns": "inference", "deploy": "hyperqwen-zephyr-3090",
         "host": "zephyr", "gpu": "RTX 3090",
         "label": "HyperQwen · 3090", "kind": "llm",
-        "hint": "profiles A/B/C via git values (PROFILES.md in the chart); panel is read-only",
+        "probe": {"host": "zephyr", "name": "HyperQwen"},
+        "hint": "resident beside the 3090 miner; profiles A/B/C via git values (PROFILES.md); AI row is read-only",
     },
     "strata-zephyr-3090": {
         "ns": "inference", "deploy": "strata-zephyr-3090",

@@ -148,10 +148,25 @@ def _broker_gpus(values_text: str) -> list[dict]:
             continue
         if not gpus:
             continue
-        field = re.match(r'^      (node|miner|instance|member|resident):\s*"?([^"#]+?)"?\s*(?:#.*)?$', line)
+        field = re.match(r'^      (node|miner|instance|member|resident|residentNamespace|renderer|rendererNamespace):\s*"?([^"#]+?)"?\s*(?:#.*)?$', line)
         if field:
             gpus[-1][field.group(1)] = field.group(2).strip().strip('"')
     return gpus
+
+
+def _inventory_app_namespace(homelab: Path, name: str) -> str | None:
+    """Destination namespace of a FleetApplication from homelab-ops."""
+    text = _git_show(homelab, f"fleet-gitops/inventory/apps/{name}.yaml")
+    if text is None:
+        return None
+    for section in ("workload_ref", "destination"):
+        block = re.search(rf"^  {section}:\s*$\n((?:    .*\n)+)", text, re.M)
+        if not block:
+            continue
+        ns = re.search(r"^    namespace:\s*[\"']?([^\s\"'#]+)", block.group(1), re.M)
+        if ns:
+            return ns.group(1)
+    return None
 
 
 def contract_drift() -> tuple[dict, int]:
@@ -194,6 +209,27 @@ def contract_drift() -> tuple[dict, int]:
             drift.append(f"broker {gpu['id']}: instance port {instance_port!r} != plugin {row['port']}")
     for deploy in sorted(set(plugin) - {g.get("miner") for g in brokers}):
         drift.append(f"plugin FLEET: {deploy} absent from broker registry")
+
+    # A resident/renderer Deployment moving to another namespace is invisible
+    # to the miner registry check, but the broker reads both in the namespace
+    # it declares. comfyui-zephyr moved to `inference` while values.yaml had no
+    # rendererNamespace, so every panel POST /start deferred with `renderer
+    # queue unknown` (2026-12-18). Compare against the homelab-ops inventory.
+    for gpu in brokers:
+        for field, ns_field in (("resident", "residentNamespace"),
+                                ("renderer", "rendererNamespace")):
+            app = gpu.get(field)
+            if not app:
+                continue
+            app_ns = _inventory_app_namespace(homelab, app)
+            if not app_ns:
+                continue
+            declared_ns = gpu.get(ns_field) or "mining"
+            if app_ns != declared_ns:
+                drift.append(
+                    f"broker {gpu['id']}: {field} {app!r} declared namespace "
+                    f"{declared_ns!r} != inventory app namespace {app_ns!r}"
+                )
 
     stale_paths = [
         "inventory/services.yaml",

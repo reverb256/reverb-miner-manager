@@ -587,6 +587,7 @@ Panel {
             ? Format.formatHashrate(root.fleet.totalHashrate)
             : "—"
           countsText: root.countsText
+          powerText: root.powerText
           ageText: root.pollAgeText
           countsAlarming: root.downCount > 0 || root.holdCount > 0
           ageAlarming: root.pollStale

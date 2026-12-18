@@ -23,7 +23,30 @@ printf 'G5  poller JSON valid      : '
 python3 poll.py | python3 -c "import sys,json;json.load(sys.stdin);print('valid')"
 
 printf 'G6  fleet single-sourced   : '
-grep -c '"unit"' poll.py
+python3 - <<'PYG6'
+import importlib.machinery, importlib.util, re
+loader = importlib.machinery.SourceFileLoader("fleet_g6", "./fleet.py")
+spec = importlib.util.spec_from_loader("fleet_g6", loader)
+fleet = importlib.util.module_from_spec(spec); loader.exec_module(fleet)
+problems = []
+seen = {}
+for host, config in fleet.FLEET.items():
+    for miner in config["miners"]:
+        unit = miner.get("unit") or ""
+        if not unit:
+            problems.append(f"empty-unit:{host}:{miner.get('label', miner.get('port'))}")
+        elif unit in seen:
+            problems.append(f"duplicate-unit:{unit}")
+        else:
+            seen[unit] = host
+src = open("poll.py", encoding="utf-8").read()
+if len(re.findall(r'^\s*"unit"\s*:', src, re.M)) != 1:
+    problems.append("poll-unit-record-count")
+if re.search(r'"unit"\s*:\s*"', src):
+    problems.append("poll-hardcoded-unit")
+print("ok (fleet unit ids unique; one poll record mapping)"
+      if not problems else "FAIL:" + "; ".join(problems))
+PYG6
 
 printf 'G9  refuses bad unit       : '
 python3 ./miner-control stop zephyr peakminer-99999.service |
@@ -797,14 +820,25 @@ hq = fleet.AI_WORKLOADS.get("hyperqwen-zephyr-3090") or {}
 st = fleet.AI_WORKLOADS.get("strata-zephyr-3090") or {}
 if hq.get("ns") != "inference" or hq.get("deploy") != "hyperqwen-zephyr-3090":
     problems.append("hyperqwen-registry")
-if st.get("switchGroup") != "zephyr-3090" or hq.get("switchGroup") != "zephyr-3090":
+if st.get("ns") != "inference" or st.get("deploy") != "strata-zephyr-3090":
+    problems.append("strata-registry")
+if hq.get("switchGroup") or st.get("switchGroup") \
+        or fleet.switch_siblings("hyperqwen-zephyr-3090") \
+        or fleet.switch_siblings("strata-zephyr-3090"):
     problems.append("switchgroup")
+probes = [p for p in fleet.GPU_FLEET["zephyr"].get("workloads") or []
+          if p.get("name") == "HyperQwen" and p.get("type") == "vllm"
+          and p.get("kind") == "llm" and p.get("port") == 8000]
+if len(probes) != 1 or hq.get("probe") != {"host": "zephyr", "name": "HyperQwen"}:
+    problems.append("vllm-probe")
 src = open("poll.py", encoding="utf-8").read()
-for token in ("HQ_PROFILE", '"servingMode"', '"profile": profile'):
+for token in ("HQ_PROFILE", '"MODE"', '"servingMode"', '"profile": profile'):
     if token not in src:
         problems.append("poll:" + token)
-ai_src = open("ai-control", encoding="utf-8").read()
-if "hyperqwen" not in ai_src and "AI_WORKLOADS" not in ai_src:
+if "def parse_vllm" not in open("gpu.py", encoding="utf-8").read():
+    problems.append("gpu:parse_vllm")
+if "AI_WORKLOADS" not in open("ai-control", encoding="utf-8").read():
     problems.append("ai-control-registry")
-print("ok (hyperqwen ns inference, switchGroup zephyr-3090, profile+servingMode in poll)" if not problems else "FAIL:" + "; ".join(problems))
+print("ok (hyperqwen vllm+profile, independent strata row, read-only ai-control)"
+      if not problems else "FAIL:" + "; ".join(problems))
 PYG42

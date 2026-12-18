@@ -12,10 +12,11 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G3 | Panel.qml defines the `Panel` root | `grep -c '^Panel {' Panel.qml` | `1` |
 | G4 | No hardcoded colors in QML | `grep -o '#[0-9a-fA-F]\{6\}' ./*.qml` | `0` |
 | G5 | poll.py emits valid JSON | `python3 poll.py` parses | `valid` |
-| G6 | Unit names single-sourced | `grep -c '"unit"' poll.py` — `fleet.py` is the one source | `1` |
+| G6 | Control ids single-sourced | every `FLEET` miner has a unique non-empty `unit` control id; `poll.py` has exactly one `"unit"` record mapping and no hardcoded unit literal — `fleet.py` is the one source | `ok (fleet unit ids unique; one poll record mapping)` |
 | G9 | Refuses a bogus unit | `miner-control stop zephyr peakminer-99999.service` | `False` (`ok:false` IS the pass) |
 | G10 | Reads a real local unit | `miner-control status zephyr peakminer-3090.service` | `True` |
 | G10b | Reads the Windows unit | `miner-control status krash2 pearlhash` — routes to NSSM over ssh | `ok (running/stopped/paused)` |
+| G10c | Pause via broker only | pure check: k3s pause/stop map to the broker, never `kubectl scale`/systemctl, and `ai-control stop` stays read-only | `True` |
 | G12 | Plugin present in shell.json | `grep -c io.github.reverb256.miners ~/.config/omarchy/shell.json` | `>= 1` |
 | G13 | Running shell discovers it | `listPlugins` on the RUNNING shell's config path (pgrep-derived; falls back to `/usr/share/omarchy/shell`). This box runs a custom clone at `~/omarchy/shell`. | `1` |
 | G15 | zephyr 3060 Ti live (k3s) | `miner-control status zephyr peakminer-3060ti.service` — routes to the k3s Deployment | `ok (active)` |
@@ -45,6 +46,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G39 | Live reconcile | `reconcile.py` (read-only): every `AI_WORKLOADS` row has a live ns-`mining` Deployment; every live llama/image/audio Deployment has a row; no retired PAIR / LM Studio / llmster probe remains | `ok (N rows, M live GPU deployments, no drift)`; exit 2 reports UNKNOWN |
 | G40 | Audit history | `poll.py` reads the broker's `events` key and classifies on `event` (not the old `action`); `_inferred_resumes()` on `fixtures/broker-audit.json` derives exactly one TTL-expiry resume for the pause with no terminal event, none before the producer grace window, none for a pause with a real release (including one just after expiry), none for a TTL-less panel hold; `Panel.qml` has the collapsed history section | `ok (1 inferred resume after grace, TTL reason, late terminal and hold untouched)` |
 | G41 | No-overlap geometry | `MinerRow.qml` has a fixed two-slot control rail and the meter anchors to that rail, not to a conditionally visible button; `ErrorBanner` sizes from its wrapped text instead of a fixed panel height | `ok` |
+| G42 | HyperQwen registry + probe + env | `fleet.py` registers HyperQwen/Strata independently (no switch group) with the vLLM probe; `poll.py` carries `HQ_PROFILE`/`MODE` into `profile`/`servingMode`; `gpu.py` parses vLLM; `ai-control` stays read-only | `ok (hyperqwen vllm+profile, independent strata row, read-only ai-control)` |
 
 ## Windows read-only collector (contract §5)
 

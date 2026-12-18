@@ -40,29 +40,19 @@ existing installs and pins keep working.
   transcode), earnings, k8s GPU, and models-on-disk each cost exactly one
   line (`9 LLM · 3 media · 1 transcode · 1 down`) and expand on click into
   their row lists. Read-only.
-- **AI models (read-only since 2026-11-09)**: start/stop/restart and the
-  (HyperQwen is probed live via vLLM `/health`, `/v1/models` and filtered
-  `/metrics`; the AI row itself stays read-only, while the 3090 miner
-  row controls mining through the broker.)
-  model-switch chip are disabled — GPU workloads are started and stopped only
-  by the k3s miner-pause-broker, which checks what the card and node can hold
-  first; `ai-control` answers `status` only. One row per k3s AI workload — llama.cpp
-  servers (forge 4060s + 5700 XT, nexus 3060 Ti, zephyr 3090 and its retired
-  pq2 orphan, still scaled to 0 in ns `mining`), ComfyUI and YuE2 on the
-  zephyr 3090. Each row carries the SAME
-  desired-state checkbox as the miner rows (checked = the Deployment spec
-  says it should run; a stop arms with `!` and commits on a second click
-  within 5 s; busy shows `…` and the row settles on the next poll — never
-  optimistically). Rows are independent of the miner toggles; contention on
-  a card is the user's call. The 3090 pq2 lane was disabled in mining-k8s
-  (single canonical model `bonsai2.5-27b-ptq1-mtp`); no switch chip is shown
-  until a genuine variant pair is registered again. Host-side endpoints
-  (llama-swap on zephyr, the voice-models NodePort) stay read-only in the
-  Workloads section. The old LM Studio / ollama / PAIR
-  aggregator probes were removed in 2026-11-27 reconciliation: nothing
-  listened on those ports and no k3s Service backed them. The nexus 3060 Ti
-  is arbitrated by the cluster's pause machinery (miner wins) — the row's
-  tooltip says so.
+- **AI models (read-only since 2026-11-09)**: one row per registered k3s
+  AI workload. `ai-control` answers `status` only and GPU workloads are
+  started and stopped only by the k3s miner-pause-broker, so rows show
+  desired/ready state with no start/stop/switch controls. HyperQwen is probed
+  live via vLLM `/health`, `/v1/models` and filtered `/metrics`: its AI row
+  shows profile and request activity inline, and its tooltip carries model,
+  profile/mode, running/waiting requests, KV-cache use, prefix-cache hit
+  rate and token totals. The 3090 miner row controls mining through the
+  broker. Host-side endpoints (llama-swap on zephyr, the voice-models
+  NodePort) stay listed in the Workloads section; the old LM Studio / ollama
+  / PAIR aggregator probes were removed in the 2026-11-27 reconciliation.
+  The nexus 3060 Ti is arbitrated by the cluster's pause machinery (miner
+  wins) — the row's tooltip says so.
 - **Earnings**: PRL coins/day from the Kryptex pool's public rate API × the
   live PRL price, converted to the configured fiat currency; the krash3 CPU
   miner's XMR estimate folds into the fleet totals.
@@ -134,7 +124,7 @@ the CLIs:
 - `GPU_FLEET` — the GPU view: per host its ssh alias, on-disk model roots
   (with scan depth), workload endpoint probes, the nvidia power fallback
   flag, and per-GPU reliability notes.
-- `AI_WORKLOADS` — the AI model servers the panel can control (k3s
+- `AI_WORKLOADS` — the AI model servers the panel shows (k3s
   Deployments in ns `mining`): workload id, host + card, human label, the
   workload probe it answers as, and `switchGroup`/`variant` for variants
   that share one GPU (none are registered since the pq2 retirement).
@@ -239,12 +229,13 @@ figures stay per-coin; the price caption lists both pool rates.
   two-step rule (Enter arms, Enter confirms). Resuming stays one click.
   Nothing in the panel can stop a miner on a single click.
 - **State vocabulary (pause vs failure)**: `active` = ready and mining;
-  `paused` = scaled to 0 **by the user** — a deliberate stop (the panel's
-  Pause writes it; ArgoCD carries `ignoreDifferences` on `spec.replicas` so
-  it sticks, and it survives reboots); `inactive` = should be running but is
-  not ready (a failure); `unknown` = no apiserver answered. `poll.py` marks
-  each k3s miner `paused: true` from the Deployment spec — a paused miner
-  reads "Paused", a failed one "Offline".
+  `paused` = a deliberate stop — a live broker HOLD (an API-mode HOLD keeps
+  the resident model running and the Deployment at replicas 1) or a
+  Deployment scaled to 0; the checkbox is unchecked and the next click sends
+  `/start`; `inactive` = should be running but is not ready (a failure);
+  `unknown` = no apiserver answered. `poll.py` folds the broker `/status`
+  hold into `paused` on top of the Deployment spec, so an API-mode HOLD
+  reads "Paused" and a failed miner reads "Offline".
 - **Privilege**: Local hosts use polkit (no sudo). Remote hosts use
   `sudo systemctl` over SSH with touchless key auth (no password prompt).
 - **No secrets in argv**: All SSH connections use key-based auth via
@@ -283,10 +274,11 @@ figures stay per-coin; the price caption lists both pool rates.
   systemd / NSSM)
 - **`components/`** — `SummaryStrip`, `CollapseLine`, `WorkloadRow`,
   `ModelRow`, `SectionLabel`, plus the existing `ErrorBanner` / `StatPill`
-- **`run-gates.sh`** — Plugin gates (G1–G39; G29 locks the single-pane,
+- **`run-gates.sh`** — Plugin gates (G1–G42; G29 locks the single-pane,
   no-scroll layout; G30–G32 lock the read-only Windows collector — monitor-only
   rows, fixture equivalence between the collector and ssh transports, and
-  hostile-payload rejection; G39 locks the live registry reconciliation)
+  hostile-payload rejection; G39 locks the live registry reconciliation; G42
+  locks the HyperQwen vLLM probe, registry and profile/mode env)
 
 ### Registry reconciliation
 

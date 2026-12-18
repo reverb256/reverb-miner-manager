@@ -76,9 +76,11 @@ Item {
       : (root.workload.requestsRunning !== undefined ? root.workload.requestsRunning : 0))
     var waiting = Number(p.requestsWaiting !== undefined ? p.requestsWaiting
       : (root.workload.requestsWaiting !== undefined ? root.workload.requestsWaiting : 0))
-    if (p.health === true || root.hasLiveProbe) {
+    if (p.health === true) {
       parts.push(running > 0 ? running + " req" : "idle")
-      if (waiting > 0) parts.push("+" + waiting + " queued")
+      if (waiting > 0) parts.push(waiting + " queued")
+    } else if (root.hasLiveProbe) {
+      parts.push("probe down")
     }
     return parts.join(" · ")
   }
@@ -358,7 +360,7 @@ Item {
         lines.push("ready " + Number(root.workload.ready || 0) + "/" + Number(root.workload.desired || 0)
           + "  ·  " + String(root.workload.gpu || ""))
       else if (root.paused)
-        lines.push("Paused by you — deployment scaled to 0")
+        lines.push("Paused — deployment scaled to 0")
       else if (root.unknown)
         lines.push("no apiserver answered — control hidden until one does")
       else

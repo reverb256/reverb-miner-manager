@@ -514,7 +514,7 @@ Item {
 
   Timer {
     id: settleTimer
-    interval: 700
+    interval: 100
     repeat: false
     onTriggered: root.refresh()
   }

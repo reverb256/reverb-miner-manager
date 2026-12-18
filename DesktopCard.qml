@@ -38,18 +38,24 @@ Item {
   readonly property color accent: Commons.Color.accent
   readonly property bool ready: !!root.fleet && root.fleet.initialized
   readonly property var hyprMonitor: root.targetScreen ? Hyprland.monitorFor(root.targetScreen) : null
-  readonly property bool isPrimaryScreen: {
+  // Prefer the HDMI/Samsung display; fall back to the leftmost monitor when
+  // no HDMI or Samsung output is connected so the card never disappears.
+  readonly property bool isTargetScreen: {
     if (!root.targetScreen) return false
     var screens = Quickshell.screens || []
     var mine = root.hyprMonitor
     if (!mine) return screens.length > 0 && screens[0] === root.targetScreen
+    var target = null
     var best = null
     for (var i = 0; i < screens.length; i++) {
       var monitor = Hyprland.monitorFor(screens[i])
       if (!monitor) continue
+      var label = String(monitor.name || "") + " " + String(monitor.make || "") + " " + String(monitor.description || "")
+      if (!target && (/^HDMI/i.test(String(monitor.name || "")) || /samsung/i.test(label))) target = monitor
       if (!best || monitor.x < best.x || (monitor.x === best.x && monitor.y < best.y)) best = monitor
     }
-    return best ? best.name === mine.name : screens[0] === root.targetScreen
+    var chosen = target || best
+    return chosen ? chosen.name === mine.name : screens[0] === root.targetScreen
   }
   property int clockTick: 0
 
@@ -209,7 +215,7 @@ Item {
     id: window
 
     screen: root.targetScreen
-    visible: root.cardEnabled && !!root.targetScreen && root.isPrimaryScreen
+    visible: root.cardEnabled && !!root.targetScreen && root.isTargetScreen
     color: "transparent"
     anchors { top: true; bottom: true; left: true; right: true }
     mask: Region { item: card }
@@ -228,10 +234,9 @@ Item {
 
       width: Style.space(480)
       height: Math.min(window.maxCardHeight, column.implicitHeight + window.cardPadding * 2)
-      anchors.right: parent.right
-      anchors.bottom: parent.bottom
-      anchors.rightMargin: window.edgeMargin
-      anchors.bottomMargin: window.edgeMargin
+      anchors.left: parent.left
+      anchors.leftMargin: window.edgeMargin
+      anchors.verticalCenter: parent.verticalCenter
       radius: Style.cornerRadius + Style.space(10)
       color: Commons.Color.menu.background
       gradient: Gradient {

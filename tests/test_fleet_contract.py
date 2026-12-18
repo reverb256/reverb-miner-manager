@@ -35,6 +35,7 @@ CANONICAL_MINERS = {
     "forge": [
         ("peakminer-forge-4060-0", 21550),
         ("peakminer-forge-4060-1", 21552),
+        ("peakminer-forge-3060ti", 21553),
     ],
     "sentry": [
         ("peakminer-sentry-4060-0", 21555),

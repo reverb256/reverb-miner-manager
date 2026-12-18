@@ -10,12 +10,17 @@ definition, and runs the ONE allowed control path:
 
   * k3s miners (every Linux miner): pause/resume go through the
     miner-pause-broker (mining-k8s gpu-scheduling chart), never kubectl scale.
-    stop  = POST /hold    {"gpu", "actor": "omarchy-panel", "reason"}
+    stop/pause = POST /hold   {"gpu", "actor": "omarchy-panel", "reason",
+                               "mode": "hold"} (pauses the miner; keeps a
+                               holdPreservesResident card's model resident)
+    evict = POST /hold        {"gpu", "actor": "omarchy-panel", "reason":
+                               "panel-evict", "mode": "evict"} (also scales the
+                               resident to 0 for extra RAM/VRAM)
     start = POST /start   {"gpu", "actor": "omarchy-panel"}
                               (actor-scoped: resumes only a pause this actor
                                owns and defers to another actor's hold; use
                                force-release for a genuine override)
-    holds = GET  /holds   (lists all active holds: actor, reason, timestamps)
+    holds = GET  /holds   (lists all active holds: mode, actor, reason, timestamps)
     force-release = POST /force-release {"gpu", "actor", "reason"}
                               (unconditional override: clears ANY hold,
                                including one owned by another actor)

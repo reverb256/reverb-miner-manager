@@ -316,6 +316,28 @@ and `reconcile.py --contract --json`) from the live plugin checkout
 (`~/.config/omarchy/plugins/io.github.reverb256.miners`) and sends a drift
 report only when the answer changes.
 
+### Debugging the panel and broker
+
+- `./miner-control holds <host> <unit>` prints active broker holds as JSON
+  (`hold_mode`, actor, reason, expiry); `./miner-control status <host> <unit>`
+  reads the Deployment without changing it.
+- `python3 reconcile.py --json` checks live Deployments against `fleet.py`;
+  `python3 reconcile.py --contract --json` checks the broker registry against
+  `fleet.py` and the FleetApplication namespaces (exit `0` clean, `1` drift,
+  `2` unknown).
+- Broker API (`:21570`): `/status` includes per-GPU `hold.mode`,
+  `hold.evicts_resident`, `deferred` and `error`; `/holds` lists active holds;
+  `/metrics` exports `miner_pause_panel_hold`,
+  `miner_pause_scheduler_hold_evicts_resident`,
+  `miner_pause_scheduler_hold_remaining_seconds` and
+  `miner_pause_scheduler_resident_evicted`; `/audit?limit=50&gpu=<gpu>` shows
+  transitions (`hold` events include `mode`).
+- A 409 from `/start` with `deferred` is a pending resume, not a bare panel
+  error: read `deferred`/`error` from the response. `renderer queue unknown`
+  means `rendererNamespace` disagrees with the Deployment namespace and the
+  contract check flags it. Use the panel or `miner-control`; never `kubectl
+  scale` or lease deletion as a fix.
+
 ### Polling budget
 
 Miners refresh every `refreshIntervalSec` (default 10 s; broker-first via

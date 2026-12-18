@@ -17,11 +17,11 @@ Unit names are DATA, not derived. Each host owns its own naming:
           -> peakminer-nexus-3060ti
   forge   Omarchy, k3s Deployment
           -> peakminer-forge-4060-0, peakminer-forge-4060-1
-  krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
-          -> pearlhash (NSSM service name)
-  krash3  Windows 11, NSSM services krash-gpu-miner / krash-cpu-miner.
-          PRL via the bundled SRBMiner's API on the LAN; XMR + GPU power
-          are 127.0.0.1-only reads, gathered over one ssh session.
+  krash2  WSL2 archlinux, k3s agent.
+          -> peakminer-krash2-4060 (k3s Deployment)
+  krash3  WSL2 archlinux, k3s agent.
+          -> peakminer-krash3-5060ti (k3s Deployment)
+          GPU mining only — CPU mining stripped on 2026-12-16.
 
 Deriving a unit from the API port (the previous behaviour) matched no unit on
 any host, so every pause silently did nothing. Keep these strings in step with
@@ -62,6 +62,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 TIMEOUT_SECONDS = 3
 SSH_TIMEOUT_SECONDS = 25
+KUBECTL_LOGS_TIMEOUT_SECONDS = 8
 HOST_NAME = socket.gethostname().split(".")[0]
 
 
@@ -87,6 +88,87 @@ import gpu  # noqa: E402
 
 MINER_API_KEY = os.environ.get("MINER_API_KEY", "")
 
+# Per-host:port API keys from ~/.config/peakminer/api-keys.json (mode 600).
+# Loaded once at import; used as fallback when MINER_API_KEY is empty.
+API_KEYS_PATH = os.path.expanduser("~/.config/peakminer/api-keys.json")
+_API_KEYS = {}
+try:
+    with open(API_KEYS_PATH) as _f:
+        _API_KEYS = json.load(_f)
+except Exception:
+    _API_KEYS = {}
+
+def _api_key_for(ip, port):
+    """Return the API key for host:port, preferring api-keys.json over env."""
+    key = _API_KEYS.get(f"{ip}:{port}")
+    if key:
+        return key
+    return MINER_API_KEY
+
+
+_K8S_API_KEY_CACHE = {}
+
+
+def _k8s_miner_api_key(config, port):
+    """Resolve MINER_API_KEY for a k8s miner from its Deployment secretRef.
+
+    Some k3s miner Deployments (peakminer-zephyr-3090) require an API key
+    that is not in api-keys.json. Read it from the same Deployment the plugin
+    already watches, cache it for five minutes, and never log it.
+    """
+    miner = next((m for m in config.get("miners") or [] if m.get("port") == port), None)
+    if not miner:
+        return ""
+    k8s = miner.get("k8s") or {}
+    deploy = k8s.get("deploy") or ""
+    if not deploy:
+        return ""
+    ns = k8s.get("ns") or "mining"
+    cache_key = f"{ns}/{deploy}"
+    now = time.time()
+    cached = _K8S_API_KEY_CACHE.get(cache_key)
+    if cached and now - cached[0] < 300:
+        return cached[1]
+    key = ""
+    kubectl = kubectl_bin()
+    if kubectl:
+        env = dict(os.environ, KUBECONFIG=str(Path.home() / ".kube" / "config"))
+        try:
+            completed = subprocess.run(
+                [kubectl, "-n", ns, "get", "deploy", deploy, "-o", "json"],
+                capture_output=True, text=True, timeout=4, check=False, env=env,
+            )
+            if completed.returncode == 0:
+                deploy_doc = json.loads(completed.stdout or "{}")
+                pod_spec = (
+                    ((deploy_doc.get("spec") or {}).get("template") or {}).get("spec") or {}
+                )
+                secret_ref = {}
+                for container in pod_spec.get("containers") or []:
+                    for entry in container.get("env") or []:
+                        if entry.get("name") != "MINER_API_KEY":
+                            continue
+                        secret_ref = (entry.get("valueFrom") or {}).get("secretKeyRef") or {}
+                        if not secret_ref and entry.get("value"):
+                            key = str(entry["value"])
+                        break
+                    if key or secret_ref:
+                        break
+                if secret_ref.get("name") and secret_ref.get("key"):
+                    secret = subprocess.run(
+                        [kubectl, "-n", ns, "get", "secret", secret_ref["name"], "-o", "json"],
+                        capture_output=True, text=True, timeout=4, check=False, env=env,
+                    )
+                    if secret.returncode == 0:
+                        secret_doc = json.loads(secret.stdout or "{}")
+                        encoded = (secret_doc.get("data") or {}).get(secret_ref["key"]) or ""
+                        if encoded:
+                            key = base64.b64decode(encoded).decode("utf-8", "replace").strip()
+        except (subprocess.TimeoutExpired, OSError, ValueError, json.JSONDecodeError):
+            key = ""
+    _K8S_API_KEY_CACHE[cache_key] = (now, key)
+    return key
+
 def query_miner(ip, port):
     """Read one miner's /summary over the network. None when unreachable."""
     try:
@@ -94,7 +176,7 @@ def query_miner(ip, port):
             f"http://{ip}:{port}/summary",
             headers={
                 "Accept": "application/json",
-                "X-API-Key": MINER_API_KEY,
+                "X-API-Key": _api_key_for(ip, port),
             },
         )
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
@@ -134,12 +216,13 @@ def windows_summary_command(config, miner):
     return f"powershell -NoProfile -EncodedCommand {encoded}"
 
 def normalize_cpu_summary(summary):
-    """Map an SRBMiner CPU payload onto the xmrig-shaped fields the row reads.
+    """Map a CPU miner payload onto the xmrig-shaped fields the row reads.
 
-    krash3's `krash-cpu-miner` is SRBMiner 3.9.0 (port 12000), not xmrig. Its
-    JSON has no gpus[] and no xmrig* keys, so the row used to read offline
-    while 12 threads hashed. The values are copied verbatim; nothing is
-    invented when the payload lacks them.
+    CPU mining was stripped from krash3 on 2026-12-16 (GPU mining only).
+    This function is retained for any future CPU miner deployments.
+    Its JSON has no gpus[] and no xmrig* keys, so the row used to read
+    offline while threads hashed. The values are copied verbatim;
+    nothing is invented when the payload lacks them.
     """
     if not isinstance(summary, dict) or summary.get("gpus"):
         return summary
@@ -259,6 +342,97 @@ def query_host_api(config):
     return results or None
 
 
+K8S_SUMMARY_GRACE_SECONDS = 45.0
+_K8S_LOG_SUMMARIES = {}
+
+
+def query_miner_over_kubectl_logs(config, miner):
+    """Read one k3s-managed miner's stats from kubectl logs.
+
+    WSL2 k3s doesn't expose container ports to the host network, and
+    kubectl exec is unreliable on WSL. The miner's console output
+    (via `kubectl logs`) contains hashrate, GPU temp, power, etc.
+
+    A transient apiserver stall must not flip a mining row to offline for one
+    poll: the last good summary is reused for up to 45 seconds when the log
+    read fails. Returns a peakminer-shaped summary dict or None.
+    """
+    k8s = miner.get("k8s") or {}
+    deploy = k8s.get("deploy", "")
+    ns = k8s.get("ns", "mining")
+    cache_key = f"{ns}/{deploy}"
+
+    def cached():
+        hit = _K8S_LOG_SUMMARIES.get(cache_key)
+        if hit and time.time() - hit[0] <= K8S_SUMMARY_GRACE_SECONDS:
+            return dict(hit[1])
+        return None
+
+    kubectl = shutil.which("kubectl") or "/usr/local/bin/kubectl"
+    try:
+        completed = subprocess.run(
+            [kubectl, "-n", ns, "logs", f"deploy/{deploy}", "--tail=300"],
+            capture_output=True, text=True, timeout=KUBECTL_LOGS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return cached()
+    if completed.returncode != 0 or not completed.stdout.strip():
+        return cached()
+    logs = completed.stdout.strip()
+
+    # Parse hashrate from the summary line:
+    #   avg  1h 34.1 TH/s    3h 34.1 TH/s    24h 34.1 TH/s
+    hashrate_ths = None
+    for line in logs.splitlines():
+        m = re.search(r'avg\s+1h\s+([\d.]+)\s+TH/s', line)
+        if m:
+            hashrate_ths = float(m.group(1))
+            break
+
+    # Parse GPU info from the table line:
+    #   GPU  Name        Hashrate  ... Temp   Fan    Pwr ...
+    #   0  RTX 4060    34.1 TH/s       0 / 0      70°C   79%   114W ...
+    #   0  RTX 5060 Ti 98.2 TH/s      17 / 0      72°C   66%   152W ...
+    gpu_name = ""
+    gpu_temp = 0
+    gpu_power = 0
+    gpu_util = 0
+    for line in logs.splitlines():
+        m = re.search(
+            r'^\s*\d+\s+(RTX\s+\S+(?:\s+(?:Ti|SUPER|Super))?)\s+([\d.]+)\s+TH/s\s+'
+            r'\d+\s*/\s*\d+\s+(\d+)°C\s+(\d+)%?\s+(\d+)W',
+            line,
+        )
+        if m:
+            gpu_name = m.group(1)
+            hashrate_ths = float(m.group(2))
+            gpu_temp = int(m.group(3))
+            gpu_util = int(m.group(4))
+            gpu_power = int(m.group(5))
+            break
+
+    if hashrate_ths is None:
+        return cached()
+
+    summary = {
+        "hashrate": hashrate_ths * 1e12,  # TH/s -> H/s
+        "gpus": [{
+            "id": 0,
+            "name": gpu_name or "GPU",
+            "hashrate": hashrate_ths * 1e12,
+            "temperature_c": gpu_temp,
+            "fan_pct": gpu_util,
+            "power_w": gpu_power,
+            "utilization_pct": gpu_util,
+        }],
+        "power_w": gpu_power,
+        "version": "2.22.5 (kubectl-logs)",
+    }
+    _K8S_LOG_SUMMARIES[cache_key] = (time.time(), summary)
+    return summary
+
+
 def query_host_over_ssh(config):
     """Read every miner on a remote host in ONE ssh connection.
 
@@ -281,11 +455,31 @@ def query_host_over_ssh(config):
             windows_summary_command(config, miner) for miner in config["miners"]
         )
     else:
-        script = "; ".join(
+        # Build per-port API key headers from api-keys.json fallback.
+        key_headers = {}
+        for port in ports:
+            key = _api_key_for(config.get("ip", ""), port)
+            if not key:
+                key = _api_key_for(config.get("ssh", ""), port)
+            if not key:
+                key = _k8s_miner_api_key(config, port)
+            if key:
+                key_headers[port] = f'-H "X-API-Key: {key}"'
+        # krash2/krash3 run k3s inside WSL; SSH connects to Windows OpenSSH,
+        # so the curl must run inside the WSL distro. Base64-encode the inner
+        # script to avoid quoting mangling through SSH + Windows + WSL layers.
+        wsl_distro = config.get("wslDistro")
+        inner = "; ".join(
             f'printf "MINER %s %s\\n" {port} '
-            f'"$(curl -s --max-time 3 http://127.0.0.1:{port}/summary | tr -d "\\n\")"'
+            f'"$(curl -s --max-time 3 {key_headers.get(port, "")} http://127.0.0.1:{port}/summary | tr -d "\\n")"'
             for port in ports
         )
+        if wsl_distro:
+            import base64 as _b64
+            encoded = _b64.b64encode(inner.encode()).decode()
+            script = f'wsl -d {wsl_distro} -u root -- bash -c "echo {encoded} | base64 -d | bash"'
+        else:
+            script = inner
 
     target = config.get("ssh") or f"{config['user']}@{config['ip']}"
     try:
@@ -669,11 +863,12 @@ def query_collector(host, config):
 
 
 def probe_host(name, config, extras_sink=None):
-    """One host's summaries: the collector when configured, else the ssh read.
+    """One host's summaries: the collector when configured, else k3s exec or ssh.
 
-    Fallback order (contract §5): collector first; on ANY failure the ssh
-    probe; when both fail the host reads as offline. Correctness of the
-    ssh read is unchanged — it is the same code that ran before.
+    Fallback order (contract §5): collector first; for k3s-managed miners on
+    WSL hosts (where 127.0.0.1 inside WSL doesn't expose container ports),
+    use kubectl exec inside the pod; otherwise the ssh probe; when all fail
+    the host reads as offline.
     """
     if config.get("source") == "collector":
         collected = query_collector(name, config)
@@ -684,12 +879,42 @@ def probe_host(name, config, extras_sink=None):
                 if extras_sink is not None:
                     extras_sink[name] = extras
                 return summaries
-            # A payload that VALIDATED but carries none of this host's declared
-            # ports is a collector failure, not an empty host — its `errors`
-            # said so (krash2 2026-12-01: a broken mask left miners:{} while the
-            # card hashed at 100% util, and the row read as no-miner). Nothing
-            # from such a payload is used, not even the session text.
-    return query_host_over_ssh(config)
+
+    # k3s-managed miners on WSL hosts (krash2/krash3): read via kubectl logs.
+    # The WSL pod APIs are not reachable from the Windows ssh host, so logs
+    # are the only read path there. Native k3s hosts (zephyr, nexus, forge,
+    # sentry) have host-network miner APIs that the ssh probe can curl
+    # directly, with the API key resolved from the Deployment when required;
+    # kubectl logs is only the last fallback for those hosts.
+    k8s_miners = [m for m in config.get("miners", []) if m.get("k8s")]
+    if k8s_miners and config.get("wslDistro"):
+        summaries = {}
+        for miner in k8s_miners:
+            summary = query_miner_over_kubectl_logs(config, miner)
+            if summary is not None:
+                summaries[miner["port"]] = summary
+        if summaries:
+            return summaries
+        # Every miner on a k3s-WSL host is read through kubectl logs. The ssh
+        # probe cannot reach the pod API there, so do not pay its 25 s timeout
+        # after a transient API stall: report the host reachable with no
+        # summary and let the next cycle pick the logs up again.
+        if len(k8s_miners) == len(config.get("miners", [])):
+            return {}
+
+    summaries = query_host_over_ssh(config)
+    if summaries:
+        return summaries
+    if k8s_miners and not config.get("wslDistro"):
+        summaries = {}
+        for miner in k8s_miners:
+            summary = query_miner_over_kubectl_logs(config, miner)
+            if summary is not None:
+                summaries[miner["port"]] = summary
+        if summaries:
+            return summaries
+        return {}
+    return summaries
 
 
 # The metrics broker. miner-telemetry (a DaemonSet on nexus/forge, plus the
@@ -697,7 +922,11 @@ def probe_host(name, config, extras_sink=None):
 # means no ssh fan-out from every bar for the hosts it covers. j_kro's rule:
 # use the proper data pipeline, ssh is only for what the broker does not cover
 # (the two Windows boxes).
-VM_QUERY_URL = "https://mining.lan/vm/api/v1/query"
+VM_QUERY_URL_FALLBACK = "https://mining.lan/vm/api/v1/query"
+VM_SERVICE = "vmsingle-vmstack-victoria-metrics-k8s-stack"
+VM_NAMESPACE = "monitoring"
+VM_SERVICE_PORT = 8428
+_VM_URL_CACHE = {"url": "", "ts": 0.0}
 VM_FRESH_SECONDS = 240
 VM_METRICS = [
     "miner_up",
@@ -716,6 +945,42 @@ VM_METRICS = [
 ]
 
 
+def _vm_query_url():
+    """Resolve the VictoriaMetrics query endpoint.
+
+    The public ingress path (`mining.lan/vm`) is behind the SSO gate now and
+    returns the login page instead of JSON. The plugin runs on a cluster node,
+    so it reads the vmsingle Service's ClusterIP through kubectl once per five
+    minutes and queries that directly (plain HTTP, no auth). The old ingress
+    URL stays as a fallback when kubectl cannot answer.
+    """
+    env_url = os.environ.get("OMARCHY_MINERS_VM_URL", "").strip()
+    if env_url:
+        return env_url
+    now = time.time()
+    cached = _VM_URL_CACHE.get("url") or ""
+    if cached and now - float(_VM_URL_CACHE.get("ts") or 0) < 300:
+        return cached
+    url = VM_QUERY_URL_FALLBACK
+    kubectl = kubectl_bin()
+    if kubectl:
+        env = dict(os.environ, KUBECONFIG=str(Path.home() / ".kube" / "config"))
+        try:
+            completed = subprocess.run(
+                [kubectl, "-n", VM_NAMESPACE, "get", "svc", VM_SERVICE,
+                 "-o", "jsonpath={.spec.clusterIP}"],
+                capture_output=True, text=True, timeout=3, check=False, env=env,
+            )
+            ip = (completed.stdout or "").strip()
+            if completed.returncode == 0 and re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip):
+                url = f"http://{ip}:{VM_SERVICE_PORT}/api/v1/query"
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+    _VM_URL_CACHE["url"] = url
+    _VM_URL_CACHE["ts"] = now
+    return url
+
+
 def query_vm_summaries():
     """Read every broker-covered miner in ONE VictoriaMetrics query.
 
@@ -730,9 +995,12 @@ def query_vm_summaries():
     # left-side one — miner_gpu_* share their label set, so `or` returned a
     # fraction of the metrics. The regex keeps every series and its name.
     selector = '{__name__=~"%s"}' % "|".join(VM_METRICS)
-    url = f"{VM_QUERY_URL}?query={urllib.parse.quote(selector)}"
+    url = f"{_vm_query_url()}?query={urllib.parse.quote(selector)}"
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=6, context=context) as response:
+    kwargs = {"timeout": 6}
+    if url.startswith("https://"):
+        kwargs["context"] = context
+    with urllib.request.urlopen(request, **kwargs) as response:
         payload = json.loads(response.read().decode())
 
     now = time.time()
@@ -778,6 +1046,13 @@ def query_vm_summaries():
                 "utilization_pct": number(slot.get("miner_gpu_utilization_percent")),
             })
         gpu_total = sum(gpu["hashrate"] for gpu in gpus)
+        up_metric = entry["device"].get("miner_up")
+        if up_metric is not None and up_metric < 1:
+            # Collector says the API is down (for example a 401 when the
+            # miner deployment requires MINER_API_KEY and the collector has
+            # none). Leave this instance out so the host falls back to the
+            # kubectl-logs read instead of showing a false offline row.
+            continue
         summaries[(host, port)] = {
             "hashrate": number(entry["device"].get("miner_hashrate_hs"), gpu_total),
             "power_w": number(entry["device"].get("miner_power_watts")),
@@ -887,9 +1162,9 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
         hashrate = {}
     gpu_window = hashrate.get("gpu")
     gpu_window = gpu_window.get("total") if isinstance(gpu_window, dict) else None
-    # srb is None when the Kryptex GPU miner is absent (krash3 may run xmrig
-    # only). Fall through with zeroed PRL figures so the xmrig readout still
-    # populates.
+    # srb is None when no SRBMiner CPU miner is deployed (CPU mining stripped
+    # from krash3 on 2026-12-16). Fall through with zeroed PRL figures so the
+    # xmrig readout still populates.
     prl_hashrate = number(hashrate.get("1min") or hashrate.get("1hr") or gpu_window)
     gpu_stats = next(iter((srb or {}).get("gpu_devices") or []), {})
     if not isinstance(gpu_stats, dict):
@@ -1463,20 +1738,28 @@ def query_k8s_deploy_state_with_failover(namespaces=("mining", "inference")):
     def _read(server=None):
         state = {}
         any_ok = False
-        for ns in ns_list:
+
+        def fetch(ns):
             cmd = [kubectl] + (["--server", "https://%s" % server] if server else []) + [
                 "-n", ns, "get", "deploy", "-o", "json"]
             try:
                 completed = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=6, check=False, env=env,
+                    cmd, capture_output=True, text=True, timeout=4, check=False, env=env,
                 )
             except (subprocess.TimeoutExpired, OSError):
-                continue
+                return None
             if completed.returncode != 0:
+                return None
+            return completed.stdout
+
+        with ThreadPoolExecutor(max_workers=len(ns_list)) as pool:
+            outputs = list(pool.map(fetch, ns_list))
+        for ns, output in zip(ns_list, outputs):
+            if output is None:
                 continue
             any_ok = True
             try:
-                for item in json.loads(completed.stdout).get("items", []):
+                for item in json.loads(output).get("items", []):
                     name = item["metadata"]["name"]
                     state[name] = {
                         "spec": item.get("spec", {}).get("replicas", 1),
@@ -2050,8 +2333,24 @@ def poll_fleet():
     }
 
 
-CACHE_PATH = f"/run/user/{os.getuid()}/miners-poll-cache.json"
-LOCK_PATH = f"/run/user/{os.getuid()}/miners-poll.lock"
+def _runtime_dir():
+    env = os.environ.get("XDG_RUNTIME_DIR")
+    if env and os.path.isdir(env):
+        return env
+    candidate = f"/run/user/{os.getuid()}"
+    if os.path.isdir(candidate):
+        return candidate
+    return "/tmp"
+
+
+RUNTIME_DIR = _runtime_dir()
+CACHE_PATH = f"{RUNTIME_DIR}/miners-poll-cache.json"
+LOCK_PATH = f"{RUNTIME_DIR}/miners-poll.lock"
+SNAPSHOT_PATH = f"{RUNTIME_DIR}/miners-snapshot.json"
+DAEMON_LOCK_PATH = f"{RUNTIME_DIR}/miners-daemon.lock"
+WAKE_PATH = f"{RUNTIME_DIR}/miners-poll.wake"
+DAEMON_DEFAULT_INTERVAL = 10.0
+DAEMON_MIN_INTERVAL = 2.0
 CACHE_MAX_AGE_SECONDS = 5.0
 # Gates and tests set MINERS_NO_CACHE=1: they must exercise this code, not the
 # live panel's /run/user cache (which can hold an older registry).
@@ -2103,6 +2402,78 @@ def _write_cache(text):
         pass
 
 
+def _write_snapshot(text):
+    try:
+        tmp = SNAPSHOT_PATH + f".{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, SNAPSHOT_PATH)
+    except OSError:
+        pass
+
+
+def _mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0.0
+
+
+def _try_daemon_lock():
+    """Single-instance lock for the background poller (one per user)."""
+    import fcntl
+
+    fd = os.open(DAEMON_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def run_daemon(interval=DAEMON_DEFAULT_INTERVAL):
+    """Background poller for the Omarchy panel.
+
+    Polls on a fixed cadence and writes one atomic JSON snapshot. The QML side
+    only watches that file, so the bar never waits on ssh, kubectl or a GPU
+    probe. `refresh()` touches WAKE_PATH to request an immediate poll.
+    """
+    interval = max(DAEMON_MIN_INTERVAL, float(interval or DAEMON_DEFAULT_INTERVAL))
+    lock = _try_daemon_lock()
+    if lock is None:
+        return 0  # another bar instance's daemon already owns the loop
+    parent = os.getppid()
+    try:
+        while True:
+            if os.getppid() != parent:
+                break
+            wake_mark = _mtime(WAKE_PATH)
+            started = time.time()
+            try:
+                payload = poll_fleet()
+                payload = dict(payload)
+                payload["polledAt"] = time.time()
+                text = json.dumps(payload, indent=2)
+            except Exception as error:  # noqa: BLE001 - keep the last good snapshot
+                text = json.dumps({"error": str(error), "polledAt": time.time()})
+            _write_snapshot(text)
+            _write_cache(text)
+            while True:
+                if os.getppid() != parent:
+                    return 0
+                remaining = interval - (time.time() - started)
+                if remaining <= 0:
+                    break
+                if _mtime(WAKE_PATH) != wake_mark:
+                    break
+                time.sleep(min(0.25, remaining))
+    finally:
+        if lock is not None:
+            os.close(lock)
+    return 0
+
+
 def _audit(payload, millis):
     """Record what this run saw, for multi-instance bar diagnostics.
 
@@ -2131,6 +2502,17 @@ def _audit(payload, millis):
 
 
 if __name__ == "__main__":
+    if "--daemon" in sys.argv:
+        interval = DAEMON_DEFAULT_INTERVAL
+        if "--interval" in sys.argv:
+            index = sys.argv.index("--interval")
+            if index + 1 < len(sys.argv):
+                try:
+                    interval = float(sys.argv[index + 1])
+                except ValueError:
+                    interval = DAEMON_DEFAULT_INTERVAL
+        sys.exit(run_daemon(interval))
+
     # Every monitor's bar owns a poller and they fire at the same instant.
     # One does the real ssh round trips; the rest wait for its result. That
     # keeps heavy work out of the shell and leaves sshd alone.

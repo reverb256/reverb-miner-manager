@@ -6,18 +6,17 @@ Unit names are DATA, never derived. Each host names its miners its own way:
   zephyr  Omarchy. -> peakminer-zephyr-3060ti, peakminer-zephyr-3090 (k3s Deployments)
   nexus   Omarchy (converted from NixOS). -> peakminer-nexus-3060ti (k3s Deployment)
   forge   Omarchy (reinstalled 2026-09-17). -> peakminer-forge-4060-0, peakminer-forge-4060-1 (k3s Deployments)
-  krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
-          -> pearlhash (NSSM service name)
-          Row data comes from the read-only collector (source=collector,
-          windows-collector-contract.md); the ssh read stays as the fallback.
-          The box is virus-quarantined: collector data is HOSTILE input and
-          poll.py validates it before use. MONITOR-ONLY (control=none).
-  krash3  Windows 11, managed by KrashMinerManager (krash3 SSH alias, user `krash`).
+  krash2  WSL2 archlinux, k3s agent joined to nexus control plane.
+          -> peakminer-krash2-4060 (k3s Deployment, mining-k8s gitops)
+          Row data via kubectl logs (query_miner_over_kubectl_logs) — WSL2 k3s
+          doesn't expose container ports to the host network.
+          BOTH krash boxes log in as `krash` — never j_kro.
+  krash3  WSL2 archlinux, k3s agent joined to nexus control plane.
+          -> peakminer-krash3-5060ti (k3s Deployment, mining-k8s gitops)
+          Row data via kubectl logs (query_miner_over_kubectl_logs).
           BOTH krash boxes log in as `krash` — never j_kro. j_kro is zephyr's
-          account and has no rights on these Windows hosts, so a wrong user
-          here turns every probe and every nssm control verb into a silent
-          auth failure.
-          Monitor-only — there is no unit to control. Data comes from the
+          account and has no rights on these Windows hosts.
+          GPU mining only — CPU mining stripped on 2026-12-16.
           collector first (source=collector), falling back to the ssh read:
           the app's bundled miners — SRBMiner HTTP API for PRL,
           xmrig HTTP API for XMR (127.0.0.1 only; read over ssh), and
@@ -182,27 +181,18 @@ FLEET = _apply_host_overrides({
         # token comes from ~/.config/omarchy/miners-hosts.json (0600)
         "local": False,
         "user": "krash",
-        "platform": "windows",
-        # Read-only collector (windows-collector-contract.md §4/§5). krash2 is
-        # virus-quarantined: its payload is HOSTILE input, validated in poll.py
-        # before use and never interpolated into a shell, a path, or a unit
-        # name. Any collector failure falls back to the ssh probe below.
-        "source": "api",
-        # Collector endpoint: host-specific, from the local overrides file.
-        # Declared so a payload's ports are checked against a known set.
-        # NSSM control over ssh: the collector stays report-only, but the
-        # service itself is addressable through nssm.exe. pearlhash is
-        # NOT_PAUSABLE, so pause/resume map to stop/start (pauseMode).
-        "control": "nssm",
-        "nssmPath": "C:\\ProgramData\\chocolatey\\lib\\NSSM\\tools\\nssm.exe",
-        "pauseMode": "stop",
+        "platform": "linux",
+        # k3s runs inside WSL archlinux distro; SSH connects to Windows OpenSSH,
+        # so commands must be wrapped with `wsl -d archlinux -u root -- ...`.
+        "wslDistro": "archlinux",
+        # Now runs as a k3s Deployment on the WSL k3s agent.
         "miners": [
             {
                 "port": 4069,
-                "unit": "pearlhash",
+                "k8s": {"ns": "mining", "deploy": "peakminer-krash2-4060"},
                 "label": "RTX 4060",
-                "powerLimit": 115,
-                "baseline": {"min": 60, "max": 68},
+                "powerLimit": 105,
+                "baseline": {"min": 56, "max": 64},
             },
         ],
     },
@@ -210,64 +200,19 @@ FLEET = _apply_host_overrides({
         "ssh": "krash3",
         # token comes from ~/.config/omarchy/miners-hosts.json (0600)
         "local": False,
-        # `krash`, not j_kro: this is the Windows account that owns the NSSM
-        # services on both krash hosts (verified with `whoami` -> krash3\krash).
         "user": "krash",
-        "platform": "windows",
-        # KrashMinerManager owns both NSSM services on krash3:
-        # NSSM services `krash-gpu-miner` (peakminer) and `krash-cpu-miner`
-        # (SRBMiner) are controlled by the Krash Miner Manager WPF app and can
-        # also be paused/resumed/started/stopped from this panel over ssh via
-        # `nssm.exe` at C:\peakminer\nssm.exe.
-        "control": "nssm",
-        "kind": "peakminer",
-        "nssmPath": "C:\\peakminer\\nssm.exe",
-        "gpuService": "krash-gpu-miner",
-        "cpuService": "krash-cpu-miner",
-        # Current mining software per slot; the WPF app's software selector
-        # writes to NSSM (miner-control `set` path) and poll.py reports the
-        # active binary from the NSSM config.
-        "software": {
-            "gpu": "peakminer",
-            "cpu": "srbminer",
-        },
-        "softwareOptions": {
-            "gpu": [
-                {"key": "peakminer", "displayName": "peakminer", "binary": "C:\\peakminer\\peakminer.exe"},
-                {"key": "srbminer", "displayName": "SRB Miner", "binary": "C:\\peakminer\\srbminer.exe"},
-            ],
-            "cpu": [
-                {"key": "xmrig", "displayName": "XMRig", "binary": "C:\\peakminer\\xmrig.exe"},
-                {"key": "srbminer", "displayName": "SRB Miner", "binary": "C:\\peakminer\\srbminer.exe"},
-            ],
-        },
-        # Read over the collector first (both miner APIs bind 127.0.0.1), with
-        # the ssh read as the fallback when the collector fails. Until
-        # 2026-12-01 the collector served only the CPU lane, because its mask
-        # broke its own JSON re-check for any body carrying "user"/"wallet";
-        # that is why this profile read over ssh. Fixed host-side, so the
-        # collector is the primary again (and it also carries the session fact).
-        "source": "api",
-        "auxPorts": [12000],
+        "platform": "linux",
+        # k3s runs inside WSL archlinux distro; SSH connects to Windows OpenSSH,
+        # so commands must be wrapped with `wsl -d archlinux -u root -- ...`.
+        "wslDistro": "archlinux",
+        # Now runs as a k3s Deployment on the WSL k3s agent.
         "miners": [
             {
-                # The bundled SRBMiner's API port on the host (the PRL miner).
                 "port": 4069,
-                # NSSM service identity for the GPU miner slot.
-                "unit": "krash-gpu-miner",
+                "k8s": {"ns": "mining", "deploy": "peakminer-krash3-5060ti"},
                 "label": "RTX 5060 Ti",
-                "powerLimit": 145,
+                "powerLimit": 150,
                 "baseline": {"min": 90, "max": 105},
-            },
-            {
-                # CPU: bundled xmrig's API port on the host (127.0.0.1 only,
-                # read over one ssh session together with nvidia-smi).
-                "port": 12000,
-                # NSSM service identity for the CPU miner slot.
-                "unit": "krash-cpu-miner",
-                "label": "CPU",
-                "powerLimit": 0,
-                "baseline": {"min": 0, "max": 0},
             },
         ],
     },
@@ -402,8 +347,9 @@ GPU_FLEET = {
         "ssh": "krash2",
         "local": False,
         "user": "krash",
-        "platform": "windows",
-        "powerFallback": True,
+        "platform": "linux",
+        # k3s agent on WSL2 archlinux. GPU miner runs as k3s Deployment;
+        # row data via kubectl logs (query_miner_over_kubectl_logs).
         "models": [],
         "workloads": [],
     },
@@ -411,9 +357,10 @@ GPU_FLEET = {
         "ssh": "krash3",
         "local": False,
         "user": "krash",  # never j_kro — see the FLEET header
-        "platform": "windows",
-        "powerFallback": True,
-        # Monitor-only (KrashMinerManager): GPU row only.
+        "platform": "linux",
+        # k3s agent on WSL2 archlinux. GPU miner runs as k3s Deployment;
+        # row data via kubectl logs (query_miner_over_kubectl_logs).
+        # GPU mining only — CPU mining stripped on 2026-12-16.
         "models": [],
         "workloads": [],
     },

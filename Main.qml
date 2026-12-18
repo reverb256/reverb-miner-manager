@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.Commons
 import "util/format.js" as Format
 import "Model.js" as Model
 
@@ -69,6 +70,15 @@ Item {
   property bool refreshing: false
   property string lastError: ""
   property real lastUpdatedAt: 0
+  property real pollStartedAt: 0
+  property bool restartingDaemon: false
+
+  // Polling runs in a background daemon (poll.py --daemon) that writes one
+  // atomic JSON snapshot. The bar only watches that file, so ssh/kubectl
+  // slowness can never block QML.
+  readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"
+  readonly property string snapshotPath: runtimeDir + "/miners-snapshot.json"
+  readonly property string wakePath: runtimeDir + "/miners-poll.wake"
 
   // Units with an action in flight, so a row can show progress and refuse a
   // second click without a second process. busyUnits is a plain object, which
@@ -127,12 +137,51 @@ Item {
 
   // ------------------------------------------------------------------ poll
 
-  function refresh() {
-    if (pollProcess.running) return
+  function startDaemon() {
+    if (pollDaemon.running) return
+    pollStartedAt = Date.now()
     refreshing = true
-    pollProcess.command = ["python3", pluginDir + "/poll.py"]
-    pollProcess.running = true
-    pollWatchdog.restart()
+    pollDaemon.command = ["python3", pluginDir + "/poll.py", "--daemon",
+                          "--interval", String(refreshIntervalSec)]
+    pollDaemon.running = true
+  }
+
+  function refresh() {
+    // Ask the daemon to poll now; it wakes within a fraction of a second and
+    // writes the snapshot, which the file watcher applies.
+    refreshing = true
+    wakeProcess.running = false
+    wakeProcess.running = true
+    pollSnapshot.reread()
+  }
+
+  function applySnapshot(text) {
+    if (!text) return
+    var parsed
+    try {
+      parsed = JSON.parse(String(text))
+    } catch (error) {
+      return
+    }
+    var polledAt = Number(parsed && parsed.polledAt || 0)
+    if (polledAt <= 0) return
+    // A snapshot left over from an earlier session is not a reading.
+    if (!initialized && (Date.now() / 1000 - polledAt) > 300) return
+    applyPoll(text)
+  }
+
+  function checkPollHealth() {
+    if (!pollDaemon.running) return
+    var newest = Math.max(lastUpdatedAt, pollStartedAt)
+    var limit = Math.max(45000, refreshIntervalSec * 4000)
+    if (newest > 0 && Date.now() - newest > limit) {
+      restartingDaemon = true
+      pollDaemon.running = false
+      lastError = "The miner poller stalled — restarting"
+      refreshing = true
+      pollDaemonRetry.interval = 2000
+      pollDaemonRetry.restart()
+    }
   }
 
   function applyPoll(text) {
@@ -216,51 +265,58 @@ Item {
     inference = totals.inference || ({})
     vramUsed = Number(totals.vramUsed || 0)
     vramTotal = Number(totals.vramTotal || 0)
-    lastUpdatedAt = Date.now()
+    lastUpdatedAt = parsed.polledAt ? Number(parsed.polledAt) * 1000 : Date.now()
+  }
+
+  WatchedFile {
+    id: pollSnapshot
+    path: root.snapshotPath
+    onTextChanged: root.applySnapshot(pollSnapshot.text)
   }
 
   Process {
-    id: pollProcess
+    id: pollDaemon
     running: false
-
-    stdout: StdioCollector { id: pollStdout; waitForEnd: true }
-    stderr: StdioCollector { id: pollStderr; waitForEnd: true }
+    stderr: StdioCollector { id: pollDaemonStderr; waitForEnd: true }
 
     onExited: function(exitCode) {
-      pollWatchdog.stop()
-      if (exitCode === 0) {
-        root.applyPoll(pollStdout.text)
-        return
+      if (root.restartingDaemon) {
+        root.restartingDaemon = false
+      } else if (exitCode !== 0) {
+        var detail = String(pollDaemonStderr.text || "").replace(/\s+/g, " ").trim()
+        root.lastError = detail !== "" ? detail : "The miner poller exited with code " + exitCode
       }
-      root.refreshing = false
-      root.initialized = true
-      var detail = String(pollStderr.text || "").replace(/\s+/g, " ").trim()
-      root.lastError = detail !== "" ? detail : "The miner poller exited with code " + exitCode
+      // Another bar's daemon can own the single-instance lock: retry quietly.
+      pollDaemonRetry.interval = exitCode === 0 ? 15000 : 2000
+      pollDaemonRetry.restart()
     }
   }
 
-  // A poll that never exits would freeze the panel for good: the refresh guard
-  // skips every later tick while the process still runs. Kill a wedged poll and
-  // let the next tick start a fresh one.
   Timer {
-    id: pollWatchdog
-    interval: 45000
+    id: pollDaemonRetry
+    interval: 2000
     repeat: false
-    onTriggered: {
-      if (pollProcess.running) {
-        pollProcess.running = false
-        root.refreshing = false
-        root.lastError = "The miner poller took too long — retrying"
-      }
-    }
+    onTriggered: root.startDaemon()
   }
 
+  Process {
+    id: wakeProcess
+    running: false
+    command: ["touch", root.wakePath]
+  }
+
+  // Cheap local reread is the floor: inotify on an atomically replaced file
+  // can race, and one small read per second costs nothing beside an ssh probe.
   Timer {
-    interval: root.refreshIntervalSec * 1000
+    id: pollHealthTimer
+    interval: 1000
     running: true
     repeat: true
     triggeredOnStart: true
-    onTriggered: root.refresh()
+    onTriggered: {
+      pollSnapshot.reread()
+      root.checkPollHealth()
+    }
   }
 
   // ---------------------------------------------------------------- revenue
@@ -544,15 +600,16 @@ Item {
     process.running = true
   }
 
-  // Pause/resume: NSSM-controlled hosts (krash3) use nssm pause/continue;
-  // k3s hosts use the broker's hold/start. Both are reached through miner-control
-  // with the "pause"/"resume" actions — miner-control maps them to the right
-  // path per host type.
+  // Pause/resume: k3s-managed miners (krash2, krash3) use the miner-pause-broker
+  // hold/start API via miner-control. miner-control maps "pause"/"resume" to the
+  // right path per host type — broker for k3s miners, NSSM for any remaining
+  // Windows NSSM hosts.
   function pause(miner) { runAction("pause", miner) }
   function resume(miner) { runAction("resume", miner) }
 
   // Switch mining software: `miner-control set <host> <unit> <binary>` writes
-  // the new NSSM Application binary, then starts the service.
+  // the new NSSM Application binary, then starts the service. k3s-managed
+  // miners (krash2, krash3) have no softwareOptions — this is a no-op for them.
   function switchSoftware(miner) {
     if (!miner || !miner.softwareOptions || miner.softwareOptions.length === 0) return
     var options = miner.softwareOptions
@@ -652,5 +709,8 @@ Item {
   function formatPower(value) { return Format.formatPower(value) }
   function formatAgo(timestamp) { return Format.formatAgo(timestamp) }
 
-  Component.onCompleted: refresh()
+  Component.onCompleted: {
+    startDaemon()
+    refresh()
+  }
 }

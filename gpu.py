@@ -877,7 +877,7 @@ def query_k8s():
     def get(*args):
         try:
             completed = subprocess.run(
-                [kubectl, *args], capture_output=True, text=True, timeout=8, check=False, env=env,
+                [kubectl, *args], capture_output=True, text=True, timeout=5, check=False, env=env,
             )
         except (subprocess.TimeoutExpired, OSError):
             return None
@@ -888,9 +888,35 @@ def query_k8s():
         except ValueError:
             return None
 
-    nodes_doc = get("get", "nodes", "-o", "json")
-    pods_doc = get("get", "pods", "-A", "-o", "json")
-    deploys_doc = get("-n", "mining", "get", "deploy", "-o", "json")
+    # GPU workloads live in a handful of namespaces. `get pods -A -o json`
+    # returns several megabytes (4.8 MB on 2026-12-17) and can stall the
+    # poller; ask only the namespaces that can hold GPU workloads, in
+    # parallel, with a short timeout.
+    pod_namespaces = ("mining", "media", "inference")
+    requests = {
+        "nodes": ("get", "nodes", "-o", "json"),
+        "deploys": ("-n", "mining", "get", "deploy", "-o", "json"),
+    }
+    for ns in pod_namespaces:
+        requests["pods:" + ns] = ("-n", ns, "get", "pods", "-o", "json")
+    docs = {}
+    with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+        futures = {pool.submit(get, *args): key for key, args in requests.items()}
+        for future in as_completed(futures):
+            key = futures[future]
+            try:
+                docs[key] = future.result()
+            except Exception:  # noqa: BLE001 - a failed namespace is just empty
+                docs[key] = None
+
+    nodes_doc = docs.get("nodes")
+    deploys_doc = docs.get("deploys")
+    pods_ok = any(docs.get("pods:" + ns) is not None for ns in pod_namespaces)
+    pods_doc = {"items": []}
+    for ns in pod_namespaces:
+        doc = docs.get("pods:" + ns)
+        if isinstance(doc, dict):
+            pods_doc["items"].extend(doc.get("items") or [])
 
     nodes = []
     for node in (nodes_doc or {}).get("items", []):
@@ -944,7 +970,7 @@ def query_k8s():
     for deploy in (deploys_doc or {}).get("items", []):
         deploys[deploy["metadata"]["name"]] = deploy.get("spec", {}).get("replicas", 1)
 
-    ok = nodes_doc is not None or pods_doc is not None
+    ok = nodes_doc is not None or pods_ok
     return {"ok": ok, "nodes": nodes, "pods": pods, "deploys": deploys}
 
 

@@ -595,6 +595,23 @@ Panel {
           fontFamily: root.fontFamily
         }
 
+        // ---- Live host power: CPU package + every GPU on the host ------
+        // Values come from the host sensors (RAPL + nvidia-smi) and are
+        // data-driven, so a different card count needs no QML change.
+        Repeater {
+          model: root.fleet && root.fleet.hostPowers ? root.fleet.hostPowers : []
+
+          PowerStrip {
+            required property var modelData
+
+            width: column.width
+            title: String(modelData.title || "")
+            entries: modelData.entries || []
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+        }
+
           // ---- Errors (poller failure or a control that did not take) -----
         // One banner for both failure modes: a stale poll or a rejected pause/
         // resume. The banner shows the newest message first so the reader sees

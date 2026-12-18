@@ -30,6 +30,10 @@ existing installs and pins keep working.
 - **Summary strip** under the hero: fleet TH/s, the miner counts
   (ok / paused / down — `down` and a stale poll turn urgent), and the age of
   the newest poll.
+- **Live power strip**: CPU package power (RAPL/powercap) plus each host
+  GPU's reported draw and their sum, read live on every poll. Enabled per
+  host with `cpuPower: true` in `GPU_FLEET` (currently zephyr), so card
+  count and power-limit mode changes show up without a plugin change.
 - **Exceptions first**: rows are ordered so miners that are not mining and
   cards breaching a threshold sit at the top, then by host. The order is a
   total sort, so an unchanged poll never reshuffles the rows.

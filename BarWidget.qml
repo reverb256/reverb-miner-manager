@@ -151,6 +151,13 @@ BarWidget {
         run += "  ·  " + fleetData.inferenceTokensIn + " tok in / " + fleetData.inferenceTokensOut + " out"
       lines.push("Inference  " + run)
     }
+    for (var hp = 0; hp < fleetData.hostPowers.length; hp++) {
+      var hostPower = fleetData.hostPowers[hp]
+      var powerParts = []
+      for (var pe = 0; pe < hostPower.entries.length; pe++)
+        powerParts.push(hostPower.entries[pe].label + " " + hostPower.entries[pe].value)
+      lines.push(hostPower.title + "  " + powerParts.join("  ·  "))
+    }
     for (var a = 0; a < fleetData.gpuAlertList.length && a < 3; a++)
       lines.push("! " + fleetData.gpuAlertList[a])
     for (var i = 0; i < fleetData.miners.length; i++) {

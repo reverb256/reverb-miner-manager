@@ -4,6 +4,7 @@
 Companion to poll.py: this module observes, it never controls. It probes:
 
   * GPUs      nvidia-smi (Linux and Windows) + amdgpu sysfs readings (Linux)
+              + CPU package power (RAPL/powercap) where cpuPower is enabled
   * workloads LLM endpoints (llama.cpp / llama-swap / LM Studio / ollama),
               ComfyUI /queue, voice-models /health, the yue2 deployment, and
               Jellyfin transcodes (jellyfin-ffmpeg process count on the host)
@@ -173,6 +174,55 @@ def _linux_script(config, include_models):
         '  echo "$(basename "$card")|$pci|$busy|$vu|$vt|$temp|$pwr|$pwm"\n'
         'done 2>/dev/null'
     )
+
+    # ---- CPU package power (RAPL/powercap; optional, read-only) ----
+    if config.get("cpuPower"):
+        parts.append('echo "@SECT:CPUPOWER"')
+        parts.append(
+            "python3 - <<'PY' 2>/dev/null\n"
+            "import glob, subprocess, time\n"
+            "paths = sorted(glob.glob('/sys/class/powercap/intel-rapl:*/energy_uj'))\n"
+            "chosen = None\n"
+            "for path in paths:\n"
+            "    try:\n"
+            "        name = open(path.rsplit('/', 1)[0] + '/name').read().strip()\n"
+            "    except OSError:\n"
+            "        name = ''\n"
+            "    if name == 'package-0':\n"
+            "        chosen = path\n"
+            "        break\n"
+            "if chosen is None and paths:\n"
+            "    chosen = paths[0]\n"
+            "def read_energy(path):\n"
+            "    for cmd in (['cat', path], ['sudo', '-n', 'cat', path]):\n"
+            "        try:\n"
+            "            result = subprocess.run(cmd, capture_output=True, text=True, timeout=2)\n"
+            "        except (OSError, subprocess.SubprocessError):\n"
+            "            continue\n"
+            "        if result.returncode == 0 and result.stdout.strip().isdigit():\n"
+            "            return int(result.stdout.strip())\n"
+            "    return None\n"
+            "if chosen:\n"
+            "    before = read_energy(chosen)\n"
+            "    started = time.monotonic()\n"
+            "    if before is not None:\n"
+            "        time.sleep(0.4)\n"
+            "        after = read_energy(chosen)\n"
+            "        elapsed = time.monotonic() - started\n"
+            "        if after is not None and elapsed > 0:\n"
+            "            maximum = 0\n"
+            "            try:\n"
+            "                maximum = int(open(chosen.rsplit('/', 1)[0] + '/max_energy_range_uj').read().strip())\n"
+            "            except (OSError, ValueError):\n"
+            "                pass\n"
+            "            delta = after - before\n"
+            "            if delta < 0 and maximum > 0:\n"
+            "                delta += maximum\n"
+            "            watts = delta / 1000000.0 / elapsed\n"
+            "            if 0 <= watts <= 1500:\n"
+            "                print(round(watts, 1))\n"
+            "PY"
+        )
 
     # ---- transcode count (the media host) ----
     if config.get("transcodes"):
@@ -516,6 +566,15 @@ def parse_power_samples(text):
             if value is not None:
                 powers.append(value)
     return powers
+
+
+def parse_cpu_power(lines):
+    """RAPL CPU package power in watts from the CPUPOWER section."""
+    for line in lines or []:
+        value = number(str(line).strip())
+        if value is not None and 0 <= value <= 1500:
+            return round(value, 1)
+    return None
 
 
 def parse_amd(lines, host, config):
@@ -1189,6 +1248,8 @@ def _probe_all(include_models, k8s):
         gpu_hosts[name] = {"reachable": bool(reachable), "local": is_local(name, config)}
         if not reachable or sections is None:
             continue
+        if config.get("cpuPower"):
+            gpu_hosts[name]["cpuPower"] = parse_cpu_power(sections.get("CPUPOWER"))
         # llama-swap slots need the model ids from the first pass.
         _add_llama_swap_slots(name, config, sections)
         if config.get("platform") != "windows":

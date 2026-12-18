@@ -35,6 +35,8 @@ Item {
   // GPU fleet view (read-only; produced by gpu.py, cached ~20 s there).
   property var gpus: []
   property var gpuHosts: ({})
+  // Live host power views: CPU package draw plus each host GPU's draw.
+  property var hostPowers: []
   property var llmWorkloads: []
   property var imageAudioWorkloads: []
   property var transcodeWorkloads: []
@@ -194,6 +196,25 @@ Item {
     }
     gpus = gpuRecords
     gpuHosts = parsed.gpuHosts || ({})
+    var powerViews = []
+    var hostKeys = Object.keys(gpuHosts).sort()
+    for (var h = 0; h < hostKeys.length; h++) {
+      var hostName = hostKeys[h]
+      var hostInfo = gpuHosts[hostName] || ({})
+      if (hostInfo.cpuPower === undefined) continue
+      var entries = [{ label: "CPU", value: Format.formatPower(hostInfo.cpuPower) }]
+      var watts = Number(hostInfo.cpuPower || 0)
+      for (var pg = 0; pg < gpuRecords.length; pg++) {
+        var gpuRecord = gpuRecords[pg]
+        if (String(gpuRecord.host || "") !== String(hostName)) continue
+        var gpuLabel = String(gpuRecord.shortName || gpuRecord.name || "GPU").replace(/^RTX /, "")
+        entries.push({ label: gpuLabel, value: gpuRecord.powerText })
+        watts += Number(gpuRecord.power || 0)
+      }
+      entries.push({ label: "TOTAL", value: Format.formatPower(watts) })
+      powerViews.push({ host: hostName, title: String(hostName).toUpperCase() + " POWER", entries: entries })
+    }
+    hostPowers = powerViews
     var views = parsed.workloads || ({})
     llmWorkloads = Array.isArray(views.llm) ? views.llm : []
     var media = []

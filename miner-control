@@ -43,6 +43,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -222,17 +223,52 @@ def build_k8s_command(k8s, action):
 
 # --- miner-pause-broker --------------------------------------------------------
 # The broker Service is ClusterIP; every desktop that runs this panel is a k3s
-# node, so the ClusterIP is routable from the host. Resolved per call (one
-# kubectl get) so a re-created Service never strands the panel; override with
-# MINER_BROKER_URL.
+# node, so the ClusterIP is routable from the host. The resolved URL is cached
+# for a short time so the button path does not shell out to kubectl on every
+# click; a connection failure invalidates it and rediscovers once. Override
+# with MINER_BROKER_URL.
 BROKER_SVC = ("mining", "miner-pause-broker", 21570)
 BROKER_ACTOR = "omarchy-panel"
+BROKER_CACHE_TTL = 600
+BROKER_CACHE_NAME = "miner-broker-url"
 
 
-def broker_url():
+def _broker_cache_path():
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(base) / BROKER_CACHE_NAME
+
+
+def _read_broker_cache():
+    try:
+        path = _broker_cache_path()
+        if time.time() - path.stat().st_mtime > BROKER_CACHE_TTL:
+            return ""
+        url = path.read_text(encoding="utf-8").strip().rstrip("/")
+    except OSError:
+        return ""
+    return url if url.startswith(("http://", "https://")) else ""
+
+
+def _write_broker_cache(url):
+    try:
+        path = _broker_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+        tmp.write_text(url + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def broker_url(force=False):
     url = os.environ.get("MINER_BROKER_URL")
     if url:
         return url.rstrip("/")
+    if not force:
+        cached = _read_broker_cache()
+        if cached:
+            return cached
     ns, name, port = BROKER_SVC
     env = dict(os.environ)
     env["KUBECONFIG"] = env.get("KUBECONFIG") or KUBECONFIG
@@ -241,7 +277,9 @@ def broker_url():
     ip = (done.stdout or "").strip()
     if done.returncode != 0 or not ip or ip == "None":
         fail(f"miner-pause-broker Service not found ({(done.stderr or '').strip()[:120]})")
-    return f"http://{ip}:{port}"
+    url = f"http://{ip}:{port}"
+    _write_broker_cache(url)
+    return url
 
 
 def broker_call(base, method, path, body=None, timeout=60):
@@ -261,6 +299,17 @@ def broker_call(base, method, path, body=None, timeout=60):
         return 0, {"error": str(error)}
 
 
+def broker_gpu_id(k8s):
+    """Cheap local GPU id for the common peakminer-<id> Deployment naming.
+
+    The broker registry uses the same suffix (verified live for every k8s
+    miner in the fleet). If that ever changes, a 404 unknown-gpu response
+    falls back to broker_gpu() and retries with /status.
+    """
+    deploy = str(k8s.get("deploy") or "")
+    return deploy[len("peakminer-"):] if deploy.startswith("peakminer-") else deploy
+
+
 def broker_gpu(base, deploy):
     """The broker GPU id whose miner is this Deployment, or fail."""
     code, status = broker_call(base, "GET", "/status", timeout=8)
@@ -272,38 +321,50 @@ def broker_gpu(base, deploy):
     fail(f"{deploy} is not managed by the miner-pause-broker; change it in git (mining-k8s)")
 
 
+def broker_call_cached(method, path, body=None, timeout=60):
+    """Call the cached broker URL; rediscover once if the Service IP is stale."""
+    code, payload = broker_call(broker_url(), method, path, body, timeout)
+    if code == 0 and not os.environ.get("MINER_BROKER_URL"):
+        code, payload = broker_call(broker_url(force=True), method, path, body, timeout)
+    return code, payload
+
+
 def broker_control(k8s, action):
     """stop/pause -> /hold, start/resume -> /start (actor-scoped reconcile_start: resumes
     only a broker-owned pause, defers to another owner's hold). Returns
     (ok, state, error)."""
-    base = broker_url()
-    gpu = broker_gpu(base, k8s["deploy"])
-    if action in ("stop", "pause"):
-        code, payload = broker_call(base, "POST", "/hold", {
-            "gpu": gpu, "actor": BROKER_ACTOR, "owner": BROKER_ACTOR, "reason": "panel-pause"},
-            timeout=BROKER_HOLD_TIMEOUT)
-    else:
-        code, payload = broker_call(base, "POST", "/start", {
-            "gpu": gpu, "actor": BROKER_ACTOR},
-            timeout=BROKER_HOLD_TIMEOUT)
+    pausing = action in ("stop", "pause")
+    suffix = "paused" if pausing else "resuming"
+    gpu = broker_gpu_id(k8s)
+
+    def send(gpu_id):
+        if pausing:
+            return broker_call_cached("POST", "/hold", {
+                "gpu": gpu_id, "actor": BROKER_ACTOR, "owner": BROKER_ACTOR,
+                "reason": "panel-pause"}, timeout=BROKER_HOLD_TIMEOUT)
+        return broker_call_cached("POST", "/start", {
+            "gpu": gpu_id, "actor": BROKER_ACTOR}, timeout=BROKER_HOLD_TIMEOUT)
+
+    code, payload = send(gpu)
+    if code == 404 and "unknown gpu" in str(payload.get("error", "")).lower():
+        gpu = broker_gpu(broker_url(), k8s["deploy"])
+        code, payload = send(gpu)
     if code == 200:
         if payload.get("deferred"):
             return True, "deferred", ""
-        return True, "paused" if action in ("stop", "pause") else "resuming", ""
+        return True, suffix, ""
     return False, "unknown", f"broker {action} {gpu}: HTTP {code} {payload.get('error', '')}".strip()
 
 def broker_holds():
     """GET /holds - list all active holds with actor, reason, timestamps."""
-    base = broker_url()
-    code, payload = broker_call(base, "GET", "/holds", None, timeout=10)
+    code, payload = broker_call_cached("GET", "/holds", None, timeout=10)
     if code == 200:
         return True, payload.get("holds", []), ""
     return False, [], f"broker holds: HTTP {code} {payload.get('error', '')}".strip()
 
 def broker_force_release(gpu, actor, reason):
     """POST /force-release - release any hold regardless of owner."""
-    base = broker_url()
-    code, payload = broker_call(base, "POST", "/force-release", {
+    code, payload = broker_call_cached("POST", "/force-release", {
         "gpu": gpu, "actor": actor, "reason": reason},
         timeout=BROKER_HOLD_TIMEOUT)
     if code == 200:

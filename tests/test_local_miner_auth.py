@@ -15,7 +15,10 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -51,6 +54,29 @@ class LocalMinerAuth(unittest.TestCase):
         args = run.call_args[0][0]
         self.assertEqual(args[:8], ["/usr/bin/kubectl", "-n", "mining", "get", "secret",
                                     "miner-api-key", "-o", "json"])
+
+    def test_concurrent_lookup_fetches_key_once(self):
+        payload = base64.b64encode(b"secret-key").decode("ascii")
+        completed = mock.Mock(returncode=0, stdout=json.dumps({"data": {"api-key": payload}}))
+        started = threading.Event()
+        release = threading.Event()
+
+        def fake_run(*_args, **_kwargs):
+            started.set()
+            release.wait(2)
+            return completed
+
+        with mock.patch.object(self.poll, "kubectl_bin", return_value="/usr/bin/kubectl"):
+            with mock.patch.object(self.poll.subprocess, "run", side_effect=fake_run) as run:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    first = pool.submit(self.poll._k8s_miner_api_key)
+                    self.assertTrue(started.wait(2), "first lookup did not start")
+                    second = pool.submit(self.poll._k8s_miner_api_key)
+                    time.sleep(0.05)
+                    release.set()
+                    self.assertEqual(first.result(2), "secret-key")
+                    self.assertEqual(second.result(2), "secret-key")
+        self.assertEqual(run.call_count, 1)
 
     def test_missing_kubectl_or_secret_is_empty_not_fatal(self):
         with mock.patch.object(self.poll, "kubectl_bin", return_value=None):

@@ -53,6 +53,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -87,6 +88,7 @@ import gpu  # noqa: E402
 
 MINER_API_KEY = os.environ.get("MINER_API_KEY", "")
 _MINER_API_KEY_FROM_K8S = None
+_MINER_API_KEY_LOCK = threading.Lock()
 
 
 def _k8s_miner_api_key():
@@ -95,32 +97,35 @@ def _k8s_miner_api_key():
     The zephyr peakminer pods mount MINER_API_KEY from
     Secret/mining/miner-api-key (key api-key), so a local /summary request
     without it gets HTTP 401. Cache the value for this poll only and never log
-    it. Returns "" when kubectl or the Secret is unavailable.
+    it. Returns "" when kubectl or the Secret is unavailable. The lock keeps
+    the parallel krash API probes from observing an empty in-flight cache.
     """
     global _MINER_API_KEY_FROM_K8S
     if _MINER_API_KEY_FROM_K8S is not None:
         return _MINER_API_KEY_FROM_K8S
-    _MINER_API_KEY_FROM_K8S = ""
-    kubectl = kubectl_bin()
-    if not kubectl:
-        return ""
-    env = dict(os.environ)
-    env.setdefault("KUBECONFIG", str(Path.home() / ".kube" / "config"))
-    try:
-        completed = subprocess.run(
-            [kubectl, "-n", "mining", "get", "secret", "miner-api-key",
-             "-o", "json", "--request-timeout=4s"],
-            capture_output=True, text=True, timeout=5, check=False, env=env,
-        )
-        if completed.returncode != 0:
-            return ""
-        data = (json.loads(completed.stdout) or {}).get("data") or {}
-        encoded = data.get("api-key") or ""
-        if isinstance(encoded, str) and encoded:
-            _MINER_API_KEY_FROM_K8S = base64.b64decode(encoded).decode("utf-8").strip()
-    except Exception:  # noqa: BLE001 - missing Secret leaves the row offline
-        return ""
-    return _MINER_API_KEY_FROM_K8S
+    with _MINER_API_KEY_LOCK:
+        if _MINER_API_KEY_FROM_K8S is not None:
+            return _MINER_API_KEY_FROM_K8S
+        key = ""
+        kubectl = kubectl_bin()
+        if kubectl:
+            env = dict(os.environ)
+            env.setdefault("KUBECONFIG", str(Path.home() / ".kube" / "config"))
+            try:
+                completed = subprocess.run(
+                    [kubectl, "-n", "mining", "get", "secret", "miner-api-key",
+                     "-o", "json", "--request-timeout=4s"],
+                    capture_output=True, text=True, timeout=5, check=False, env=env,
+                )
+                if completed.returncode == 0:
+                    data = (json.loads(completed.stdout) or {}).get("data") or {}
+                    encoded = data.get("api-key") or ""
+                    if isinstance(encoded, str) and encoded:
+                        key = base64.b64decode(encoded).decode("utf-8").strip()
+            except Exception:  # noqa: BLE001 - missing Secret leaves the row offline
+                key = ""
+        _MINER_API_KEY_FROM_K8S = key
+        return key
 
 
 def query_miner(ip, port):

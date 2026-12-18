@@ -148,7 +148,7 @@ def _broker_gpus(values_text: str) -> list[dict]:
             continue
         if not gpus:
             continue
-        field = re.match(r'^      (node|miner|instance|member|resident|residentNamespace|rendererNamespace):\s*"?([^"#]+?)"?\s*(?:#.*)?$', line)
+        field = re.match(r'^      (node|miner|instance|member|resident|residentNamespace|renderer|rendererNamespace):\s*"?([^"#]+?)"?\s*(?:#.*)?$', line)
         if field:
             gpus[-1][field.group(1)] = field.group(2).strip().strip('"')
     return gpus

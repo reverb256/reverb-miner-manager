@@ -469,6 +469,7 @@ class ContractNamespaceReconciliation(unittest.TestCase):
             "      rendererNamespace: inference\n"
         )
         self.assertEqual(gpus[0]["residentNamespace"], "inference")
+        self.assertEqual(gpus[0]["renderer"], "comfyui-zephyr")
         self.assertEqual(gpus[0]["rendererNamespace"], "inference")
 
     def test_inventory_app_namespace_reads_workload_ref(self):

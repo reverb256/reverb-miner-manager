@@ -188,14 +188,18 @@ FLEET = _apply_host_overrides({
         "ssh": "krash2",
         "local": False,
         "user": "krash",
-        # WSL2 k3s agent (mining-k8s / homelab-ops inventory). Row data is read
-        # via kubectl logs by poll.py (no host-exposed miner port in WSL2).
+        # WSL2 k3s agent (mining-k8s / homelab-ops inventory). The GPU miner
+        # runs as a k3s Deployment with a hostNetwork API; read /summary
+        # directly with the cluster API key, not through the old Windows
+        # NSSM/collector path.
+        "source": "api",
         "miners": [
             {
                 "port": 4069,
+                "unit": "peakminer-krash2-4060",
                 "k8s": {"ns": "mining", "deploy": "peakminer-krash2-4060"},
                 "label": "RTX 4060",
-                "powerLimit": 115,
+                "powerLimit": 105,
                 "baseline": {"min": 60, "max": 68},
             },
         ],
@@ -204,14 +208,17 @@ FLEET = _apply_host_overrides({
         "ssh": "krash3",
         "local": False,
         "user": "krash",
-        # WSL2 k3s agent (mining-k8s / homelab-ops inventory). Row data is read
-        # via kubectl logs by poll.py (no host-exposed miner port in WSL2).
+        # WSL2 k3s agent (mining-k8s / homelab-ops inventory). GPU-only now:
+        # the old Windows CPU lane is retired. Read the hostNetwork /summary
+        # directly with the cluster API key.
+        "source": "api",
         "miners": [
             {
                 "port": 4069,
+                "unit": "peakminer-krash3-5060ti",
                 "k8s": {"ns": "mining", "deploy": "peakminer-krash3-5060ti"},
                 "label": "RTX 5060 Ti",
-                "powerLimit": 145,
+                "powerLimit": 150,
                 "baseline": {"min": 90, "max": 105},
             },
         ],

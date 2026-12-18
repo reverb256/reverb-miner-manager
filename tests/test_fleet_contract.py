@@ -366,6 +366,17 @@ class BrokerStatusMerge(unittest.TestCase):
         row = next(r for r in rows if r["id"] == "hyperqwen-zephyr-3090")
         self.assertEqual((row["profile"], row["servingMode"]), ("C", "agent"))
 
+    def test_api_source_reads_hostnetwork_summary_directly(self):
+        config = {"source": "api", "ip": "192.0.2.10", "ssh": "krash2",
+                  "miners": [{"port": 4069}]}
+        summary = {"gpus": [{"id": 0, "hashrate": 1e14}]}
+        with mock.patch.object(self.poll, "query_miner", return_value=summary) as query, \
+                mock.patch.object(self.poll, "query_host_over_ssh") as ssh:
+            result = self.poll.probe_host("krash2", config)
+        self.assertEqual(result, {4069: summary})
+        query.assert_called_once_with("192.0.2.10", 4069)
+        ssh.assert_not_called()
+
     def test_miner_record_carries_k8s_mapping_and_broker_status(self):
         config = {"control": "broker"}
         entry = {"port": 21554, "label": "RTX 3090",

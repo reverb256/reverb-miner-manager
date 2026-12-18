@@ -17,8 +17,8 @@ existing installs and pins keep working.
   together: state pill · host + GPU · hashrate bar against that model's
   expected peak (with the TH/s number) · temperature · power · shares per hour
   (or the age of the last accepted share), plus a fixed two-slot control rail
-  (force-release, pause/resume checkbox). The card's own sensor is used when
-  it is present and reliable; the miner's reading is the fallback.
+  (force-release or RAM/EVICT, pause/resume checkbox). The card's own sensor
+  is used when it is present and reliable; the miner's reading is the fallback.
 - **Co-mining at a glance (zephyr 3090)**: the miner row names its
   resident AI workload inline (`HyperQwen C · 1 req` / `idle` / `paused`)
   and its tooltip carries the vLLM model, profile/mode, running/waiting
@@ -26,7 +26,11 @@ existing installs and pins keep working.
   totals. The HyperQwen AI row repeats profile + request activity inline.
   The miner pause/resume checkbox follows the broker `/status` HOLD, not
   just `spec.replicas`: an API-mode HOLD leaves replicas at 1, shows the
-  row paused and unchecked, and the next click sends `/start`.
+  row paused and unchecked, and the next click sends `/start`. On a card with
+  a resident model there are two pause modes: the checkbox is **HOLD** (pause
+  the miner, keep HyperQwen), while the **RAM** button is **EVICT** (pause the
+  miner and scale the resident to 0 for extra RAM/VRAM). Both resume through
+  `/start`.
 - **Summary strip** under the hero: fleet TH/s, the miner counts
   (ok / paused / down — `down` and a stale poll turn urgent), and the age of
   the newest poll.
@@ -209,8 +213,9 @@ figures stay per-coin; the price caption lists both pool rates.
   bad-host / `readonly: false` bodies served over a real HTTP endpoint.
 - **Service management — miners only, unchanged**: the plugin manages miners
   through `miner-control` (start/stop/restart/status). The Linux miners
-  are k3s Deployments (namespace `mining`); pause/resume goes through the
-  miner-pause-broker (`POST /hold` / `POST /start`, actor `omarchy-panel`;
+  are k3s Deployments (namespace `mining`); pause/resume/evict goes through the
+  miner-pause-broker (`POST /hold` with `mode: hold|evict` / `POST /start`,
+  actor `omarchy-panel`;
   `POST /start` defers to another owner's hold, and `POST /force-release` is
   the unconditional override for a stale/third-party hold), never `kubectl
   scale`, so the broker can also free/re-admit the resident model lane. a
@@ -294,14 +299,22 @@ the local router now. The check is strictly read-only — it reuses the poller's
 single `kubectl get deploy` and exits `0` clean, `1` on drift, `2` when the
 API is unreachable (unknown, never a pass). G39 runs it in `run-gates.sh`.
 
+The same script with `--contract --json` compares the broker registry in
+`mining-k8s` values with `fleet.py`, and checks that every broker `resident`
+and `renderer` Deployment uses the namespace declared by `residentNamespace` /
+`rendererNamespace` against the FleetApplication in
+`homelab-ops/fleet-gitops/inventory/apps/<name>.yaml`. This catches namespace
+moves like `comfyui-zephyr` moving to `inference` while the broker still read
+`mining` (2026-12-18: every panel resume of `zephyr-3090` deferred with 409).
+
 When a new GPU workload lands in mining-k8s, add it to `AI_WORKLOADS` as a
 read-only row (host, GPU, label, kind) so the panel shows it and the gate
 stays green. Do not silence the gate by widening the ignore list.
 
-An hourly OpenCode automation also runs the read-only check and sends a drift
-report only when the answer changes; it currently points at the issue-#18
-worktree (`~/Work/Projects/worktrees/omarchy-miners-16-reconcile`). Repoint it
-if that worktree is removed after merge.
+An hourly OpenCode automation runs both read-only checks (`reconcile.py --json`
+and `reconcile.py --contract --json`) from the live plugin checkout
+(`~/.config/omarchy/plugins/io.github.reverb256.miners`) and sends a drift
+report only when the answer changes.
 
 ### Polling budget
 

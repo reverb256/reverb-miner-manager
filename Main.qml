@@ -571,6 +571,8 @@ Item {
   // path per host type.
   function pause(miner) { runAction("pause", miner) }
   function resume(miner) { runAction("resume", miner) }
+  // EVICT mode: pause the miner AND evict its resident model (extra RAM/VRAM).
+  function evict(miner) { runAction("evict", miner) }
 
   // Switch mining software: `miner-control set <host> <unit> <binary>` writes
   // the new NSSM Application binary, then starts the service.

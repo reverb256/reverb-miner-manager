@@ -95,6 +95,19 @@ Item {
   readonly property bool switchable: !!root.miner && !root.unknown
     && !!root.miner.softwareOptions && root.miner.softwareOptions.length > 1
 
+  // Two pause modes for a broker-managed card with a resident model:
+  // HOLD (checkbox) pauses the miner and keeps the resident; EVICT (RAM button)
+  // also scales the resident to 0 when extra RAM/VRAM is needed.
+  readonly property bool evictHeld: !!root.miner && root.paused
+    && root.miner.brokerHeld === true
+    && (String(root.miner.brokerHoldMode || "") === "evict"
+        || root.miner.brokerResidentEvicted === true)
+  readonly property bool canEvict: !root.unknown && root.controllable
+    && !!root.miner && String(root.miner.brokerResident || "") !== ""
+    && root.miner.brokerResidentEvicted !== true
+    && String(root.miner.brokerHoldMode || "") !== "evict"
+    && root.pausedBy === ""
+
   // Fixed two-slot control lane. Both slots are reserved on every row, even
   // when only one is populated, so the meter column and the identity column
   // never shift sideways when a hold appears or clears. This is the HUD rule
@@ -170,6 +183,16 @@ Item {
     return parts.join("  ·  ")
   }
 
+  // One-line mode detail for a user-owned pause: the default HOLD keeps the
+  // resident model, EVICT frees it as well.
+  readonly property string modeDetailText: {
+    if (!root.miner || !root.paused) return ""
+    if (root.evictHeld) return "resident evicted"
+    if (root.miner.brokerHeld === true && String(root.miner.brokerResident || "") !== "")
+      return "hold · resident kept"
+    return ""
+  }
+
   // One-line co-tenant summary (e.g. "HyperQwen C · 1 req"): profile +
   // live request count from the AI row on this card. Empty when none.
   readonly property string companionText: {
@@ -234,6 +257,7 @@ Item {
   }
 
   signal toggleRequested()
+  signal evictRequested()
 
   // Stopping a miner is deliberate: the first click ARMS this row (the box
   // turns urgent and shows "!"), a second click within 5 s commits, and the
@@ -255,6 +279,11 @@ Item {
     }
     root.stopConfirm = false
     root.toggleRequested()
+  }
+
+  function requestEvict() {
+    if (root.busy || !root.canEvict) return
+    root.evictRequested()
   }
 
   Timer {
@@ -471,6 +500,51 @@ Item {
             }
           }
         }
+
+        // EVICT mode: second slot when another actor is not holding the card.
+        // Pauses the miner AND evicts its resident model to free extra RAM.
+        Item {
+          id: evictControl
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          visible: root.canEvict
+          width: root.controlBoxSize
+          height: root.controlBoxSize
+
+          BorderSurface {
+            id: evictBox
+            anchors.fill: parent
+            radius: Style.cornerRadius > 0 ? Math.round(root.controlBoxSize * 0.28) : 0
+            color: Style.normalFillFor(root.foreground, Commons.Color.accent)
+            borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+            opacity: root.busy ? 0.55 : 1
+
+            Text {
+              anchors.centerIn: parent
+              text: "RAM"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Math.max(7, Math.round(root.controlBoxSize * 0.34))
+              font.bold: true
+              textFormat: Text.PlainText
+            }
+          }
+
+          MouseArea {
+            id: evictMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.requestEvict()
+            PanelToolTip {
+              visible: evictMouse.containsMouse
+              fontFamily: root.fontFamily
+              text: "Evict mode — pause miner and evict "
+                + String(root.miner && root.miner.brokerResident || "resident")
+                + " (frees extra RAM/VRAM)"
+            }
+          }
+        }
       }
 
       // The meter column is fixed width so bars line up down the list: bar =
@@ -567,6 +641,7 @@ Item {
           if (!root.online) {
             var parts = []
             if (root.holdDetailText !== "") parts.push(root.holdDetailText)
+            if (root.modeDetailText !== "") parts.push(root.modeDetailText)
             if (root.companionText !== "") parts.push(root.companionText)
             return parts.join("  ·  ")
           }
@@ -616,6 +691,11 @@ Item {
             : ""))
       if (root.pausedBy === "" && root.miner.brokerHeld === true && root.companionText !== "")
         lines.push("co-mining: " + root.companionText)
+      if (root.evictHeld)
+        lines.push("eviction mode: miner paused and resident evicted (extra RAM free)")
+      else if (root.pausedBy === "" && root.miner.brokerHeld === true
+               && String(root.miner.brokerResident || "") !== "")
+        lines.push("hold mode: miner paused, resident kept")
       // Hold detail from the broker audit ledger: who holds the pause, why,
       // and since when. Only meaningful when another actor holds it.
       if (root.pausedBy !== "") {
@@ -673,10 +753,13 @@ Item {
             ? "  ·  middle-click the state to switch this slot ("
               + root.miner.softwareOptions.map(function(o) { return String(o.displayName || o.key) }).join(" / ") + ")"
             : ""))
-      if (root.controllable && !root.unknown)
+      if (root.controllable && !root.unknown) {
         lines.push(root.stopConfirm
           ? "click again to pause — stopping a miner needs confirmation"
-          : "checkbox: pause (asks again) / resume")
+          : "checkbox: hold — pause miner, keep resident / resume")
+        if (root.canEvict)
+          lines.push("RAM button: evict mode — pause miner and evict resident (extra RAM)")
+      }
       return lines.join("\n")
     }
   }

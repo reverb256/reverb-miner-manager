@@ -282,7 +282,7 @@ class BrokerStatusMerge(unittest.TestCase):
         cls.poll = load_poll()
 
     def status(self, held, actor="omarchy-panel", reason="panel-pause",
-               activity=False, paused=None):
+               activity=False, paused=None, mode="hold"):
         return {
             "gpu": "zephyr-3090",
             "miner": "peakminer-zephyr-3090",
@@ -294,6 +294,7 @@ class BrokerStatusMerge(unittest.TestCase):
                 "held": held,
                 "actor": actor if held else None,
                 "reason": reason if held else None,
+                "mode": mode if held else None,
                 "since": "2026-12-18T02:00:00Z" if held else None,
                 "expires": None,
                 "seconds_remaining": None,
@@ -323,6 +324,19 @@ class BrokerStatusMerge(unittest.TestCase):
         self.assertEqual(record["pausedSince"],
                          self.poll._broker_epoch_ms("2026-12-18T02:00:00Z"))
         self.assertGreater(record["pausedSince"], 0)
+
+    def test_evict_hold_exposes_the_mode_to_the_panel(self):
+        record = {"online": True, "paused": False, "state": "mining"}
+        self.poll.apply_broker_status(
+            record, self.status(True, reason="panel-evict", mode="evict"))
+        self.assertTrue(record["paused"])
+        self.assertTrue(record["brokerHeld"])
+        self.assertEqual(record["brokerHoldMode"], "evict")
+
+    def test_hold_mode_is_distinct_from_evict(self):
+        record = {"online": True, "paused": False, "state": "mining"}
+        self.poll.apply_broker_status(record, self.status(True, mode="hold"))
+        self.assertEqual(record["brokerHoldMode"], "hold")
 
     def test_started_broker_clears_a_stale_audit_hold(self):
         record = {"online": True, "paused": False, "state": "mining",
@@ -409,6 +423,7 @@ class HyperqwenVisualContract(unittest.TestCase):
         panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
         miner_row = (ROOT / "MinerRow.qml").read_text(encoding="utf-8")
         ai_row = (ROOT / "AiRow.qml").read_text(encoding="utf-8")
+        main_qml = (ROOT / "Main.qml").read_text(encoding="utf-8")
         self.assertIn("residentForMiner", panel)
         self.assertIn("companion: root.residentForMiner(modelData.miner)", panel)
         self.assertIn("requestsRunning", panel)
@@ -420,6 +435,106 @@ class HyperqwenVisualContract(unittest.TestCase):
         self.assertIn("hasLiveProbe", ai_row)
         self.assertIn("probe down", ai_row)
         self.assertNotIn("Paused by you", ai_row)
+        # Two explicit pause modes: HOLD (checkbox) vs EVICT (RAM control).
+        self.assertIn("signal evictRequested", miner_row)
+        self.assertIn("canEvict", miner_row)
+        self.assertIn("eviction mode", miner_row)
+        self.assertIn("onEvictRequested", panel)
+        self.assertIn('runAction("evict"', main_qml)
+        self.assertIn("brokerHoldMode", miner_row)
+
+
+def load_reconcile():
+    os.environ["OMARCHY_MINERS_HOSTS"] = str(ROOT / "tests" / "no-host-overrides.json")
+    loader = importlib.machinery.SourceFileLoader("reconcile_contract", str(ROOT / "reconcile.py"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class ContractNamespaceReconciliation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.reconcile = load_reconcile()
+
+    def test_broker_gpus_reads_resident_and_renderer_namespaces(self):
+        gpus = self.reconcile._broker_gpus(
+            "pauseScheduler:\n"
+            "  gpus:\n"
+            "    - id: zephyr-3090\n"
+            "      resident: hyperqwen-zephyr-3090\n"
+            "      residentNamespace: inference\n"
+            "      renderer: comfyui-zephyr\n"
+            "      rendererNamespace: inference\n"
+        )
+        self.assertEqual(gpus[0]["residentNamespace"], "inference")
+        self.assertEqual(gpus[0]["rendererNamespace"], "inference")
+
+    def test_inventory_app_namespace_reads_workload_ref(self):
+        app = ("apiVersion: fleet.homelab.internal/v1alpha1\n"
+               "kind: FleetApplication\n"
+               "spec:\n"
+               "  workload_ref:\n"
+               "    kind: Deployment\n"
+               "    namespace: inference\n"
+               "    name: comfyui-zephyr\n")
+        with mock.patch.object(self.reconcile, "_git_show", return_value=app):
+            self.assertEqual(
+                self.reconcile._inventory_app_namespace(Path("/x"), "comfyui-zephyr"),
+                "inference",
+            )
+
+    def test_namespace_drift_between_broker_and_inventory_is_detected(self):
+        values_base = (
+            "pauseScheduler:\n"
+            "  broker:\n"
+            "    node: nexus\n"
+            "  gpus:\n"
+            "    - id: zephyr-3090\n"
+            "      node: zephyr\n"
+            "      instance: \"zephyr:21554\"\n"
+            "      miner: peakminer-zephyr-3090\n"
+            "      resident: hyperqwen-zephyr-3090\n"
+            "      residentNamespace: inference\n"
+            "      renderer: comfyui-zephyr\n"
+        )
+        docs = "| `Deployment/miner-pause-broker` | nexus |\n"
+        app = ("spec:\n"
+               "  workload_ref:\n"
+               "    kind: Deployment\n"
+               "    namespace: inference\n"
+               "    name: comfyui-zephyr\n")
+        stale = ("inventory/services.yaml", "docs/SERVICE-CATALOG.md",
+                 "omarchy/zephyr/bin/gpu-slot")
+
+        def fake_show(repo, relpath, ref="origin/main"):
+            if relpath == "helm/charts/gpu-scheduling/values.yaml":
+                return fake_show.values
+            if relpath == "docs/MINER-PAUSE-SCHEDULER.md":
+                return docs
+            if relpath.startswith("fleet-gitops/inventory/apps/"):
+                return app
+            if relpath in stale:
+                return "# pq2 retired\n"
+            return None
+
+        def run(values):
+            fake_show.values = values
+            with mock.patch.object(self.reconcile, "_find_repo",
+                                   side_effect=lambda root, name: Path("/x") / name), \
+                    mock.patch.object(self.reconcile, "_git_show", side_effect=fake_show), \
+                    mock.patch.object(self.reconcile, "FLEET", {"zephyr": {"miners": [
+                        {"port": 21554, "k8s": {"deploy": "peakminer-zephyr-3090"}},
+                    ]}}):
+                return self.reconcile.contract_drift()
+
+        result, code = run(values_base)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("renderer comfyui-zephyr" in item and "inference" in item
+                            for item in result["drift"]), result)
+        result, code = run(values_base + "      rendererNamespace: inference\n")
+        self.assertEqual((code, result["drift"]), (0, []))
 
 
 if __name__ == "__main__":

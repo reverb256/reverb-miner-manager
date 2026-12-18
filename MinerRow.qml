@@ -187,7 +187,9 @@ Item {
       var run = Number(p.requestsRunning || 0)
       var wait = Number(p.requestsWaiting || 0)
       activity = run > 0 ? run + " req" : "idle"
-      if (wait > 0) activity += " +" + wait
+      if (wait > 0) activity += " · " + wait + " queued"
+    } else if (p.health === false) {
+      activity = "probe down"
     }
     return activity !== "" ? head + " · " + activity : head
   }
@@ -210,7 +212,12 @@ Item {
     if (String(c.profile || "") !== "")
       bits.push("profile " + c.profile
         + (String(c.servingMode || "") !== "" ? " (" + c.servingMode + ")" : ""))
-    if (String(p.model || "") !== "") bits.push("model " + String(p.model))
+    if (String(c.state || "") === "paused") bits.push("paused")
+    else if (p.health === false) bits.push("probe down")
+    var modelId = String(c.model || p.model || "")
+    if (modelId === "" && p.models && p.models.length > 0)
+      modelId = String(p.models[0].id || "")
+    if (modelId !== "") bits.push("model " + modelId)
     if (p.health === true) {
       bits.push(Number(p.requestsRunning || 0) + " running")
       if (Number(p.requestsWaiting || 0) > 0) bits.push(Number(p.requestsWaiting) + " waiting")
@@ -598,7 +605,8 @@ Item {
     text: {
       if (!root.miner) return ""
       var lines = []
-      lines.push(String(root.miner.host) + " · " + String(root.miner.unit)
+      var target = String(root.miner.unit || (root.miner.k8s && root.miner.k8s.deploy) || "")
+      lines.push(String(root.miner.host) + " · " + target
         + (root.gpu && root.gpu.index !== undefined ? "  ·  GPU " + String(root.gpu.index) : "")
         + "  ·  port " + String(root.miner.port))
       lines.push(root.online

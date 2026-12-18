@@ -1676,7 +1676,7 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
         "ip": config.get("ip") or config.get("ssh", ""),
         "local": is_local(host, config),
         "user": config.get("user", ""),
-        "unit": entry.get("unit", ""),
+        "unit": entry.get("unit") or (k8s.get("deploy") or ""),
         "port": entry["port"],
         # The k8s mapping rides on the row so the audit merge can match
         # broker events by Deployment/gpu id (not an empty unit).

@@ -185,8 +185,15 @@ def find_miner(host, unit):
     config = FLEET.get(host)
     if not config:
         fail(f"Unknown host: {host}")
+    if not unit:
+        fail(f"Unknown unit for {host}: {unit}")
+    bare = unit[:-8] if unit.endswith(".service") else unit
     for miner in config["miners"]:
-        if miner.get("unit", "") == unit:
+        k8s = miner.get("k8s") or {}
+        if k8s.get("deploy") in (unit, bare):
+            return config, miner
+        miner_unit = miner.get("unit") or ""
+        if miner_unit and miner_unit in (unit, bare, f"{bare}.service"):
             return config, miner
     fail(f"Unknown unit for {host}: {unit}")
 

@@ -151,6 +151,27 @@ def query_miner(ip, port):
         return None
 
 
+def query_host_api_direct(config):
+    """Read a host's hostNetwork miner APIs directly by host IP.
+
+    The WSL2 k3s nodes (krash2/krash3) expose peakminer's /summary on the
+    node IP and accept the shared miner API key. No SSH or Windows collector
+    sits in that path. Returns {port: summary} or None when unreachable.
+    """
+    ip = config.get("ip")
+    if not ip:
+        return None
+    summaries = {}
+    for miner in config.get("miners") or []:
+        port = miner.get("port")
+        if not isinstance(port, int):
+            continue
+        summary = query_miner(ip, port)
+        if isinstance(summary, dict):
+            summaries[port] = summary
+    return summaries or None
+
+
 def windows_summary_command(config, miner):
     """One ssh command that prints one miner summary with a port marker."""
     port = miner["port"]
@@ -708,12 +729,16 @@ def query_collector(host, config):
 
 
 def probe_host(name, config, extras_sink=None):
-    """One host's summaries: the collector when configured, else the ssh read.
+    """One host's summaries: direct API, collector, then the ssh read.
 
-    Fallback order (contract §5): collector first; on ANY failure the ssh
-    probe; when both fail the host reads as offline. Correctness of the
-    ssh read is unchanged — it is the same code that ran before.
+    `source: "api"` reads the k3s hostNetwork /summary directly by host IP
+    (WSL nodes). Fallback order after that is contract §5: collector first;
+    on ANY failure the ssh probe; when both fail the host reads as offline.
     """
+    if config.get("source") == "api":
+        direct = query_host_api_direct(config)
+        if direct:
+            return direct
     if config.get("source") == "collector":
         collected = query_collector(name, config)
         if collected is not None:
@@ -2022,6 +2047,7 @@ def poll_fleet():
     remote_power_hosts = [
         name for name in remote_hosts
         if FLEET[name].get("platform") != "windows"
+        and FLEET[name].get("source") != "api"
     ]
     if remote_power_hosts:
         with ThreadPoolExecutor(max_workers=len(remote_power_hosts)) as pool:

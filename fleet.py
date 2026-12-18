@@ -186,95 +186,40 @@ FLEET = _apply_host_overrides({
     },
     "krash2": {
         "ssh": "krash2",
-        # token comes from ~/.config/omarchy/miners-hosts.json (0600)
         "local": False,
         "user": "krash",
-        "platform": "windows",
-        # Read-only collector (windows-collector-contract.md §4/§5). krash2 is
-        # virus-quarantined: its payload is HOSTILE input, validated in poll.py
-        # before use and never interpolated into a shell, a path, or a unit
-        # name. Any collector failure falls back to the ssh probe below.
+        # WSL2 k3s agent (mining-k8s / homelab-ops inventory). The GPU miner
+        # runs as a k3s Deployment with a hostNetwork API; read /summary
+        # directly with the cluster API key, not through the old Windows
+        # NSSM/collector path.
         "source": "api",
-        # Collector endpoint: host-specific, from the local overrides file.
-        # Declared so a payload's ports are checked against a known set.
-        # NSSM control over ssh: the collector stays report-only, but the
-        # service itself is addressable through nssm.exe. pearlhash is
-        # NOT_PAUSABLE, so pause/resume map to stop/start (pauseMode).
-        "control": "nssm",
-        "nssmPath": "C:\\ProgramData\\chocolatey\\lib\\NSSM\\tools\\nssm.exe",
-        "pauseMode": "stop",
         "miners": [
             {
                 "port": 4069,
-                "unit": "pearlhash",
+                "unit": "peakminer-krash2-4060",
+                "k8s": {"ns": "mining", "deploy": "peakminer-krash2-4060"},
                 "label": "RTX 4060",
-                "powerLimit": 115,
+                "powerLimit": 105,
                 "baseline": {"min": 60, "max": 68},
             },
         ],
     },
     "krash3": {
         "ssh": "krash3",
-        # token comes from ~/.config/omarchy/miners-hosts.json (0600)
         "local": False,
-        # `krash`, not j_kro: this is the Windows account that owns the NSSM
-        # services on both krash hosts (verified with `whoami` -> krash3\krash).
         "user": "krash",
-        "platform": "windows",
-        # KrashMinerManager owns both NSSM services on krash3:
-        # NSSM services `krash-gpu-miner` (peakminer) and `krash-cpu-miner`
-        # (SRBMiner) are controlled by the Krash Miner Manager WPF app and can
-        # also be paused/resumed/started/stopped from this panel over ssh via
-        # `nssm.exe` at C:\peakminer\nssm.exe.
-        "control": "nssm",
-        "kind": "peakminer",
-        "nssmPath": "C:\\peakminer\\nssm.exe",
-        "gpuService": "krash-gpu-miner",
-        "cpuService": "krash-cpu-miner",
-        # Current mining software per slot; the WPF app's software selector
-        # writes to NSSM (miner-control `set` path) and poll.py reports the
-        # active binary from the NSSM config.
-        "software": {
-            "gpu": "peakminer",
-            "cpu": "srbminer",
-        },
-        "softwareOptions": {
-            "gpu": [
-                {"key": "peakminer", "displayName": "peakminer", "binary": "C:\\peakminer\\peakminer.exe"},
-                {"key": "srbminer", "displayName": "SRB Miner", "binary": "C:\\peakminer\\srbminer.exe"},
-            ],
-            "cpu": [
-                {"key": "xmrig", "displayName": "XMRig", "binary": "C:\\peakminer\\xmrig.exe"},
-                {"key": "srbminer", "displayName": "SRB Miner", "binary": "C:\\peakminer\\srbminer.exe"},
-            ],
-        },
-        # Read over the collector first (both miner APIs bind 127.0.0.1), with
-        # the ssh read as the fallback when the collector fails. Until
-        # 2026-12-01 the collector served only the CPU lane, because its mask
-        # broke its own JSON re-check for any body carrying "user"/"wallet";
-        # that is why this profile read over ssh. Fixed host-side, so the
-        # collector is the primary again (and it also carries the session fact).
+        # WSL2 k3s agent (mining-k8s / homelab-ops inventory). GPU-only now:
+        # the old Windows CPU lane is retired. Read the hostNetwork /summary
+        # directly with the cluster API key.
         "source": "api",
-        "auxPorts": [12000],
         "miners": [
             {
-                # The bundled SRBMiner's API port on the host (the PRL miner).
                 "port": 4069,
-                # NSSM service identity for the GPU miner slot.
-                "unit": "krash-gpu-miner",
+                "unit": "peakminer-krash3-5060ti",
+                "k8s": {"ns": "mining", "deploy": "peakminer-krash3-5060ti"},
                 "label": "RTX 5060 Ti",
-                "powerLimit": 145,
+                "powerLimit": 150,
                 "baseline": {"min": 90, "max": 105},
-            },
-            {
-                # CPU: bundled xmrig's API port on the host (127.0.0.1 only,
-                # read over one ssh session together with nvidia-smi).
-                "port": 12000,
-                # NSSM service identity for the CPU miner slot.
-                "unit": "krash-cpu-miner",
-                "label": "CPU",
-                "powerLimit": 0,
-                "baseline": {"min": 0, "max": 0},
             },
         ],
     },

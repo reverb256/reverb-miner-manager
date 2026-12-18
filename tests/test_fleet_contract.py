@@ -532,7 +532,7 @@ class ContractNamespaceReconciliation(unittest.TestCase):
 
         result, code = run(values_base)
         self.assertEqual(code, 1)
-        self.assertTrue(any("renderer comfyui-zephyr" in item and "inference" in item
+        self.assertTrue(any("renderer 'comfyui-zephyr'" in item and "inference" in item
                             for item in result["drift"]), result)
         result, code = run(values_base + "      rendererNamespace: inference\n")
         self.assertEqual((code, result["drift"]), (0, []))

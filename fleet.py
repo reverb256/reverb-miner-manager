@@ -304,6 +304,8 @@ SSH_OPTIONS = [
 #   powerFallback     true = also run `nvidia-smi -q -d POWER`; some builds
 #                     report an N/A instantaneous draw and the Power Samples
 #                     average is the only usable number
+#   cpuPower          true = read CPU package power from RAPL/powercap
+#                     (sudo -n is tried when the energy file is root-only)
 #   models            on-disk model roots; depth = find -maxdepth
 #   workloads         endpoint probes. type:
 #                     llama_server / llama_swap / lmstudio / ollama /
@@ -314,6 +316,9 @@ GPU_FLEET = {
         "ssh": "zephyr",
         "local": True,
         "user": "j_kro",
+        # CPU package power (RAPL) feeds the panel's power strip beside both
+        # GPU draws. Optional: a host that cannot read RAPL reports no value.
+        "cpuPower": True,
         "gpu_notes": [
             {
                 "match": "3090",

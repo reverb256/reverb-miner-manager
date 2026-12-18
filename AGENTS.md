@@ -6,7 +6,7 @@ Standing rules for every agent working here (Grok Bot fleet, Hermes profiles, Op
 
 ## Owner
 
-- Owner bot: **Infra**. AI agents handle all engineering work including merges; labels and merges are applied by AI without human approval.
+- Owner bot: **Infra**. AI agents handle all engineering work including merges; labels and merges are applied by AI without human approval. Reverb is the creative director, not an engineer and not the reviewer.
 - Default branch: `master`.
 
 ## Build and test
@@ -17,14 +17,16 @@ python3 -c "import json; m=json.load(open('manifest.json')); assert m['id'].star
 bash run-gates.sh        # desktop only (needs the Wayland session); see GATES.md
 ```
 
-- Miner start/stop/pause changes affect live mining: they need the owner's review, and live actions need Reverb's yes.
+- Miner start/stop/pause changes affect live mining: AI agents review and gate these changes; live actions need Reverb's yes.
 
 ## Merging
 
 - Never push to `master`. Work on a branch and open a PR.
-- AI agents handle all merges: an AI agent reviews the exact head, deployment consequences, safety, rollback and relevant checks, then creates labels and runs `gh pr merge` to squash-merge once every check on the head commit is green. No human approval is required.
+- AI agents handle all merges: an AI agent reviews the exact head, deployment consequences, safety, rollback and relevant checks, posts evidence as a PR comment, then adds `ready-to-merge`. The `merge-when-green` workflow squash-merges once every check on the head commit is green. No human approval is required; never hold a PR for the creative director.
 - No force-push, rebase, amend or `--no-verify`. If a PR is behind, merge `master` into the branch (the gate does this itself with a merge-style update-branch).
-- Builds and tests run in CI or on zephyr (niced, CPU only). Never on sentry or forge.
+- Builds and tests run in CI, on the k3s ARC runner scale sets (`arc-<repo>`).
+  zephyr is the operator's desktop, **not a work lane**: never run builds,
+  suites, pytest loops or retry storms there. Never on sentry or forge. See R107.
 
 ## Secrets and personal details
 

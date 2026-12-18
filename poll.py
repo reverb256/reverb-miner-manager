@@ -12,7 +12,7 @@ of every tick).
 Unit names are DATA, not derived. Each host owns its own naming:
 
   zephyr  Omarchy, k3s Deployment
-          -> peakminer-zephyr-3060ti, peakminer-zephyr-3090
+          -> peakminer-zephyr-3090 (3060 Ti moved to forge 2026-12-18)
   nexus   Omarchy, k3s Deployment
           -> peakminer-nexus-3060ti
   forge   Omarchy, k3s Deployment

@@ -27,7 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 # Deployment the broker does not own. host -> (deploy, port).
 CANONICAL_MINERS = {
     "zephyr": [
-        ("peakminer-zephyr-3060ti", 21553),
         ("peakminer-zephyr-3090", 21554),
     ],
     "nexus": [

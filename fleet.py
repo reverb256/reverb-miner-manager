@@ -3,7 +3,7 @@
 
 Unit names are DATA, never derived. Each host names its miners its own way:
 
-  zephyr  Omarchy. -> peakminer-zephyr-3060ti, peakminer-zephyr-3090 (k3s Deployments)
+  zephyr  Omarchy. -> peakminer-zephyr-3090 (k3s Deployment; 3060 Ti moved to forge 2026-12-18)
   nexus   Omarchy (converted from NixOS). -> peakminer-nexus-3060ti (k3s Deployment)
   forge   Omarchy (reinstalled 2026-09-17). -> peakminer-forge-4060-0, peakminer-forge-4060-1 (k3s Deployments)
   krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
@@ -107,14 +107,6 @@ FLEET = _apply_host_overrides({
         "ssh": "zephyr",
         "user": "j_kro",
         "miners": [
-            {
-                "port": 21553,
-                "unit": "peakminer-3060ti.service",
-                "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3060ti"},
-                "label": "RTX 3060 Ti",
-                "powerLimit": 120,
-                "baseline": {"min": 56, "max": 64},
-            },
             {
                 "port": 21554,
                 "unit": "peakminer-3090.service",

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.reverb256.miners",
   "name": "GPU Fleet",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "author": "reverb256",
   "license": "MIT",
   "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings; LLM, image/audio and Jellyfin transcode workloads; k3s GPU pods; on-disk model inventory. Read-only by default \u2014 the only control (miner pause/resume, through the k3s miner-pause-broker) needs an explicit click plus confirmation; AI workloads are read-only.",

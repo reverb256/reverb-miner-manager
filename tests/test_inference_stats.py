@@ -144,6 +144,27 @@ def swap_running(*model_ids):
     ]}
 
 
+def vllm_section(health="200", model_id="qwen4", max_model_len=131072,
+                 running=1, waiting=0, kv=0.6875, queries=1000, hits=250,
+                 prompt=44438889, generation=1142549):
+    """A HyperQwen/vLLM probe section in the exact wire shape."""
+    models = {"object": "list", "data": [{
+        "id": model_id, "object": "model", "max_model_len": max_model_len,
+    }]}
+    labels = f'{{engine="0",model_name="{model_id}"}}'
+    metrics = [
+        f"vllm:num_requests_running{labels} {float(running)}",
+        f"vllm:num_requests_waiting{labels} {float(waiting)}",
+        f"vllm:kv_cache_usage_perc{labels} {float(kv)}",
+        f"vllm:prefix_cache_queries_total{labels} {float(queries)}",
+        f"vllm:prefix_cache_hits_total{labels} {float(hits)}",
+        f"vllm:prompt_tokens_total{labels} {float(prompt)}",
+        f"vllm:generation_tokens_total{labels} {float(generation)}",
+        f"vllm:request_success_total{labels} 99.0",
+    ]
+    return ["#HEALTH", health, "#MODELS", json.dumps(models), "#METRICS"] + metrics
+
+
 class LlamaSwap(unittest.TestCase):
     """The 3090 lane: llama-swap answers /slots only under /upstream/<model>/."""
 
@@ -245,6 +266,83 @@ class LlamaSwapSecondPass(unittest.TestCase):
         ):
             gpu._add_llama_swap_slots("zephyr", config, sections)
         self.assertEqual(calls, [])
+
+
+class VllmProbe(unittest.TestCase):
+    """HyperQwen on the 3090: vLLM /health + /v1/models + /metrics."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.gpu = load_gpu()
+
+    def parse(self, **kwargs):
+        probe = {"name": "HyperQwen", "port": 8000, "kind": "llm"}
+        return self.gpu.parse_vllm("zephyr", probe, vllm_section(**kwargs))
+
+    def test_busy_vllm_carries_model_requests_cache_and_tokens(self):
+        workload = self.parse(running=1, waiting=2, kv=0.6875,
+                              queries=1000, hits=250,
+                              prompt=44438889, generation=1142549)
+        self.assertTrue(workload["health"])
+        self.assertEqual(workload["type"], "vllm")
+        self.assertEqual(workload["state"], "loaded")
+        self.assertEqual(workload["models"][0]["id"], "qwen4")
+        self.assertEqual(workload["models"][0]["context"], 131072)
+        self.assertEqual(workload["loadedCount"], 1)
+        self.assertEqual(workload["catalogCount"], 1)
+        self.assertEqual(workload["requestsRunning"], 1)
+        self.assertEqual(workload["requestsWaiting"], 2)
+        self.assertAlmostEqual(workload["kvCacheUsage"], 0.6875)
+        self.assertAlmostEqual(workload["prefixCacheHitRate"], 0.25)
+        self.assertEqual((workload["tokensInTotal"], workload["tokensOutTotal"]),
+                         (44438889, 1142549))
+        # A running request is live inference; cumulative totals are not
+        # active-job tokens, so the old per-job fields stay zero.
+        self.assertEqual(workload["processing"], 1)
+        self.assertEqual((workload["tokensIn"], workload["tokensOut"]), (0, 0))
+
+    def test_busy_vllm_marks_the_bar_inference_busy(self):
+        workload = self.parse(running=1, waiting=0)
+        bundle = {"gpus": [], "workloads": {
+            "llm": [workload], "image": [], "audio": [], "transcode": [],
+        }}
+        inference = self.gpu._compose(bundle, [])["totals"]["inference"]
+        self.assertTrue(inference["busy"])
+        self.assertEqual(inference["active"], 1)
+        self.assertEqual(inference["processingSlots"], 1)
+        self.assertEqual(inference["workloads"], ["HyperQwen"])
+
+    def test_idle_vllm_is_loaded_but_not_inference(self):
+        workload = self.parse(running=0, waiting=0, kv=0.0,
+                              queries=0, hits=0, prompt=0, generation=0)
+        self.assertTrue(workload["health"])
+        self.assertEqual(workload["loadedCount"], 1)
+        self.assertEqual(workload["processing"], 0)
+        self.assertEqual(workload["requestsRunning"], 0)
+        bundle = {"gpus": [], "workloads": {
+            "llm": [workload], "image": [], "audio": [], "transcode": [],
+        }}
+        inference = self.gpu._compose(bundle, [])["totals"]["inference"]
+        self.assertFalse(inference["busy"])
+        self.assertEqual(inference["active"], 0)
+
+    def test_down_vllm_clears_live_counts(self):
+        workload = self.parse(health="000", running=3)
+        self.assertFalse(workload["health"])
+        self.assertEqual(workload["state"], "down")
+        self.assertEqual(workload["loadedCount"], 0)
+        self.assertEqual(workload["processing"], 0)
+        self.assertEqual(workload["requestsRunning"], 0)
+        self.assertEqual(workload["error"], "no health response")
+
+    def test_script_probes_health_models_and_metrics(self):
+        config = {"workloads": [{"type": "vllm", "name": "HyperQwen", "port": 8000}]}
+        script = self.gpu._linux_script(config, False)
+        self.assertIn("http://127.0.0.1:8000/health", script)
+        self.assertIn("http://127.0.0.1:8000/v1/models", script)
+        self.assertIn("http://127.0.0.1:8000/metrics", script)
+        self.assertIn("num_requests_running", script)
+        self.assertNotIn("# HELP", script)
 
 
 class InferenceTotals(unittest.TestCase):

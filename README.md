@@ -19,6 +19,14 @@ existing installs and pins keep working.
   (or the age of the last accepted share), plus a fixed two-slot control rail
   (force-release, pause/resume checkbox). The card's own sensor is used when
   it is present and reliable; the miner's reading is the fallback.
+- **Co-mining at a glance (zephyr 3090)**: the miner row names its
+  resident AI workload inline (`HyperQwen C · 1 req` / `idle` / `paused`)
+  and its tooltip carries the vLLM model, profile/mode, running/waiting
+  requests, KV-cache use, prefix-cache hit rate and cumulative token
+  totals. The HyperQwen AI row repeats profile + request activity inline.
+  The miner pause/resume checkbox follows the broker `/status` HOLD, not
+  just `spec.replicas`: an API-mode HOLD leaves replicas at 1, shows the
+  row paused and unchecked, and the next click sends `/start`.
 - **Summary strip** under the hero: fleet TH/s, the miner counts
   (ok / paused / down — `down` and a stale poll turn urgent), and the age of
   the newest poll.
@@ -33,6 +41,9 @@ existing installs and pins keep working.
   line (`9 LLM · 3 media · 1 transcode · 1 down`) and expand on click into
   their row lists. Read-only.
 - **AI models (read-only since 2026-11-09)**: start/stop/restart and the
+  (HyperQwen is probed live via vLLM `/health`, `/v1/models` and filtered
+  `/metrics`; the AI row itself stays read-only, while the 3090 miner
+  row controls mining through the broker.)
   model-switch chip are disabled — GPU workloads are started and stopped only
   by the k3s miner-pause-broker, which checks what the card and node can hold
   first; `ai-control` answers `status` only. One row per k3s AI workload — llama.cpp

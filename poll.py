@@ -1222,6 +1222,27 @@ def kubectl_bin():
 # node placement) or the BROKER_AUDIT_URL env override. No node/IP is hardcoded.
 # Returns a list of audit entries (newest first), or [] on any failure.
 BROKER_AUDIT_URL = os.environ.get("BROKER_AUDIT_URL", "")
+BROKER_URL_CACHE_SECONDS = 30.0
+_BROKER_URL_CACHE = {"url": None, "ts": 0.0}
+
+
+def _broker_base_url():
+    """Broker base URL from BROKER_AUDIT_URL or kubectl Service discovery.
+
+    Both /status and /audit read through this one cached lookup so a
+    poll does not run kubectl get svc twice, and an unreachable cluster
+    is retried at most every 30 s.
+    """
+    override = BROKER_AUDIT_URL.strip()
+    if override:
+        return override.rstrip("/")
+    now = time.time()
+    if now - float(_BROKER_URL_CACHE.get("ts") or 0) < BROKER_URL_CACHE_SECONDS:
+        return _BROKER_URL_CACHE.get("url")
+    url = _discover_broker_url()
+    _BROKER_URL_CACHE["url"] = url.rstrip("/") if url else None
+    _BROKER_URL_CACHE["ts"] = now
+    return _BROKER_URL_CACHE["url"]
 
 
 def _discover_broker_url():
@@ -1256,7 +1277,7 @@ def _discover_broker_url():
 
 
 def fetch_broker_audit():
-    url = BROKER_AUDIT_URL or _discover_broker_url()
+    url = _broker_base_url()
     if not url:
         return []
     try:
@@ -1272,6 +1293,30 @@ def fetch_broker_audit():
                 # an older broker, but never prefer it over the live contract.
                 rows = payload.get("events", payload.get("audit", []))
                 return rows if isinstance(rows, list) else []
+    except Exception:
+        pass
+    return []
+
+
+def fetch_broker_status():
+    """Best-effort read of the miner-pause-broker /status GPU rows.
+
+    /status is the live broker truth: an API-mode panel HOLD pauses the
+    miner without scaling the Deployment, so replicas alone cannot say
+    whether the card is paused. Returns the `gpus` list, or [] when the
+    broker cannot be read.
+    """
+    url = _broker_base_url()
+    if not url:
+        return []
+    try:
+        request = urllib.request.Request(url + "/status",
+                                         headers={"Accept": "application/json"})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            payload = json.loads(response.read().decode())
+            if isinstance(payload, dict):
+                gpus = payload.get("gpus")
+                return gpus if isinstance(gpus, list) else []
     except Exception:
         pass
     return []
@@ -1483,6 +1528,14 @@ def query_k8s_deploy_state_with_failover(namespaces=("mining", "inference")):
                         "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
                         "ns": ns,
                     }
+                    # HyperQwen profile/mode live in the pod env; the
+                    # failover read feeds poll_fleet, so it must carry
+                    # them too (query_k8s_deploy_state has the same).
+                    if name == "hyperqwen-zephyr-3090":
+                        containers = (item.get("spec", {}).get("template", {}).get("spec", {})
+                                      .get("containers") or [])
+                        if containers and containers[0].get("env"):
+                            state[name]["env"] = containers[0]["env"]
             except (ValueError, KeyError, TypeError):
                 continue
         return state if any_ok else None
@@ -1500,8 +1553,75 @@ def query_k8s_deploy_state_with_failover(namespaces=("mining", "inference")):
     return {}
 
 
+BROKER_USER_ACTORS = ("omarchy-panel",)
+
+
+def _broker_epoch_ms(value):
+    """Broker RFC3339 timestamp (or epoch seconds/ms) -> epoch milliseconds."""
+    if isinstance(value, (int, float)):
+        stamp = float(value)
+        if stamp <= 0:
+            return 0
+        return int(stamp * 1000) if stamp < 1e12 else int(stamp)
+    text = str(value or "").strip()
+    if not text:
+        return 0
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.timestamp() * 1000)
+    except ValueError:
+        return 0
+
+
+def apply_broker_status(record, status):
+    """Fold a broker /status GPU entry into a miner record (in place).
+
+    Deployment spec is the user desired state; an API-mode HOLD leaves
+    spec.replicas at 1 (zephyr-3090). A live hold therefore marks the
+    row paused so the checkbox is unchecked and a click sends /start.
+    A hold opened by the panel actor is the user's own pause (pausedBy
+    stays empty, the audit contract); another actor's hold keeps the
+    who/why/since for the force-release rail. Scheduler activity pauses
+    are reported separately and never flip the desired-state pause.
+    """
+    if not isinstance(record, dict) or not isinstance(status, dict):
+        return record
+    hold = status.get("hold") if isinstance(status.get("hold"), dict) else {}
+    held = bool(hold.get("held"))
+    actor = str(hold.get("actor") or "")
+    record["brokerKnown"] = True
+    record["brokerPaused"] = bool(status.get("paused"))
+    record["brokerActivityPaused"] = bool(status.get("activity_paused"))
+    record["brokerResident"] = str(status.get("resident") or "")
+    record["brokerResidentEvicted"] = bool(status.get("resident_evicted"))
+    record["brokerHeld"] = held
+    record["brokerHoldActor"] = actor
+    record["brokerHoldExpires"] = str(hold.get("expires") or "")
+    record["brokerHoldSecondsRemaining"] = number(hold.get("seconds_remaining"), None)
+    if held:
+        record["paused"] = True
+        record["online"] = False
+        record["state"] = "paused"
+        if actor in BROKER_USER_ACTORS:
+            record["pausedBy"] = ""
+            record["pausedReason"] = ""
+            record["pausedSince"] = 0
+        else:
+            record["pausedBy"] = actor
+            record["pausedReason"] = str(hold.get("reason") or "")
+            record["pausedSince"] = _broker_epoch_ms(
+                hold.get("since") or status.get("paused_since"))
+    elif not record.get("paused"):
+        record["pausedBy"] = ""
+        record["pausedReason"] = ""
+        record["pausedSince"] = 0
+    return record
+
+
 def miner_record(host, config, entry, index, summary, reachable, paused,
-                 host_nvidia, session_text=""):
+                 host_nvidia, session_text="", broker_status=None):
     """One display-ready miner row from its summary.
 
     The record cannot tell which transport produced the summary — that is the
@@ -1525,8 +1645,8 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
             or number(summary.get("xmrigHashrate", 0)) > 0
         )
     )
-
     if paused:
+        online = False
         state = "paused"
     elif online:
         state = "mining"
@@ -1558,6 +1678,9 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
         "user": config.get("user", ""),
         "unit": entry.get("unit", ""),
         "port": entry["port"],
+        # The k8s mapping rides on the row so the audit merge can match
+        # broker events by Deployment/gpu id (not an empty unit).
+        "k8s": k8s,
         # Lets a row tell "stopped" apart from "we could not ask".
         "hostReachable": bool(reachable),
         # The GPU names itself when it is running; the configured label
@@ -1631,6 +1754,18 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     record["sessionText"] = session_text
     record["throttled"] = (summary or {}).get("throttled") is True
     record["srbWindows"] = (summary or {}).get("srbWindows") or {}
+    # Stable broker-visible defaults; apply_broker_status fills them when
+    # miner-pause-broker answers.
+    record["brokerKnown"] = False
+    record["brokerPaused"] = False
+    record["brokerActivityPaused"] = False
+    record["brokerResident"] = ""
+    record["brokerResidentEvicted"] = False
+    record["brokerHeld"] = False
+    record["brokerHoldActor"] = ""
+    record["brokerHoldExpires"] = ""
+    record["brokerHoldSecondsRemaining"] = None
+    apply_broker_status(record, broker_status)
     return record
 
 
@@ -1783,6 +1918,35 @@ def poll_fleet():
     deploy_replicas = {name: state.get("spec") for name, state in deploy_state.items()}
     covered = broker_covered(vm_summaries, deploy_replicas)
 
+    # Broker live status: API-mode HOLDs pause the miner while Deployment
+    # replicas stay 1. Best-effort; deployment spec remains the fallback.
+    try:
+        _broker_gpus = fetch_broker_status()
+    except Exception:
+        _broker_gpus = []
+    _broker_by_deploy = {}
+    _broker_by_gpu = {}
+    for _bg in _broker_gpus:
+        if not isinstance(_bg, dict):
+            continue
+        _bdeploy = str(_bg.get("miner") or "")
+        if _bdeploy:
+            _broker_by_deploy[_bdeploy] = _bg
+        _bgpu = str(_bg.get("gpu") or "")
+        if _bgpu:
+            _broker_by_gpu[_bgpu] = _bg
+
+    def _broker_for(deploy):
+        if not deploy:
+            return None
+        if deploy in _broker_by_deploy:
+            return _broker_by_deploy[deploy]
+        if deploy.startswith("peakminer-"):
+            return _broker_by_gpu.get(deploy[len("peakminer-"):])
+        return None
+
+    _broker_records = []
+
     # Remote hosts are probed in parallel: each is one ssh round trip, and doing
     # them in sequence would make the panel's refresh wait for the sum.
     remote_summaries = {}
@@ -1869,11 +2033,14 @@ def poll_fleet():
             # cannot answer.
             k8s = entry.get("k8s") or {}
             paused = bool(k8s) and deploy_replicas.get(k8s.get("deploy", "")) == 0
+            _broker_status = _broker_for(str(k8s.get("deploy") or "")) if k8s else None
 
             # One record builder for every transport (contract §5): the
             # collector and the ssh probes hand over the same shapes.
             record = miner_record(host, config, entry, i, summary, reachable,
-                                  paused, host_nvidia, session_text=session_state)
+                                  paused, host_nvidia, session_text=session_state,
+                                  broker_status=_broker_status)
+            _broker_records.append((record, _broker_status))
             miners.append(record)
 
             if record["online"]:
@@ -1956,12 +2123,19 @@ def poll_fleet():
                               and v["epochMs"] > _pause["epochMs"] for v in _views):
             _record["pausedBy"] = _pause["actor"]
             _record["pausedReason"] = _pause["reason"]
-            _record["pausedSince"] = _pause["ts"]
+            # MinerRow derives the hold age from epoch milliseconds.
+            _record["pausedSince"] = _pause["epochMs"]
         _release = next((v for v in _views
                          if v["event"] in AUDIT_TERMINAL_EVENTS and not v["inferred"]), None)
         if _release:
             _record["lastReleasedBy"] = _release["actor"]
-            _record["lastReleasedAt"] = _release["ts"]
+            _record["lastReleasedAt"] = _release["epochMs"]
+
+    # Broker /status is live truth for API-mode HOLDs: apply it after the
+    # audit merge so a just-opened/just-cleared hold wins over ledger lag.
+    for _record, _status in _broker_records:
+        if isinstance(_status, dict):
+            apply_broker_status(_record, _status)
 
     # GPU + workload view: read-only, cached ~20 s inside gpu.py. A failure
     # here must never take the miners down with it — the panel renders the

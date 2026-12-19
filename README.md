@@ -62,7 +62,7 @@ Top-level config sections:
 
 | Section | Purpose |
 |---|---|
-| `fleet` | Hosts, SSH/IP/local flags, miners (port, unit, label, power limit, baseline alert band, optional `k8s.ns`/`k8s.deploy`) |
+| `fleet` | Hosts, SSH/IP/local flags, miners (port, unit, label, power limit, baseline alert band, optional `k8s.ns`/`k8s.deploy`, optional `pauseMode`) |
 | `gpu` | GPU host probes, CPU power flag, model/workload definitions, optional `cpuPower` |
 | `ai_workloads` | Managed deployments, namespace, host/GPU labels, optional probe and `switchGroup` |
 | `k8s` | Namespaces, kubeconfig, endpoints file, optional Secret lookup, broker URL/namespace/service/port/actor/prefix |
@@ -74,6 +74,7 @@ Top-level config sections:
 | `ssh` | `connect_timeout`, `server_alive_interval`, `control_persist`, `control_dir` |
 | `timeouts` | HTTP, SSH, GPU SSH, API, kubectl, k8s probe, MCP, broker cache, and audit grace timeouts in seconds |
 | `cache` | `gpu_ttl_seconds`, `models_ttl_seconds` |
+| `contract` | Optional cross-repo contract check: `inventory_dir` of FleetApplication YAML files, `broker_values` values.yaml, and `default_namespace` fallback |
 | `state_machines` | Declarative `miner`, `workload`, and `reconcile` machines: `states`, `initial`, `transitions`, `actions`, and ordered `observe` rules |
 | `mcp` | `enabled`, `allow_control`, HTTP host/port/token env |
 
@@ -84,6 +85,25 @@ Each workload probe can override the base URL with `baseUrl` or
 `metricsRegex`. `state_machines.<name>.observe` maps named boolean signals to a
 state in key order, with `default` as the fallback. `state_machines.miner.actions`
 also gates which control actions the MCP server accepts.
+
+### Pause modes
+
+For broker-managed k3s miners, pause defaults to HOLD: pause the miner and keep
+its resident model. EVICT (`miner-control evict`, or the RAM/EVICT control in the
+row) pauses the miner and also evicts the resident to free RAM/VRAM. On legacy
+Windows NSSM hosts, set `fleet.<host>.pauseMode` or a miner's own `pauseMode` to
+`stop` to map pause/resume to stop/start (useful when `nssm pause` resets the
+host). A miner-level `pauseMode` overrides the host default.
+
+### Contract check
+
+`reconcile.py --contract` compares the configured broker registry with the miner
+`fleet` registry and compares broker `resident`/`renderer` namespace declarations
+with FleetApplication YAML files in `contract.inventory_dir` (`<app>.yaml`, with
+the namespace under `workload_ref` or `destination`). `contract.default_namespace`
+(or `k8s.namespace`) fills entries that omit `residentNamespace` /
+`rendererNamespace`. Exit codes: 0 clean, 1 drift, 2 unknown (missing config or
+files).
 
 ## MCP
 

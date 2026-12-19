@@ -5,6 +5,7 @@ third-party packages, and no personal host inventory are needed.
 """
 from __future__ import annotations
 
+import base64
 import importlib.machinery
 import importlib.util
 import json
@@ -67,6 +68,24 @@ class ConfigAndFleet(unittest.TestCase):
     def test_explicit_missing_config_is_an_error(self):
         with self.assertRaises(self.cfgmod.ConfigError):
             self.cfgmod.load_config("/nonexistent/reverb-miner-manager/config.json")
+
+    def test_invalid_pause_mode_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = json.loads(FIXTURE.read_text())
+            data["fleet"]["winbox"]["pauseMode"] = "reboot"
+            path = Path(tmp) / "bad-host.json"
+            path.write_text(json.dumps(data))
+            with self.assertRaises(self.cfgmod.ConfigError) as host_error:
+                self.cfgmod.load_config(str(path))
+            self.assertIn("pauseMode", str(host_error.exception))
+
+            data = json.loads(FIXTURE.read_text())
+            data["fleet"]["winbox"]["miners"][0]["pauseMode"] = "reboot"
+            path = Path(tmp) / "bad-miner.json"
+            path.write_text(json.dumps(data))
+            with self.assertRaises(self.cfgmod.ConfigError) as miner_error:
+                self.cfgmod.load_config(str(path))
+            self.assertIn("pauseMode", str(miner_error.exception))
 
     def test_legacy_host_overrides_still_apply(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -333,6 +352,198 @@ class ReconcileContract(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertFalse(result["live"])
         self.assertIn("unknown", result["error"])
+
+    def _write_contract(self, tmp, *, broker_values, inventory):
+        base = Path(tmp)
+        inv = base / "inventory"
+        inv.mkdir()
+        for name, namespace in inventory.items():
+            (inv / f"{name}.yaml").write_text(
+                "apiVersion: fleet.example/v1\nkind: FleetApplication\n"
+                f"metadata:\n  name: {name}\nspec:\n  destination:\n    namespace: {namespace}\n",
+                encoding="utf-8",
+            )
+        broker = base / "values.yaml"
+        broker.write_text(broker_values, encoding="utf-8")
+        return inv, broker
+
+    @staticmethod
+    def _broker_values(*, renderer_namespace=True, resident_namespace="inference"):
+        lines = [
+            "pauseScheduler:",
+            "  gpus:",
+            '    - id: "1000"',
+            "      node: alpha",
+            "      miner: peakminer-1000",
+            '      instance: "127.0.0.1:4069"',
+            "      resident: vllm-alpha-1000",
+            f"      residentNamespace: {resident_namespace}",
+            "      renderer: llama-alpha-1000",
+        ]
+        if renderer_namespace:
+            lines.append("      rendererNamespace: inference")
+        lines.extend([
+            "    - id: \"2000\"",
+            "      node: beta",
+            "      miner: peakminer-beta-2000",
+            "      instance: \"127.0.0.1:21554\"",
+        ])
+        return "\n".join(lines) + "\n"
+
+    def test_contract_clean_when_namespaces_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inv, broker = self._write_contract(
+                tmp,
+                broker_values=self._broker_values(),
+                inventory={
+                    "vllm-alpha-1000": "inference",
+                    "llama-alpha-1000": "inference",
+                },
+            )
+            result, code = self.reconcile.contract_drift({
+                "inventory_dir": str(inv),
+                "broker_values": str(broker),
+                "default_namespace": "mining",
+            })
+        self.assertTrue(result["ok"])
+        self.assertEqual(code, 0)
+        self.assertEqual(result["drift"], [])
+
+    def test_contract_detects_renderer_and_resident_namespace_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inv, broker = self._write_contract(
+                tmp,
+                broker_values=self._broker_values(
+                    renderer_namespace=False, resident_namespace="mining"
+                ),
+                inventory={
+                    "vllm-alpha-1000": "inference",
+                    "llama-alpha-1000": "inference",
+                },
+            )
+            result, code = self.reconcile.contract_drift({
+                "inventory_dir": str(inv),
+                "broker_values": str(broker),
+                "default_namespace": "mining",
+            })
+        self.assertFalse(result["ok"])
+        self.assertEqual(code, 1)
+        text = "\n".join(result["drift"])
+        self.assertIn("renderer", text)
+        self.assertIn("resident", text)
+        self.assertIn("inference", text)
+
+    def test_contract_unknown_when_config_or_files_missing(self):
+        result, code = self.reconcile.contract_drift({})
+        self.assertTrue(result["unknown"])
+        self.assertEqual(code, 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            result, code = self.reconcile.contract_drift({
+                "inventory_dir": tmp,
+                "broker_values": str(Path(tmp) / "missing.yaml"),
+                "default_namespace": "mining",
+            })
+        self.assertTrue(result["unknown"])
+        self.assertEqual(code, 2)
+
+
+class WindowsMinerCompat(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.poll = load_module("poll_windows_test", "poll.py")
+
+    @staticmethod
+    def _decode_encoded(command):
+        encoded = command.split("-EncodedCommand ", 1)[1].strip()
+        return base64.b64decode(encoded).decode("utf-16-le")
+
+    def test_windows_summary_uses_x_api_key_not_bearer(self):
+        config = {
+            "platform": "windows",
+            "nssmPath": "C:\\tools\\nssm.exe",
+            "miners": [{"port": 4070, "unit": "miner-svc"}],
+        }
+        command = self.poll.windows_summary_command(config, config["miners"][0])
+        script = self._decode_encoded(command)
+        self.assertIn("X-API-Key", script)
+        self.assertNotIn("Bearer", script)
+        self.assertIn("miner-svc", script)
+        self.assertIn("4070", script)
+
+    def test_windows_ssh_parses_port_tags_and_ignores_stray_lines(self):
+        payload = {
+            "algorithms": [{
+                "name": "randomx",
+                "hashrate": {"1min": 10},
+                "shares": {"accepted": 1},
+                "pool": {"pool": "p"},
+            }],
+            "cpu_devices": [],
+        }
+        completed = mock.Mock(
+            returncode=0,
+            stdout="stray banner\nMINER 4070 " + json.dumps(payload) + "\n",
+        )
+        config = {
+            "platform": "windows",
+            "ssh": "winbox",
+            "user": "operator",
+            "nssmPath": "C:\\tools\\nssm.exe",
+            "miners": [{"port": 4070, "unit": "miner-svc"}],
+        }
+        with mock.patch.object(self.poll.subprocess, "run", return_value=completed) as run:
+            result = self.poll.query_host_over_ssh(config)
+        self.assertEqual(sorted(result), [4070])
+        self.assertEqual(result[4070]["xmrigHashrate"], 10)
+        script = self._decode_encoded(run.call_args[0][0][-1])
+        self.assertIn("X-API-Key", script)
+
+    def test_kryptex_gpu_read_uses_host_api_key(self):
+        srb = {
+            "miner_version": "3.9.0",
+            "algorithms": [{
+                "name": "randomx",
+                "hashrate": {"1min": 42, "1hr": 40},
+                "shares": {"accepted": 1},
+                "pool": {"pool": "p", "wallet": "w"},
+            }],
+            "gpu_devices": [{
+                "model": "RTX_4060",
+                "temperature": 50,
+                "fan_speed_percent": 20,
+            }],
+        }
+        xmrig = {
+            "hashrate": {"total": [0, 5, 4]},
+            "results": {"shares_good": 2, "shares_total": 3},
+            "algo": "rx/0",
+            "connection": {"pool": "p"},
+            "cpu": {"brand": "Test CPU"},
+        }
+        completed = mock.Mock(
+            returncode=0,
+            stdout=json.dumps(srb) + "\nSRB_END\n" + json.dumps(xmrig) + "\nXMR_END\n",
+        )
+        config = {
+            "ssh": "winbox",
+            "user": "operator",
+            "nssmPath": "C:\\tools\\nssm.exe",
+            "cpuApiPath": "/2/summary",
+            "miners": [
+                {"port": 4070, "unit": "miner-svc"},
+                {"port": 12000, "unit": "cpu-svc"},
+            ],
+        }
+        with mock.patch.object(self.poll.subprocess, "run", return_value=completed) as run:
+            result = self.poll.query_kryptex_rig(config)
+        self.assertEqual(sorted(result), [4070, 12000])
+        self.assertEqual(result[4070]["hashrate"], 42.0)
+        gpu_command = run.call_args[0][0][-1].split("; echo SRB_END", 1)[0].strip()
+        script = self._decode_encoded(gpu_command)
+        self.assertIn("X-API-Key", script)
+        self.assertNotIn("Bearer", script)
+        self.assertIn("miner-svc", script)
+        self.assertIn("4070", script)
 
 
 if __name__ == "__main__":

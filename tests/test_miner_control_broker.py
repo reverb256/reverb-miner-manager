@@ -205,6 +205,35 @@ class BrokerHotPath(unittest.TestCase):
         self.assertEqual(raised.exception.code, 1)
         self.assertIn("Unknown unit for alpha", output.getvalue())
 
+    def test_nssm_pause_mode_is_per_miner_override(self):
+        self.assertTrue(self.mc._pause_via_stop({}, {"pauseMode": "stop"}))
+        self.assertFalse(self.mc._pause_via_stop({"pauseMode": "pause"}, {"pauseMode": "stop"}))
+        self.assertTrue(self.mc._pause_via_stop({"pauseMode": "stop"}, {"pauseMode": "pause"}))
+
+        base = self.mc.FLEET["winbox"]["miners"][0]
+        default_miner = dict(base)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(self.mc.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(self.mc, "nssm_status", return_value=(True, "stopped", "")):
+            ok, state, error = self.mc.nssm_control(default_miner, "pause")
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "stopped")
+        self.assertIn("nssm.exe stop miner-svc", calls[0][-1])
+
+        calls.clear()
+        override_miner = dict(base, pauseMode="pause")
+        with mock.patch.object(self.mc.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(self.mc, "nssm_status", return_value=(True, "paused", "")):
+            ok, state, error = self.mc.nssm_control(override_miner, "pause")
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "paused")
+        self.assertIn("nssm.exe pause miner-svc", calls[0][-1])
+
     def test_k3s_pause_maps_to_the_requested_broker_gpu(self):
         _config, miner = self.mc.find_miner("alpha", "peakminer-1000.service")
         calls = []

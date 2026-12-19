@@ -106,6 +106,24 @@ class StateMachineConfig(unittest.TestCase):
         self.assertEqual(workload.observe({"pending": True}), "inactive")
         self.assertEqual(workload.observe({}), "unknown")
 
+    def test_state_machine_schema_refuses_inline_secret_fields(self):
+        data = json.loads(FIXTURE.read_text())
+        machines = self.cfgmod.default_config()["state_machines"]
+        machines["miner"]["actions"]["pause"]["token"] = "inline-secret"
+        data["state_machines"] = machines
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "secret.json"
+            path.write_text(json.dumps(data))
+            with self.assertRaises(self.cfgmod.ConfigError) as ctx:
+                self.cfgmod.load_config(str(path))
+        self.assertIn("unknown key", str(ctx.exception))
+
+    def test_missing_signals_fail_closed_for_every_machine(self):
+        machines = self.cfgmod.load_config()["state_machines"]
+        for name in ("miner", "workload", "reconcile"):
+            with self.subTest(machine=name):
+                self.assertEqual(self.state.observe(machines, name, {}), "unknown")
+
     def test_config_changes_observe_order_and_actions(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = write_config({

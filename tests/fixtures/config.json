@@ -3,6 +3,11 @@
   "defaults": {
     "gpuApiPath": "/summary"
   },
+  "contract": {
+    "inventory_dir": "",
+    "broker_values": "",
+    "default_namespace": "mining"
+  },
   "fleet": {
     "alpha": {
       "ssh": "localhost",

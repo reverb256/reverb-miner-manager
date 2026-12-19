@@ -473,14 +473,19 @@ def nssm_service_name(miner):
     return miner.get("unit", "")
 
 
+def _pause_via_stop(miner, config):
+    """Per-miner pauseMode wins over the host default."""
+    return (miner.get("pauseMode") or config.get("pauseMode")) == "stop"
+
+
 def nssm_control(miner, action):
     """Run `nssm <action> <service>` over ssh on the miner's host.
 
     Returns (ok, state, error). state is "running"/"stopped"/"paused".
 
-    A service that is NOT_PAUSABLE (pearlhash on win-a) cannot use
-    `nssm pause`/`continue`; those hosts set pauseMode="stop", which maps the
-    panel's pause/resume to stop/start instead.
+    A service that cannot use `nssm pause`/`continue` maps pause/resume to
+    stop/start. Set `pauseMode="stop"` on the host or on one miner; the
+    per-miner value overrides the host default.
     """
     config = nssm_config(miner)
     service = nssm_service_name(miner)
@@ -493,11 +498,11 @@ def nssm_control(miner, action):
         status_ok, state, _ = nssm_status(miner)
         expected = {"start": "running", "stop": "stopped", "pause": "paused",
                     "resume": "running", "restart": "running"}[action]
-        if config.get("pauseMode") == "stop" and action in ("pause", "resume"):
+        if _pause_via_stop(miner, config) and action in ("pause", "resume"):
             expected = "stopped" if action == "pause" else "running"
         return status_ok and state == expected, state, ""
     target, nssm_path = nssm_target(miner)
-    pause_via_stop = config.get("pauseMode") == "stop"
+    pause_via_stop = _pause_via_stop(miner, config)
     if pause_via_stop and action == "pause":
         verb, expected = "stop", "stopped"
     elif pause_via_stop and action == "resume":

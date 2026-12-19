@@ -9,7 +9,7 @@ the README for the schema.
 
 Exports kept stable for the panel, CLI tools, and tests:
   FLEET, GPU_FLEET, AI_WORKLOADS, K8S, TELEMETRY, PATHS, REVENUE, MCP,
-  DEFAULTS, STATE_MACHINES, TIMEOUTS, CACHE, PROCESSES, SSH
+  DEFAULTS, STATE_MACHINES, TIMEOUTS, CACHE, PROCESSES, SSH, CONTRACT
   SSH_OPTIONS, SSH_BASIC_OPTIONS, switch_siblings(), hosts(), find_miner()
 """
 from __future__ import annotations
@@ -45,6 +45,7 @@ TIMEOUTS = CONFIG["timeouts"]
 CACHE = CONFIG["cache"]
 PROCESSES = CONFIG["processes"]
 SSH = CONFIG["ssh"]
+CONTRACT = CONFIG["contract"]
 
 
 

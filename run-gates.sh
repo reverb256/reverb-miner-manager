@@ -10,7 +10,7 @@ export MINERS_NO_CACHE=1
 unset OMARCHY_MINERS_HOSTS
 
 echo "== Python syntax =="
-python3 -m py_compile config.py fleet.py poll.py gpu.py reconcile.py
+python3 -m py_compile config.py state.py fleet.py poll.py gpu.py reconcile.py
 for script in reverb-miner-config reverb-miner-mcp prl-revenue xmr-revenue miner-control ai-control; do
   python3 -m py_compile "$script"
 done

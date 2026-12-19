@@ -50,7 +50,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fleet import AI_WORKLOADS, switch_siblings, K8S  # noqa: E402
+from fleet import AI_WORKLOADS, switch_siblings, K8S, STATE_MACHINES, TIMEOUTS  # noqa: E402
+import state as state_mod  # noqa: E402
 
 ACTIONS = ("start", "stop", "restart", "status", "switch")
 KUBECONFIG = os.path.expanduser(str(K8S.get("kubeconfig") or "~/.kube/config"))
@@ -72,7 +73,8 @@ def _load_k8s_candidates():
 
 
 K8S_API_CANDIDATES = _load_k8s_candidates()
-K8S_PROBE_TIMEOUT = 2.0
+K8S_PROBE_TIMEOUT = float(TIMEOUTS.get("k8s_probe_seconds") or 2.0)
+KUBECTL_TIMEOUT = float(TIMEOUTS.get("kubectl_seconds") or 30)
 UNREACHABLE_MARKERS = (
     "connection refused",
     "dial tcp",
@@ -130,7 +132,7 @@ def run_k8s(command, env):
     """Run kubectl; if its pinned endpoint is unreachable, retry once via peers."""
     try:
         completed = subprocess.run(
-            command, capture_output=True, text=True, timeout=30, check=False, env=env
+            command, capture_output=True, text=True, timeout=KUBECTL_TIMEOUT, check=False, env=env
         )
     except subprocess.TimeoutExpired:
         completed, reason = None, "kubectl timed out"
@@ -146,11 +148,11 @@ def run_k8s(command, env):
         print(f"ai-control: {reason} — retrying via {endpoint}", file=sys.stderr)
         retry = [command[0], "--server", f"https://{endpoint}", *command[1:]]
         return subprocess.run(
-            retry, capture_output=True, text=True, timeout=30, check=False, env=env
+            retry, capture_output=True, text=True, timeout=KUBECTL_TIMEOUT, check=False, env=env
         )
     if completed is not None:
         return completed
-    raise subprocess.TimeoutExpired(command, 30)
+    raise subprocess.TimeoutExpired(command, KUBECTL_TIMEOUT)
 
 
 def fail(message, code=1, **extra):
@@ -309,7 +311,7 @@ def main():
         # workload is NOT a failure, and a dead API is NEVER reported as a
         # pause.
         if completed.returncode != 0:
-            state = "unknown"
+            state = state_mod.observe(STATE_MACHINES, "workload", {"default": True})
         else:
             try:
                 deploy_state = json.loads(output)
@@ -317,14 +319,12 @@ def main():
                 ready = deploy_state.get("status", {}).get("readyReplicas", 0) or 0
             except (ValueError, AttributeError):
                 spec, ready = -1, 0
-            if spec == 0:
-                state = "paused"
-            elif ready > 0:
-                state = "active"
-            elif spec > 0:
-                state = "inactive"
-            else:
-                state = "unknown"
+            state = state_mod.observe(STATE_MACHINES, "workload", {
+                "paused": spec == 0,
+                "ready": ready > 0,
+                "pending": spec > 0,
+                "default": True,
+            })
 
     print(json.dumps({
         "ok": ok,

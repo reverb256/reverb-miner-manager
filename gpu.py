@@ -40,12 +40,13 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fleet import GPU_FLEET, SSH_OPTIONS, K8S, PATHS  # noqa: E402
+from fleet import GPU_FLEET, SSH_OPTIONS, K8S, PATHS, DEFAULTS, TIMEOUTS, CACHE, PROCESSES  # noqa: E402
 
 HOST_NAME = socket.gethostname().split(".")[0]
-SSH_TIMEOUT_SECONDS = 30
-GPU_TTL_SECONDS = 20.0
-MODELS_TTL_SECONDS = 300.0
+SSH_TIMEOUT_SECONDS = float(TIMEOUTS.get("gpu_ssh_seconds") or 30)
+GPU_KUBECTL_TIMEOUT = float(TIMEOUTS.get("gpu_kubectl_seconds") or 8)
+GPU_TTL_SECONDS = float(CACHE.get("gpu_ttl_seconds") or 20)
+MODELS_TTL_SECONDS = float(CACHE.get("models_ttl_seconds") or 300)
 
 _CACHE_DIR = os.path.expanduser(str(PATHS.get("cache_dir") or "")) or f"/run/user/{os.getuid()}"
 if not os.path.isdir(_CACHE_DIR):
@@ -64,34 +65,8 @@ NVIDIA_FIELDS = [
 
 # Process-name needles -> the label shown as the GPU's owner. First hit wins;
 # the fallback is the process basename.
-APP_MARKERS = [
-    ("peakminer", "miner"),
-    ("xmrig", "miner"),
-    ("srbminer", "miner"),
-    ("pearlhash", "miner"),
-    ("llama-server", "llama.cpp"),
-    ("llama-swap", "llama.cpp"),
-    ("llama", "llama.cpp"),
-    ("stabilitymatrix", "ComfyUI"),
-    ("/opt/conda", "voice-models"),
-    ("llmster", "LM Studio"),
-    ("lm studio", "LM Studio"),
-    ("ollama", "ollama"),
-    ("vesktop", "desktop (vesktop)"),
-    ("chromium", "browser"),
-    ("chrome", "browser"),
-    ("ffmpeg", "transcode"),
-]
-
-# Desktop/driver housekeeping processes that nvidia-smi lists on Windows but
-# that never own a workload — filtered out of the owner column.
-APP_SKIP = [
-    "dwm.exe", "logonui", "nvidia overlay", "crossdeviceresume", "nvcontainer",
-    "explorer.exe", "searchhost", "textinputhost", "runtimebroker",
-    "shellexperiencehost", "startmenuexperiencehost", "widgets.exe", "lockapp",
-    "msedgewebview2", "phoneexperiencehost", "tabtip", "applicationframehost",
-    "systemsettings.exe", "shellhost", "steamwebhelper", "textinputhost",
-]
+APP_MARKERS = [tuple(item) for item in (PROCESSES.get("markers") or [])]
+APP_SKIP = list(PROCESSES.get("skip") or [])
 
 # PCI id -> a short name for the amdgpu cards (product_name is empty on these
 # builds; both the RX 5600 and 5700 families report 1002:731f).
@@ -127,6 +102,33 @@ def _int(value, fallback=None):
 
 def _basename(path):
     return str(path or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _probe_base(probe, port):
+    """Base URL for a workload probe: baseUrl, else host/scheme from config."""
+    base = str(probe.get("baseUrl") or "").rstrip("/")
+    if base:
+        return base
+    host = str(probe.get("host") or DEFAULTS.get("probeHost") or "127.0.0.1")
+    scheme = str(probe.get("scheme") or DEFAULTS.get("probeScheme") or "http")
+    return f"{scheme}://{host}:{port}"
+
+
+def _probe_endpoint(probe, port):
+    base = str(probe.get("baseUrl") or "").rstrip("/")
+    if base:
+        for prefix in ("http://", "https://"):
+            if base.startswith(prefix):
+                return base[len(prefix):]
+        return base
+    host = str(probe.get("host") or DEFAULTS.get("probeHost") or "127.0.0.1")
+    return f"{host}:{port}"
+
+
+def _probe_path(probe, key, default):
+    paths = probe.get("paths") if isinstance(probe.get("paths"), dict) else {}
+    value = paths.get(key)
+    return str(value) if value else default
 
 
 # ---------------------------------------------------------------------------
@@ -237,6 +239,7 @@ def _linux_script(config, include_models):
         ptype = probe.get("type")
         name = probe.get("name", ptype or "?")
         port = probe.get("port")
+        base = _probe_base(probe, port)
         parts.append('echo "@SECT:WL{0}"'.format(index))
         parts.append('echo "#NAME"')
         parts.append(f'echo "{name}"')
@@ -246,63 +249,70 @@ def _linux_script(config, include_models):
 
         if ptype == "llama_server":
             parts.append('echo "#HEALTH"')
-            parts += curl(f"http://127.0.0.1:{port}/health")
+            parts += curl(f"{base}{_probe_path(probe, 'health', '/health')}")
             parts.append('echo "#PROPS"')
-            parts += curl(f"http://127.0.0.1:{port}/props")
+            parts += curl(f"{base}{_probe_path(probe, 'props', '/props')}")
             parts.append('echo "#SLOTS"')
-            parts += curl(f"http://127.0.0.1:{port}/slots")
+            parts += curl(f"{base}{_probe_path(probe, 'slots', '/slots')}")
         elif ptype == "llama_swap":
             parts.append('echo "#RUNNING"')
-            parts += curl(f"http://127.0.0.1:{port}/running")
+            parts += curl(f"{base}{_probe_path(probe, 'running', '/running')}")
             parts.append('echo "#MODELS"')
-            parts += curl(f"http://127.0.0.1:{port}/v1/models")
+            parts += curl(f"{base}{_probe_path(probe, 'models', '/v1/models')}")
         elif ptype == "lmstudio":
             parts.append('echo "#MODELS"')
-            parts += curl(f"http://127.0.0.1:{port}/api/v0/models")
+            parts += curl(f"{base}{_probe_path(probe, 'models', '/api/v0/models')}")
         elif ptype == "ollama":
             parts.append('echo "#PS"')
-            parts += curl(f"http://127.0.0.1:{port}/api/ps")
+            parts += curl(f"{base}{_probe_path(probe, 'ps', '/api/ps')}")
             parts.append('echo "#TAGS"')
-            parts += curl(f"http://127.0.0.1:{port}/api/tags")
+            parts += curl(f"{base}{_probe_path(probe, 'tags', '/api/tags')}")
         elif ptype == "comfyui":
             parts.append('echo "#QUEUE"')
-            parts += curl(f"http://127.0.0.1:{port}/queue")
+            parts += curl(f"{base}{_probe_path(probe, 'queue', '/queue')}")
             parts.append('echo "#STATS"')
-            parts += curl(f"http://127.0.0.1:{port}/system_stats")
+            parts += curl(f"{base}{_probe_path(probe, 'stats', '/system_stats')}")
         elif ptype == "vllm":
             # /health returns 200 with an empty body: capture only the
             # status code. /v1/models names the live model; /metrics is
             # filtered to the few busy/cache series we render (no HELP
             # lines: gpu.py treats any "#" line as an inner marker).
+            metrics_regex = str(probe.get("metricsRegex") or (
+                "^vllm:(num_requests_running|num_requests_waiting|"
+                "kv_cache_usage_perc|prefix_cache_queries_total|"
+                "prefix_cache_hits_total|prompt_tokens_total|"
+                "generation_tokens_total)"
+            )).replace("\n", "")
             parts.append('echo "#HEALTH"')
             parts.append(
                 f"curl -s --connect-timeout 1 --max-time 2 -o /dev/null "
-                f"-w '%{{http_code}}' http://127.0.0.1:{port}/health 2>/dev/null"
+                f"-w '%{{http_code}}' {base}{_probe_path(probe, 'health', '/health')} 2>/dev/null"
             )
             parts.append('echo ""')
             parts.append('echo "#MODELS"')
-            parts += curl(f"http://127.0.0.1:{port}/v1/models")
+            parts += curl(f"{base}{_probe_path(probe, 'models', '/v1/models')}")
             parts.append('echo "#METRICS"')
             parts.append(
                 f"curl -s --connect-timeout 1 --max-time 2 "
-                f"http://127.0.0.1:{port}/metrics 2>/dev/null | "
-                "grep -E '^vllm:(num_requests_running|num_requests_waiting|"
-                "kv_cache_usage_perc|prefix_cache_queries_total|"
-                "prefix_cache_hits_total|prompt_tokens_total|"
-                "generation_tokens_total)' | head -20"
+                f"{base}{_probe_path(probe, 'metrics', '/metrics')} 2>/dev/null | "
+                f"grep -E '{metrics_regex}' | head -20"
             )
             parts.append('echo ""')
         elif ptype == "http":
-            path = probe.get("healthPath", "/")
+            path = _probe_path(probe, "health", probe.get("healthPath", "/"))
             parts.append('echo "#HEALTH"')
-            parts += curl(f"http://127.0.0.1:{port}{path}")
+            parts += curl(f"{base}{path}")
         elif ptype == "k8s_deploy":
             # Only meaningful while the deployment runs; a dead ClusterIP
             # rejects instantly, so this is cheap when the service is asleep.
             svc_ip = probe.get("serviceIP")
-            if svc_ip:
+            scheme = str(probe.get("scheme") or DEFAULTS.get("probeScheme") or "http")
+            if probe.get("baseUrl") or probe.get("host") or svc_ip:
+                target = str(probe.get("baseUrl") or "").rstrip("/") or (
+                    f"{scheme}://{svc_ip}:{port}" if svc_ip else base
+                )
                 parts.append('echo "#SVC"')
-                parts += curl(f"http://{svc_ip}:{port}/")
+                parts += curl(f"{target}{_probe_path(probe, 'health', '/')}")
         elif ptype == "transcodes":
             parts.append('echo "#COUNT"')
             parts.append("pgrep -x ffmpeg 2>/dev/null | wc -l")
@@ -322,19 +332,22 @@ def _linux_script(config, include_models):
     return "\n".join(parts)
 
 
-def _llama_swap_slot_script(port, model_ids):
+def _llama_swap_slot_script(probe, model_ids):
     """The second-pass curls: one `@SECT:SSLOT<n>` per running model.
 
     A model id is URL-quoted (`peer/model` is legal), and llama-swap is asked
     rather than the upstream port so the answer survives a port change in the
-    rendered command.
+    rendered command. Probe host/paths come from config (`_probe_base`).
     """
+    base = _probe_base(probe, probe.get("port"))
+    template = str(probe.get("upstreamSlotsPath") or "/upstream/{model}/slots")
     parts = []
     for index, model_id in enumerate(model_ids):
+        path = template.replace("{model}", quote(str(model_id), safe=""))
         parts.append(f'echo "@SECT:SSLOT{index}"')
         parts.append(
             f'curl -s --connect-timeout 1 --max-time 2 '
-            f'"http://127.0.0.1:{port}/upstream/{quote(str(model_id), safe='')}/slots" 2>/dev/null'
+            f'"{base}{path}" 2>/dev/null'
         )
         parts.append('echo ""')
     return "\n".join(parts)
@@ -431,7 +444,7 @@ def _add_llama_swap_slots(name, config, sections):
         if not model_ids:
             continue
         _host, extra, reachable = _probe_command(
-            name, config, _llama_swap_slot_script(probe.get("port"), model_ids)
+            name, config, _llama_swap_slot_script(probe, model_ids)
         )
         if not reachable or not extra:
             continue
@@ -704,7 +717,7 @@ def parse_llama_server(host, probe, section):
         })
     return {
         "host": host, "kind": "llm", "type": "llama-server", "name": probe.get("name", ""),
-        "endpoint": f"127.0.0.1:{probe.get('port')}",
+        "endpoint": _probe_endpoint(probe, probe.get("port")),
         "health": bool(healthy), "state": "loaded" if healthy else "down",
         "loadedCount": len(models), "catalogCount": len(models),
         # A loaded model is not work. These four keys are what the bar counts.
@@ -780,7 +793,7 @@ def parse_llama_swap(host, probe, section):
         })
     return {
         "host": host, "kind": "llm", "type": "llama-swap", "name": probe.get("name", ""),
-        "endpoint": f"127.0.0.1:{probe.get('port')}",
+        "endpoint": _probe_endpoint(probe, probe.get("port")),
         "health": bool(health),
         "state": "loaded" if loaded_ids else ("idle" if health else "down"),
         "loadedCount": len(loaded_ids), "catalogCount": len(catalog_ids),
@@ -801,7 +814,7 @@ def parse_lmstudio(host, probe, section):
             error = str(payload.get("error"))[:80]
         return {
             "host": host, "kind": "llm", "type": "lmstudio", "name": probe.get("name", ""),
-            "endpoint": f"127.0.0.1:{probe.get('port')}",
+            "endpoint": _probe_endpoint(probe, probe.get("port")),
             "health": bool(entries is not None), "state": "down",
             "loadedCount": 0, "catalogCount": 0, "models": [], "error": error or "no response",
         }
@@ -814,7 +827,7 @@ def parse_lmstudio(host, probe, section):
     } for entry in loaded]
     return {
         "host": host, "kind": "llm", "type": "lmstudio", "name": probe.get("name", ""),
-        "endpoint": f"127.0.0.1:{probe.get('port')}",
+        "endpoint": _probe_endpoint(probe, probe.get("port")),
         "health": True,
         "state": "loaded" if loaded else "idle",
         "loadedCount": len(loaded), "catalogCount": len(entries),
@@ -843,7 +856,7 @@ def parse_ollama(host, probe, section):
     healthy = isinstance(ps, dict) and not ps.get("error")
     return {
         "host": host, "kind": "llm", "type": "ollama", "name": probe.get("name", ""),
-        "endpoint": f"127.0.0.1:{probe.get('port')}",
+        "endpoint": _probe_endpoint(probe, probe.get("port")),
         "health": bool(healthy),
         "state": "loaded" if models else ("idle" if healthy else "down"),
         "loadedCount": len(models),
@@ -864,7 +877,7 @@ def parse_comfyui(host, probe, section):
     return {
         "host": host, "kind": probe.get("kind", "image"), "type": "comfyui",
         "name": probe.get("name", "ComfyUI"),
-        "endpoint": f"127.0.0.1:{probe.get('port')}",
+        "endpoint": _probe_endpoint(probe, probe.get("port")),
         "health": bool(healthy),
         "state": "busy" if running > 0 else ("idle" if healthy else "down"),
         "busy": running > 0, "queueRunning": running, "queuePending": pending,
@@ -887,7 +900,7 @@ def parse_http(host, probe, section):
     return {
         "host": host, "kind": probe.get("kind", "other"), "type": "http",
         "name": probe.get("name", ""),
-        "endpoint": f"127.0.0.1:{probe.get('port')}",
+        "endpoint": _probe_endpoint(probe, probe.get("port")),
         "health": ok, "state": state if ok else "down",
         "models": [], "error": "" if ok else "no response",
     }
@@ -948,7 +961,7 @@ def parse_vllm(host, probe, section):
     return {
         "host": host, "kind": probe.get("kind", "llm"), "type": "vllm",
         "name": probe.get("name", "vLLM"),
-        "endpoint": f"127.0.0.1:{probe.get('port')}",
+        "endpoint": _probe_endpoint(probe, probe.get("port")),
         "health": bool(healthy),
         "state": "loaded" if healthy else "down",
         "loadedCount": len(models) if healthy else 0,
@@ -987,7 +1000,11 @@ def parse_k8s_deploy(host, probe, section, deploy_replicas):
     return {
         "host": host, "kind": probe.get("kind", "other"), "type": "k8s-deploy",
         "name": probe.get("name", ""),
-        "endpoint": f"{probe.get('serviceIP')}:{probe.get('port')}",
+        "endpoint": (
+            _probe_endpoint(probe, probe.get("port"))
+            if (probe.get("baseUrl") or probe.get("host"))
+            else f"{probe.get('serviceIP')}:{probe.get('port')}"
+        ),
         "health": healthy, "state": state, "asleep": False,
         "models": [], "error": error,
     }
@@ -1034,7 +1051,7 @@ def query_k8s():
     def get(*args):
         try:
             completed = subprocess.run(
-                [kubectl, *args], capture_output=True, text=True, timeout=8, check=False, env=env,
+                [kubectl, *args], capture_output=True, text=True, timeout=GPU_KUBECTL_TIMEOUT, check=False, env=env,
             )
         except (subprocess.TimeoutExpired, OSError):
             return None

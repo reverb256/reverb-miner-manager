@@ -28,6 +28,12 @@ bash run-gates.sh        # desktop only (needs the Wayland session); see GATES.m
   zephyr is the operator's desktop, **not a work lane**: never run builds,
   suites, pytest loops or retry storms there. Never on sentry or forge. See R107.
 
+## Visual style
+
+- Follow the fleet visual system in `DesktopCard.qml` and `components/DesktopRow.qml`; the drop-down panel and all rows use the same glass surfaces, pill chips, and tone rules.
+- Colour comes only from `Commons.Color` and `Style`: `accent` marks nominal active/selected state, `urgent` is reserved for anomalies and stop confirms, and `muted`/dim mark paused/idle. No hardcoded hex.
+- Workspace rule: `OMARCHY-PLUGIN-DESIGN.md` at the `~/Work` root.
+
 ## Secrets and personal details
 
 - No secrets, tokens, keys, `.env` files, databases or tool/session state (`.hermes/`, `.cursor/`, `.claude/` and the like) in any commit. Stage explicit paths; never `git add -A` or `git add .`.

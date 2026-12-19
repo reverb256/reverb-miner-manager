@@ -10,15 +10,13 @@ import qs.Ui
 // Read-only — workload rows have no control surface by design.
 //
 // Geometry and colour are the panel's ONE row spec (written down in
-// MinerRow.qml): the same 0.05/0.02 surface, Style.spacing.lg vertical
-// padding, Style.space(10) inset, the same one-word Style.space(58) state pill
-// on the LEFT, bodySmall bold name and caption dim detail.
+// MinerRow.qml): the same glass row surface, Style.spacing.lg vertical
+// padding, Style.space(10) inset, the same one-word status pill on the LEFT,
+// bodySmall bold name and caption dim detail.
 //
-// The state used to be a bare bold word pinned to the right edge, so this list
-// did not line up with the miner and AI rows above it: the same fleet read as
-// a pill column, a chip column and a plain-text column. The pill is what makes
-// it one list. A workload row differs from a miner row only in what it omits
-// (no meter, no controls).
+// The state pill uses the fleet card's tone semantics: accent for active,
+// dim for paused, urgent for down. The pill is what makes the miner, AI, and
+// workload lists read as one list.
 Item {
   id: root
 
@@ -35,8 +33,9 @@ Item {
   property string fontFamily: Style.font.family
 
   readonly property color dim: Qt.darker(foreground, 1.55)
+  readonly property color accent: Commons.Color.accent
   readonly property bool live: root.stateHealthy && !root.stateDimmed
-  readonly property color stateColor: root.stateHealthy ? root.foreground : (root.stateDimmed ? root.dim : root.urgent)
+  readonly property color stateColor: root.stateHealthy ? root.accent : (root.stateDimmed ? root.dim : root.urgent)
   // A stop the user asked for is stated (dim); running-and-unhealthy or
   // unreachable is the failure, exactly as on the miner rows.
   readonly property bool stateFlagged: !root.stateHealthy && !root.stateDimmed
@@ -49,10 +48,10 @@ Item {
 
   BorderSurface {
     anchors.fill: parent
-    radius: Style.cornerRadius
-    color: root.alpha(root.foreground, root.live ? 0.05 : 0.02)
+    radius: Style.cornerRadius + Style.space(3)
+    color: root.alpha(root.foreground, root.live ? 0.045 : 0.022)
     borderSpec: root.stateFlagged
-      ? Border.flat(root.alpha(root.urgent, 0.35), 1)
+      ? Border.flat(root.alpha(root.urgent, 0.32), 1)
       : Border.none()
   }
 
@@ -77,10 +76,11 @@ Item {
         // the panel puts its identity text in the same column.
         implicitWidth: Style.space(58)
         implicitHeight: statePillText.implicitHeight + Style.space(4)
-        radius: Style.cornerRadius
-        color: root.alpha(root.foreground, root.live ? 0.08 : 0.03)
+        radius: height / 2
+        color: root.alpha(root.stateHealthy ? root.accent : (root.stateDimmed ? root.foreground : root.urgent),
+          root.stateHealthy ? 0.12 : 0.08)
         borderSpec: root.stateFlagged
-          ? Border.flat(root.alpha(root.urgent, 0.4), 1)
+          ? Border.flat(root.alpha(root.urgent, 0.35), 1)
           : Border.none()
 
         Text {

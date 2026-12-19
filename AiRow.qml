@@ -11,9 +11,9 @@ import "Model.js" as Model
 // id · optional switch chip · async checkbox.
 //
 // Geometry and colour are the panel's ONE row spec (written down in
-// MinerRow.qml): the same 0.05/0.02 surface, Style.spacing.lg padding and
-// Style.space(10) inset, the same one-word pill and the same control lane
-// spacing. This row is COMPACT only in that it is one line — not in a
+// MinerRow.qml): the same glass row card (radius +3, 0.045/0.022 fill),
+// Style.spacing.lg padding and Style.space(10) inset, the same one-word pill
+// (accent active, dim paused, urgent down) and the same control lane spacing. This row is COMPACT only in that it is one line — not in a
 // different set of numbers, which is what it used to be.
 //
 // The checkbox shows the workload's DESIRED state — its Deployment spec,
@@ -38,6 +38,7 @@ Item {
   property string detailText: ""
   property color foreground: Commons.Color.foreground
   property color urgent: Commons.Color.urgent
+  readonly property color accent: Commons.Color.accent
   property string fontFamily: Style.font.family
   property bool busy: false
   // What the in-flight action is ("Stopping…"), so the row can say it.
@@ -95,7 +96,7 @@ Item {
   // MinerRow's wording and colours: paused is stated (dim), not flagged; a
   // row that should run and does not — or one nobody could be asked about —
   // is the failure.
-  readonly property color stateColor: root.online ? root.foreground : (root.paused ? root.dim : root.urgent)
+  readonly property color stateColor: root.online ? root.accent : (root.paused ? root.dim : root.urgent)
   readonly property bool stateFlagged: !root.online && !root.paused
 
   signal toggleRequested()
@@ -157,10 +158,10 @@ Item {
 
   BorderSurface {
     anchors.fill: parent
-    radius: Style.cornerRadius
+    radius: Style.cornerRadius + Style.space(3)
     // Paused and idle rows recede rather than disappear: a stopped model
     // server is still a fact about the fleet.
-    color: root.alpha(root.foreground, root.online ? 0.05 : 0.02)
+    color: root.alpha(root.foreground, root.online ? 0.045 : 0.022)
     borderSpec: Border.none()
   }
 
@@ -186,10 +187,10 @@ Item {
       // never shifts sideways when a workload pauses or drops.
       implicitWidth: Style.space(58)
       implicitHeight: statePillText.implicitHeight + Style.space(4)
-      radius: Style.cornerRadius
-      color: root.alpha(root.foreground, root.online ? 0.08 : 0.03)
+      radius: height / 2
+      color: root.alpha(root.stateColor, root.online ? 0.12 : (root.paused ? 0.08 : 0.12))
       borderSpec: root.stateFlagged
-        ? Border.flat(root.alpha(root.urgent, 0.4), 1)
+        ? Border.flat(root.alpha(root.urgent, 0.35), 1)
         : Border.none()
 
       Text {
@@ -258,11 +259,11 @@ Item {
 
         BorderSurface {
           anchors.fill: parent
-          radius: Style.cornerRadius > 0 ? Math.round(control.boxSize * 0.28) : 0
-          color: Style.normalFillFor(root.foreground, Commons.Color.accent)
+          radius: Style.cornerRadius + Style.space(2)
+          color: root.alpha(root.foreground, chipMouse.containsMouse ? 0.10 : 0.035)
           borderSpec: root.switchConfirm
-            ? Border.flat(root.alpha(root.urgent, 0.5), 1)
-            : Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+            ? Border.flat(root.alpha(root.urgent, 0.75), 1)
+            : Border.flat(root.alpha(root.foreground, 0.22), 1)
 
           Text {
             id: chipText
@@ -274,7 +275,7 @@ Item {
               : (root.switchConfirm
                 ? "switch?"
                 : "→ " + Model.switchLabel(root.switchTo))
-            color: root.switchConfirm ? root.urgent : root.dim
+            color: root.switchConfirm ? root.urgent : (chipMouse.containsMouse ? root.foreground : root.dim)
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             font.bold: root.switchConfirm
@@ -283,6 +284,7 @@ Item {
         }
 
         MouseArea {
+          id: chipMouse
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
@@ -305,13 +307,15 @@ Item {
         BorderSurface {
           id: box
           anchors.fill: parent
-          radius: Style.cornerRadius > 0 ? Math.round(control.boxSize * 0.28) : 0
+          radius: Style.cornerRadius + Style.space(2)
           color: control.checked
-            ? Style.selectedFillFor(root.foreground, Commons.Color.accent)
-            : Style.normalFillFor(root.foreground, Commons.Color.accent)
+            ? root.alpha(root.accent, controlMouse.containsMouse ? 0.28 : 0.20)
+            : root.alpha(root.foreground, controlMouse.containsMouse ? 0.10 : 0.035)
           borderSpec: root.stopConfirm
-            ? Border.flat(root.alpha(root.urgent, 0.5), 1)
-            : Border.controlSpec(control.checked ? "selected" : "normal", root.foreground, Commons.Color.accent)
+            ? Border.flat(root.alpha(root.urgent, 0.75), 1)
+            : control.checked
+              ? Border.flat(root.alpha(root.accent, 0.62), 1)
+              : Border.flat(root.alpha(root.foreground, 0.22), 1)
           opacity: root.busy ? 0.55 : 1
 
           Behavior on color { ColorAnimation { duration: Style.duration(120) } }
@@ -321,17 +325,19 @@ Item {
             // The pending mark keeps the box honest while the helper runs:
             // the tick appears only once the poller confirms the new state.
             // "!" is the armed-to-stop state — a second click commits.
-            text: root.busy ? "…" : (root.stopConfirm ? "!" : (control.checked ? "\u{F012C}" : ""))
-            color: root.stopConfirm
-              ? root.urgent
-              : (control.checked ? Style.selectedStateColor(root.foreground, Commons.Color.accent) : root.dim)
+            text: root.busy ? "…" : (root.stopConfirm ? "!" : (control.checked ? "\u{F012C}" : "\u{F040A}"))
+            color: root.busy ? root.dim
+              : (root.stopConfirm ? root.urgent
+                : (control.checked ? root.foreground : root.alpha(root.foreground, 0.62)))
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
+            font.bold: true
             textFormat: Text.PlainText
           }
         }
 
         MouseArea {
+          id: controlMouse
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor

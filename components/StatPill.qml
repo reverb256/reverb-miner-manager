@@ -5,8 +5,8 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// A reusable stat display: label on the left, value on the right,
-// with optional alarm state drawn from the theme (urgent).
+// A reusable stat display: overline label on the left, bold value on the
+// right, with optional alarm state drawn from the theme (urgent).
 Item {
   id: root
 
@@ -25,11 +25,13 @@ Item {
     id: labelText
     anchors.left: parent.left
     anchors.verticalCenter: parent.verticalCenter
-    text: root.label
+    text: root.label.toUpperCase()
     color: root.dim
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
-  textFormat: Text.PlainText
+    font.bold: true
+    font.letterSpacing: 1.2
+    textFormat: Text.PlainText
   }
 
   Text {
@@ -41,6 +43,6 @@ Item {
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
     font.bold: true
-  textFormat: Text.PlainText
+    textFormat: Text.PlainText
   }
 }

@@ -6,9 +6,9 @@ import qs.Commons as Commons
 import qs.Ui
 
 // Host power strip: CPU package power and each GPU's reported draw on one
-// compact line, with their total. Entries come from live readings (RAPL for
-// the CPU, nvidia-smi for the GPUs), so a mode change or a different card
-// count appears without a code change.
+// compact nested tile, with their total. Entries come from live readings
+// (RAPL for the CPU, nvidia-smi for the GPUs), so a mode change or a
+// different card count appears without a code change.
 Item {
   id: root
 
@@ -22,13 +22,17 @@ Item {
   visible: title !== "" && entries.length > 0
   implicitHeight: surface.implicitHeight
 
+  function alpha(color, amount) {
+    return Qt.rgba(color.r, color.g, color.b, amount)
+  }
+
   BorderSurface {
     id: surface
     anchors.fill: parent
-    radius: Style.cornerRadius
-    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.025)
+    radius: Style.cornerRadius + Style.space(4)
+    color: root.alpha(root.foreground, 0.032)
     borderSpec: Border.none()
-    implicitHeight: flow.implicitHeight + Style.spacing.md * 2
+    implicitHeight: flow.implicitHeight + Style.spacing.lg * 2
   }
 
   Flow {
@@ -41,7 +45,7 @@ Item {
     spacing: Style.spacing.md
 
     Text {
-      text: root.title
+      text: root.title.toUpperCase()
       color: root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption

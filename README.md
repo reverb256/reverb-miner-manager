@@ -31,9 +31,9 @@ existing installs and pins keep working.
   the miner, keep HyperQwen), while the **RAM** button is **EVICT** (pause the
   miner and scale the resident to 0 for extra RAM/VRAM). Both resume through
   `/start`.
-- **Summary strip** under the hero: fleet TH/s, the miner counts
-  (ok / paused / down — `down` and a stale poll turn urgent), and the age of
-  the newest poll.
+- **Summary hero**: fleet TH/s display, power and poll-age columns, and
+  status chips for the miner counts (ok / paused / held / down — `down`,
+  `held`, and a stale poll turn urgent).
 - **Live power strip**: CPU package power (RAPL/powercap) plus each host
   GPU's reported draw and their sum, read live on every poll. Enabled per
   host with `cpuPower: true` in `GPU_FLEET` (currently zephyr), so card
@@ -101,6 +101,26 @@ The panel is a small HUD, not a spreadsheet. Density is earned by hierarchy:
 4. **Words before glyphs** — the state pill says one unambiguous word; who
    holds a pause and for how long belongs to the detail line, where it has
    room. Icons are controls, not the primary readout.
+
+### Fleet visual system (2026-12-19)
+
+The wallpaper desktop card and the drop-down panel share one visual system
+(workspace rule: `OMARCHY-PLUGIN-DESIGN.md`):
+
+- **Glass surfaces** — the hero and nested tiles use `alpha(foreground, 0.045)`
+  with `alpha(foreground, 0.07)` border and radius `Style.cornerRadius + Style.space(6)`;
+  rows use radius `+ Style.space(3)` and fill `0.045` when live / `0.022` when idle.
+- **Tone rules** — `Commons.Color.accent` marks nominal active/selected state;
+  `urgent` is reserved for anomalies and stop confirms; `muted`/dim mark
+  paused/idle. No hardcoded hex.
+- **Chips and type** — status chips are pills (radius `height / 2`, tone tint
+  `0.12`, 5 px dot); overlines are uppercase bold with letter-spacing around 1.2.
+- **Controls** — radius `Style.cornerRadius + Style.space(2)`; checked =
+  accent tint `0.20` (hover `0.28`) and border `0.62`; neutral = foreground
+  tint `0.035` (hover `0.10`) and border `0.22`; stop confirm = urgent border
+  `0.75`.
+
+Canonical reference: `DesktopCard.qml` and `components/DesktopRow.qml`.
 
 ## Reliability notes
 

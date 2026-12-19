@@ -1,7 +1,8 @@
-# ci — cheap static checks for reverb-miner-manager. Runs on the repo's own self-hosted ARC
-# scale set (arc-omarchy-miners, media-k8s helm/apps/arc-runner-omarchy-miners.yaml): $0, no
-# hosted minutes. merge-when-green watches this workflow by name. The runner label is
-# kept as arc-omarchy-miners until the media-k8s scale set is renamed.
+# ci — cheap static checks for reverb-miner-manager. Runs on GitHub-hosted
+# ubuntu-latest: this repo is public, and public repos must not attach
+# self-hosted runners (a fork PR could execute on homelab hardware; see the
+# media-k8s ARC README and fleet rule #841). merge-when-green watches this
+# workflow by name.
 name: ci
 
 on:
@@ -20,7 +21,7 @@ concurrency:
 jobs:
   check:
     name: check
-    runs-on: arc-omarchy-miners
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4

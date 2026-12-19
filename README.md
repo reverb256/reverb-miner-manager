@@ -135,8 +135,9 @@ Highlights:
 
 ## Verification
 
-CI runs on the repo's self-hosted runner (`arc-omarchy-miners`) and executes the
-stdlib test suite against the generic fixture. Locally on a build host:
+CI runs on GitHub-hosted `ubuntu-latest` (public repo; self-hosted runners are
+disabled) and executes the stdlib test suite against the generic fixture.
+Locally on a build host:
 
 ```bash
 ./run-gates.sh

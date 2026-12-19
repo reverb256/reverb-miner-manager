@@ -1,42 +1,69 @@
-# AGENTS.md — omarchy-miners
+# AGENTS.md — reverb-miner-manager
 
-Omarchy bar plugin: miner and local-AI control/status for the fleet GPUs.
+Public, generalized repo for the Reverb Miner Manager Omarchy plugin and the
+Windows manager under `windows/ReverbMinerManager/`. Everything is
+configuration-driven; the repo ships no homelab inventory.
 
-Standing rules for every agent working here (Grok Bot fleet, Hermes profiles, OpenHands workers). Short on purpose; keep it accurate.
+## Hard rules
 
-## Owner
+- **No private data in tracked files.** Never commit personal host names,
+  private IPs, cluster credentials, tokens, SSH users, or homelab inventory.
+  Runtime inventory lives in
+  `~/.config/reverb-miner-manager/config.json` (plugin) and
+  `%APPDATA%\ReverbMinerManager\config.json` (Windows manager). The tracked
+  `tests/fixtures/config.json` uses generic fixture names only.
+- **Keep the plugin id** `io.github.reverb256.miners` in `manifest.json`. It is
+  the compatibility contract with existing installs.
+- **Parameterize everything.** New host-, namespace-, path-, port-, or
+  endpoint-specific behavior goes into the config schema. When you add or change
+  a key, update `config.py` defaults + validation, `config.example.json`, the
+  fixture, and the README together.
+- **Read-only by default.** `poll.py`, `gpu.py`, `reconcile.py`, and status MCP
+  tools must not mutate miners or clusters. Control goes through
+  `miner-control`/`ai-control` and is always gated (explicit click + confirm in
+  the UI; `mcp.allow_control` for MCP).
+- **Build MCP into surfaces.** `reverb-miner-mcp` (stdio + optional HTTP) is the
+  plugin's MCP server; `Services/McpServer.cs` is the Windows manager's embedded
+  loopback HTTP MCP server. Keep tool schemas, redaction, and control gating in
+  step with the config schema.
 
-- Owner bot: **Infra**. AI agents handle all engineering work including merges; labels and merges are applied by AI without human approval. Reverb is the creative director, not an engineer and not the reviewer.
-- Default branch: `master`.
+## Runtime map
 
-## Build and test
+- `config.py` — precedence: `--config` > `$REVERB_MINER_MANAGER_CONFIG` >
+  `~/.config/reverb-miner-manager/config.json`; validates and normalizes.
+- `fleet.py` — compatibility facade exporting `FLEET`, `GPU_FLEET`,
+  `AI_WORKLOADS`, `K8S`, `TELEMETRY`, `PATHS`, `REVENUE`, `MCP`,
+  `switch_siblings`, `hosts`, `find_miner`.
+- `poll.py` / `gpu.py` — read-only fleet and GPU probes. `reconcile.py` compares
+  configured AI workloads with live deployments (exit 2 when live state is
+  unknown).
+- `miner-control` / `ai-control` — control entry points; broker/k8s/NSSM paths
+  are config-driven. `ai-control` is read-only (status only).
+- `prl-revenue` / `xmr-revenue` — keyless earnings estimates using
+  `revenue.*` URLs and ids.
+- `reverb-miner-config` — init/validate/show/path CLI.
+- `reverb-miner-mcp` — stdlib MCP server; stdio by default, HTTP via
+  `mcp.http`; refuses to start when `mcp.enabled` is false.
+- `windows/ReverbMinerManager/` — WPF app; config override via `--config` and
+  `$REVERB_MINER_MANAGER_WINDOWS_CONFIG`; embedded `Services/McpServer.cs`.
 
-```bash
-for f in $(git ls-files '*.py'); do python3 -m py_compile "$f"; done
-python3 -c "import json; m=json.load(open('manifest.json')); assert m['id'].startswith('io.github.reverb256.')"
-bash run-gates.sh        # desktop only (needs the Wayland session); see GATES.md
-```
+## Testing and builds
 
-- Miner start/stop/pause changes affect live mining: AI agents review and gate these changes; live actions need Reverb's yes.
+- Tests are hermetic Python stdlib `unittest` cases in `tests/`; they must use
+  `tests/fixtures/config.json` and never read a real user config or network.
+- CI runs on the repo's self-hosted runner (the repo runner). Do not run
+  full suites, Helm builds, or C# builds on an interactive workstation; run them
+  in CI or on a build host over SSH.
+- `./run-gates.sh` is the self-contained local gate for CI/build hosts.
+- The Windows project targets `net10.0-windows` WPF. A Windows/.NET build host
+  is required to compile/package it; static checks and JSON validation can run
+  anywhere.
 
-## Merging
+## Conventions
 
-- Never push to `master`. Work on a branch and open a PR.
-- AI agents handle all merges: an AI agent reviews the exact head, deployment consequences, safety, rollback and relevant checks, posts evidence as a PR comment, then adds `ready-to-merge`. The `merge-when-green` workflow squash-merges once every check on the head commit is green. No human approval is required; never hold a PR for the creative director.
-- No force-push, rebase, amend or `--no-verify`. If a PR is behind, merge `master` into the branch (the gate does this itself with a merge-style update-branch).
-- Builds and tests run in CI, on the k3s ARC runner scale sets (`arc-<repo>`).
-  zephyr is the operator's desktop, **not a work lane**: never run builds,
-  suites, pytest loops or retry storms there. Never on sentry or forge. See R107.
-
-## Visual style
-
-- Follow the fleet visual system in `DesktopCard.qml` and `components/DesktopRow.qml`; the drop-down panel and all rows use the same glass surfaces, pill chips, and tone rules.
-- Colour comes only from `Commons.Color` and `Style`: `accent` marks nominal active/selected state, `urgent` is reserved for anomalies and stop confirms, and `muted`/dim mark paused/idle. No hardcoded hex.
-- Workspace rule: `OMARCHY-PLUGIN-DESIGN.md` at the `~/Work` root.
-
-## Secrets and personal details
-
-- No secrets, tokens, keys, `.env` files, databases or tool/session state (`.hermes/`, `.cursor/`, `.claude/` and the like) in any commit. Stage explicit paths; never `git add -A` or `git add .`.
-- No personal details: real names, addresses, city, phone numbers, or home network layout.
-- Commit as `Reverb <129622142+reverb256@users.noreply.github.com>`.
-- A leakguard block is a finding to report, never something to work around.
+- Keep header comments that explain why a non-obvious behavior exists, but strip
+  personal host names and incident-specific private details.
+- `manifest.json` version is bumped for plugin behavior changes; keep the
+  description and homepage pointing at `reverb256/reverb-miner-manager`.
+- No secrets in logs or MCP responses; `config_get`/`manager_config` redact
+  token/password fields.

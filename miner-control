@@ -9,14 +9,14 @@ and this script resolves the host, checks the unit against the fleet
 definition, and runs the ONE allowed control path:
 
   * k3s miners (every Linux miner): pause/resume go through the
-    miner-pause-broker (mining-k8s gpu-scheduling chart), never kubectl scale.
-    stop/pause = POST /hold   {"gpu", "actor": "omarchy-panel", "reason",
+    miner-pause-broker (cluster repo gpu-scheduling chart), never kubectl scale.
+    stop/pause = POST /hold   {"gpu", "actor": "miner-panel", "reason",
                                "mode": "hold"} (pauses the miner; keeps a
                                holdPreservesResident card's model resident)
-    evict = POST /hold        {"gpu", "actor": "omarchy-panel", "reason":
+    evict = POST /hold        {"gpu", "actor": "miner-panel", "reason":
                                "panel-evict", "mode": "evict"} (also scales the
                                resident to 0 for extra RAM/VRAM)
-    start = POST /start   {"gpu", "actor": "omarchy-panel"}
+    start = POST /start   {"gpu", "actor": "miner-panel"}
                               (actor-scoped: resumes only a pause this actor
                                owns and defers to another actor's hold; use
                                force-release for a genuine override)
@@ -30,7 +30,7 @@ definition, and runs the ONE allowed control path:
     the Deployment.
   * Legacy Windows NSSM miners: start/stop/pause/resume/status go through
     `nssm.exe` over ssh. No active fleet host uses this path any more —
-    krash2/krash3 are WSL2 k3s agents with k3s Deployments.
+    win-a/win-b are WSL2 k3s agents with k3s Deployments.
   * Anything without a k3s or NSSM mapping: monitor-only; control is refused.
 
 Refusing an unknown host/unit pair keeps a bad panel binding from reaching
@@ -55,24 +55,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fleet import FLEET  # noqa: E402
+from fleet import FLEET, K8S, PATHS  # noqa: E402
 
 ACTIONS = ("start", "stop", "pause", "resume", "evict", "restart", "status", "set", "holds", "force-release")
-KUBECONFIG = str(Path.home() / ".kube" / "config")
+KUBECONFIG = os.path.expanduser(str(K8S.get("kubeconfig") or "~/.kube/config"))
+_BROKER_CFG = K8S.get("broker") or {}
 
 # --- k8s API endpoint failover -------------------------------------------------
-# The kubeconfig pins ONE apiserver (nexus on this host). During the 2026-09-24
-# nexus-k3s outage every panel pause/start silently failed while the cluster
-# itself stayed healthy on the other control-planes. After a connectivity-class
-# failure, probe the peers in order and retry the action once against the first
-# live one. Probe = "does anything answer TLS on 6443": the apiserver requires
-# auth even for /readyz, so ANY HTTP response (401 included) proves it is up.
-# Test override: MINER_K8S_ENDPOINTS="192.0.2.1:6443,<vip>:6443"
-# The candidates are LAN addresses, so they live OUTSIDE git (leakguard):
-# ~/.config/omarchy/miners-k8s-endpoints, one host:port per line in failover
-# order (VIP, sentry, forge, nexus), `#` comments allowed. No file = no
-# failover; the kubeconfig's own server is still used.
-K8S_ENDPOINTS_FILE = Path.home() / ".config" / "omarchy" / "miners-k8s-endpoints"
+# When the kubeconfig's apiserver is unreachable, probe configured peers in
+# order and retry once against the first live one. Set `k8s.endpoints_file` in
+# the config (one host:port per line, `#` comments allowed), or override for
+# tests with MINER_K8S_ENDPOINTS="192.0.2.1:6443,...". No file = no failover.
+K8S_ENDPOINTS_FILE = Path(os.path.expanduser(str(
+    K8S.get("endpoints_file") or "~/.config/reverb-miner-manager/k8s-endpoints"
+)))
 
 
 def _load_k8s_candidates():
@@ -89,7 +85,7 @@ K8S_PROBE_TIMEOUT = 2.0
 # model lane, then scale the miner and wait for its replicas to reach 0. That is
 # bounded by the broker's PAUSE_WAIT (60s), so a client timeout at 60s races it
 # and reports a failure for a pause that actually landed.
-BROKER_HOLD_TIMEOUT = 150
+BROKER_HOLD_TIMEOUT = int(_BROKER_CFG.get("hold_timeout_seconds") or 150)
 UNREACHABLE_MARKERS = (
     "connection refused",
     "dial tcp",
@@ -102,7 +98,7 @@ UNREACHABLE_MARKERS = (
     "network is unreachable",
     # An apiserver that is up as a TCP/TLS listener but cannot serve requests
     # answers `Error from server (ServiceUnavailable)`. Seen on the dead VIP
-    # and nexus during the 2026-11-23 outage while sentry/forge were healthy.
+    # and beta during the 2026-11-23 outage while delta/gamma were healthy.
     # Without this marker run_k8s returns that error directly and never tries
     # the peers, so every miner reads `state: unknown`.
     "serviceunavailable",
@@ -114,10 +110,10 @@ def k8s_api_alive(hostport, timeout=K8S_PROBE_TIMEOUT):
     """True when the apiserver at <hostport> can actually serve requests.
 
     401 is the healthy answer for an unauthenticated /readyz probe: it proves
-    the apiserver is live. A 5xx is NOT alive — during the 2026-11-23 nexus
-    outage the dead VIP and nexus both answered TLS with 503 ServiceUnavailable,
+    the apiserver is live. A 5xx is NOT alive — during the 2026-11-23 beta
+    outage the dead VIP and beta both answered TLS with 503 ServiceUnavailable,
     and the old "any HTTP response counts" probe kept selecting them, so every
-    panel pause/resume read `state: unknown` even though sentry and forge were
+    panel pause/resume read `state: unknown` even though delta and gamma were
     serving. Any status below 500 (including 401/403) means the API is up;
     5xx, connection failures and timeouts mean try the next peer.
     """
@@ -219,7 +215,9 @@ def kubectl_bin():
 
 def build_k8s_command(k8s, action):
     deploy = k8s["deploy"]
-    ns = k8s.get("ns", "mining")
+    ns = k8s.get("ns") or K8S.get("namespace") or ""
+    if not ns:
+        fail(f"no namespace configured for {deploy} (set k8s.network namespace or miner k8s.ns)")
     kubectl = kubectl_bin()
     if action == "status":
         # spec.replicas is the USER-INTENT signal: 0 = paused deliberately
@@ -239,14 +237,22 @@ def build_k8s_command(k8s, action):
 # for a short time so the button path does not shell out to kubectl on every
 # click; a connection failure invalidates it and rediscovers once. Override
 # with MINER_BROKER_URL.
-BROKER_SVC = ("mining", "miner-pause-broker", 21570)
-BROKER_ACTOR = "omarchy-panel"
+BROKER_SVC = (
+    str(_BROKER_CFG.get("namespace") or K8S.get("namespace") or ""),
+    str(_BROKER_CFG.get("service") or "miner-pause-broker"),
+    int(_BROKER_CFG.get("port") or 21570),
+)
+BROKER_ACTOR = str(_BROKER_CFG.get("actor") or "reverb-miner-manager")
+BROKER_PREFIX = str(_BROKER_CFG.get("gpu_prefix") or "")
 BROKER_CACHE_TTL = 600
-BROKER_CACHE_NAME = "miner-broker-url"
+BROKER_CACHE_NAME = "reverb-miner-broker-url"
 
 
 def _broker_cache_path():
-    base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    configured = os.path.expanduser(str(PATHS.get("cache_dir") or ""))
+    base = configured or os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if not os.path.isdir(base):
+        base = "/tmp"
     return Path(base) / BROKER_CACHE_NAME
 
 
@@ -274,7 +280,7 @@ def _write_broker_cache(url):
 
 
 def broker_url(force=False):
-    url = os.environ.get("MINER_BROKER_URL")
+    url = os.environ.get("MINER_BROKER_URL") or str(_BROKER_CFG.get("url") or "")
     if url:
         return url.rstrip("/")
     if not force:
@@ -282,6 +288,8 @@ def broker_url(force=False):
         if cached:
             return cached
     ns, name, port = BROKER_SVC
+    if not ns:
+        fail("k8s.broker.namespace (or k8s.namespace) must be set in the config")
     env = dict(os.environ)
     env["KUBECONFIG"] = env.get("KUBECONFIG") or KUBECONFIG
     done = run_k8s([kubectl_bin(), "-n", ns, "get", "svc", name, "-o",
@@ -312,14 +320,15 @@ def broker_call(base, method, path, body=None, timeout=60):
 
 
 def broker_gpu_id(k8s):
-    """Cheap local GPU id for the common peakminer-<id> Deployment naming.
+    """Cheap local GPU id by stripping the configured broker gpu_prefix.
 
-    The broker registry uses the same suffix (verified live for every k8s
-    miner in the fleet). If that ever changes, a 404 unknown-gpu response
-    falls back to broker_gpu() and retries with /status.
+    If the broker uses another id, a 404 unknown-gpu response falls back to
+    broker_gpu() and retries with /status.
     """
     deploy = str(k8s.get("deploy") or "")
-    return deploy[len("peakminer-"):] if deploy.startswith("peakminer-") else deploy
+    if BROKER_PREFIX and deploy.startswith(BROKER_PREFIX):
+        return deploy[len(BROKER_PREFIX):]
+    return deploy
 
 
 def broker_gpu(base, deploy):
@@ -330,7 +339,7 @@ def broker_gpu(base, deploy):
     for gpu in status.get("gpus") or []:
         if gpu.get("miner") == deploy:
             return gpu.get("gpu") or gpu.get("id")
-    fail(f"{deploy} is not managed by the miner-pause-broker; change it in git (mining-k8s)")
+    fail(f"{deploy} is not managed by the miner-pause-broker; update your config or broker registry")
 
 
 def broker_call_cached(method, path, body=None, timeout=60):
@@ -393,7 +402,7 @@ def broker_force_release(gpu, actor, reason):
 
 
 # --- Legacy Windows NSSM control over ssh ------------------------------------
-# Retained for any future/legacy Windows NSSM host; krash2/krash3 now use k3s.
+# Retained for any future/legacy Windows NSSM host; win-a/win-b now use k3s.
 # nssm maps:
 #   start   -> nssm start <service>
 #   stop    -> nssm stop <service>
@@ -413,7 +422,7 @@ SSH_OPTIONS = [
 
 
 def api_request(config, method, path, body=None):
-    """One HTTP call to the rig's KrashMinerManager fleet API."""
+    """One HTTP call to the rig's Reverb Miner Manager fleet API."""
     base = str(config.get("api") or "").rstrip("/")
     if not base:
         return None
@@ -461,7 +470,9 @@ def nssm_target(miner):
     if not config:
         fail(f"no fleet host for miner {miner.get('unit')}")
     target = config.get("ssh") or f"{config['user']}@{config['ip']}"
-    nssm_path = config.get("nssmPath", "C:\\peakminer\\nssm.exe")
+    nssm_path = config.get("nssmPath") or ""
+    if not nssm_path:
+        fail(f"no nssmPath configured for {config.get('ssh') or target}")
     return target, nssm_path
 
 
@@ -475,7 +486,7 @@ def nssm_control(miner, action):
 
     Returns (ok, state, error). state is "running"/"stopped"/"paused".
 
-    A service that is NOT_PAUSABLE (pearlhash on krash2) cannot use
+    A service that is NOT_PAUSABLE (pearlhash on win-a) cannot use
     `nssm pause`/`continue`; those hosts set pauseMode="stop", which maps the
     panel's pause/resume to stop/start instead.
     """
@@ -597,6 +608,7 @@ def build_command(host, unit, action, miner):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", help="path to the JSON config file")
     parser.add_argument("action", choices=ACTIONS)
     parser.add_argument("host")
     parser.add_argument("unit")
@@ -627,10 +639,7 @@ def main():
                               "mode": mode, "holds": data, "error": error}))
             sys.exit(0 if ok else 1)
         if args.action == "force-release":
-            # Derive the broker GPU id from the k8s deploy name:
-            # peakminer-zephyr-3090 -> zephyr-3090
-            deploy = miner["k8s"]["deploy"]
-            gpu = deploy.replace("peakminer-", "", 1)
+            gpu = broker_gpu_id(miner["k8s"])
             ok, state, error = broker_force_release(gpu, BROKER_ACTOR, "panel-force-release")
             print(json.dumps({"ok": ok, "action": "force-release", "host": args.host,
                               "unit": unit, "gpu": gpu, "mode": mode,

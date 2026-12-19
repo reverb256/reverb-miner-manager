@@ -173,7 +173,7 @@ Panel {
 
   // ------------------------------------------------------- rows + ordering
   // Every miner paired with the card it drives. Pairing is by host + model and
-  // each card is claimed once (forge runs two identical 4060s), so the mapping
+  // each card is claimed once (gamma runs two identical 4060s), so the mapping
   // is stable: the same poll always produces the same pairs.
   readonly property var rows: {
     var out = []
@@ -462,7 +462,7 @@ Panel {
     var loaded = Number(workload.loadedCount || 0)
     if (loaded > 1) parts.push(loaded + " loaded")
     if (Number(workload.catalogCount || 0) > 0) parts.push("catalog " + Number(workload.catalogCount))
-    // vLLM (HyperQwen) live work: running/waiting requests, KV-cache
+    // vLLM (vLLM) live work: running/waiting requests, KV-cache
     // pressure, prefix-cache hit rate and cumulative token totals.
     if (workload.requestsRunning !== undefined || workload.requestsWaiting !== undefined) {
       var run = Number(workload.requestsRunning || 0)
@@ -709,7 +709,7 @@ Panel {
 
         // ---- Exceptions, above the rows --------------------------------
         // Heat and VRAM pressure across the whole fleet, including the cards
-        // no miner drives (the two Navi cards on forge, sentry's). Unreliable
+        // no miner drives (the two Navi cards on gamma, delta's). Unreliable
         // sensors are excluded upstream (Model.js gpuIssues). These are the
         // lines that must be read first, so they sit directly under the strip.
         BorderSurface {

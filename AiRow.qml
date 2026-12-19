@@ -54,7 +54,7 @@ Item {
     && root.workload.controllable !== false && !root.unknown
   readonly property bool chipVisible: root.switchTo !== null && !root.unknown && root.controllable
 
-  // Inline live activity for workloads that publish it (HyperQwen/vLLM:
+  // Inline live activity for workloads that publish it (vLLM/vLLM:
   // profile + request count). Empty on every other row, so their grid
   // does not change.
   readonly property var probeData: root.workload && root.workload.probe ? root.workload.probe : ({})
@@ -372,13 +372,13 @@ Item {
       else
         lines.push("should be running — not ready")
       if (root.detailText !== "") lines.push(root.detailText)
-      // HyperQwen profile/mode (from poll.py env read; empty elsewhere).
+      // vLLM profile/mode (from poll.py env read; empty elsewhere).
       var prof = String(root.workload.profile || "")
       var smode = String(root.workload.servingMode || "")
       if (prof !== "" || smode !== "")
         lines.push("profile " + (prof !== "" ? prof : "?") + (smode !== "" ? " · " + smode : ""))
       // A static card fact the reader needs before flipping the row (e.g.
-      // the nexus 3060 Ti's arbitration by the pause machinery).
+      // the beta 3060 Ti's arbitration by the pause machinery).
       if (String(root.workload.hint || "") !== "") lines.push(String(root.workload.hint))
       if (root.chipVisible && root.switchTo)
         lines.push((root.switchConfirm ? "click again to switch — " : "switch: ")

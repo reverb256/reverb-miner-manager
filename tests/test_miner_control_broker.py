@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_miner_control():
+    os.environ["REVERB_MINER_MANAGER_CONFIG"] = str(ROOT / "tests" / "fixtures" / "config.json")
+    os.environ.pop("OMARCHY_MINERS_HOSTS", None)
     loader = importlib.machinery.SourceFileLoader(
         "miner_control_broker", str(ROOT / "miner-control")
     )
@@ -36,10 +38,10 @@ class BrokerHotPath(unittest.TestCase):
     def setUpClass(cls):
         cls.mc = load_miner_control()
 
-    def test_gpu_id_derives_from_peakminer_deploy_name(self):
+    def test_gpu_id_derives_from_configured_prefix(self):
         self.assertEqual(
-            self.mc.broker_gpu_id({"deploy": "peakminer-zephyr-3090"}),
-            "zephyr-3090",
+            self.mc.broker_gpu_id({"deploy": "peakminer-1000"}),
+            "1000",
         )
         self.assertEqual(
             self.mc.broker_gpu_id({"deploy": "custom-miner"}), "custom-miner"
@@ -60,7 +62,7 @@ class BrokerHotPath(unittest.TestCase):
                     self.assertEqual(self.mc.broker_url(), "http://10.0.0.5:21570")
                     self.assertEqual(self.mc.broker_url(), "http://10.0.0.5:21570")
                 self.assertEqual(len(calls), 1)
-                cache = Path(tmp) / "miner-broker-url"
+                cache = Path(tmp) / "reverb-miner-broker-url"
                 self.assertTrue(cache.is_file())
                 self.assertEqual(cache.read_text(encoding="utf-8").strip(),
                                  "http://10.0.0.5:21570")
@@ -82,14 +84,14 @@ class BrokerHotPath(unittest.TestCase):
         with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
                 mock.patch.object(self.mc, "broker_call", fake_call):
             ok, state, error = self.mc.broker_control(
-                {"deploy": "peakminer-zephyr-3090"}, "pause"
+                {"deploy": "peakminer-1000"}, "pause"
             )
         self.assertTrue(ok)
         self.assertEqual(state, "paused")
         self.assertEqual(error, "")
         self.assertEqual([c[2] for c in calls], ["/hold"])
-        self.assertEqual(calls[0][3]["gpu"], "zephyr-3090")
-        self.assertEqual(calls[0][3]["actor"], "omarchy-panel")
+        self.assertEqual(calls[0][3]["gpu"], "1000")
+        self.assertEqual(calls[0][3]["actor"], "test-panel")
         self.assertEqual(calls[0][3]["mode"], "hold")
         self.assertEqual(calls[0][3]["reason"], "panel-pause")
 
@@ -103,7 +105,7 @@ class BrokerHotPath(unittest.TestCase):
         with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
                 mock.patch.object(self.mc, "broker_call", fake_call):
             ok, state, error = self.mc.broker_control(
-                {"deploy": "peakminer-zephyr-3090"}, "evict"
+                {"deploy": "peakminer-1000"}, "evict"
             )
         self.assertTrue(ok)
         self.assertEqual(state, "evicted")
@@ -111,7 +113,7 @@ class BrokerHotPath(unittest.TestCase):
         self.assertEqual(calls[0][2], "/hold")
         self.assertEqual(calls[0][3]["mode"], "evict")
         self.assertEqual(calls[0][3]["reason"], "panel-evict")
-        self.assertEqual(calls[0][3]["actor"], "omarchy-panel")
+        self.assertEqual(calls[0][3]["actor"], "test-panel")
 
     def test_resume_posts_start_directly(self):
         calls = []
@@ -123,12 +125,12 @@ class BrokerHotPath(unittest.TestCase):
         with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
                 mock.patch.object(self.mc, "broker_call", fake_call):
             ok, state, error = self.mc.broker_control(
-                {"deploy": "peakminer-zephyr-3090"}, "resume"
+                {"deploy": "peakminer-1000"}, "resume"
             )
         self.assertTrue(ok)
         self.assertEqual(state, "resuming")
         self.assertEqual(calls[0][0], "/start")
-        self.assertEqual(calls[0][1], {"gpu": "zephyr-3090", "actor": "omarchy-panel"})
+        self.assertEqual(calls[0][1], {"gpu": "1000", "actor": "test-panel"})
 
     def test_deferred_start_is_a_pending_state_not_a_panel_error(self):
         def fake_call(base, method, path, body=None, timeout=60):
@@ -139,7 +141,7 @@ class BrokerHotPath(unittest.TestCase):
         with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
                 mock.patch.object(self.mc, "broker_call", fake_call):
             ok, state, error = self.mc.broker_control(
-                {"deploy": "peakminer-zephyr-3090"}, "resume"
+                {"deploy": "peakminer-1000"}, "resume"
             )
         self.assertTrue(ok)
         self.assertEqual(state, "deferred")
@@ -148,12 +150,12 @@ class BrokerHotPath(unittest.TestCase):
     def test_refused_start_surfaces_the_broker_error_detail(self):
         def fake_call(base, method, path, body=None, timeout=60):
             return 409, {"state": "blocked",
-                         "error": "GPU zephyr-3090 is manual-pause-only"}
+                         "error": "GPU 1000 is manual-pause-only"}
 
         with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
                 mock.patch.object(self.mc, "broker_call", fake_call):
             ok, state, error = self.mc.broker_control(
-                {"deploy": "peakminer-zephyr-3090"}, "resume"
+                {"deploy": "peakminer-1000"}, "resume"
             )
         self.assertFalse(ok)
         self.assertEqual(state, "unknown")
@@ -168,43 +170,43 @@ class BrokerHotPath(unittest.TestCase):
             calls.append((method, path, gpu))
             if path == "/status":
                 return 200, {"gpus": [
-                    {"gpu": "renamed-3090", "miner": "peakminer-zephyr-3090"},
+                    {"gpu": "renamed-1000", "miner": "peakminer-1000"},
                 ]}
-            if path == "/hold" and gpu == "renamed-3090":
+            if path == "/hold" and gpu == "renamed-1000":
                 return 200, {"ok": True}
             return 404, {"error": "unknown gpu"}
 
         with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
                 mock.patch.object(self.mc, "broker_call", fake_call):
             ok, state, _error = self.mc.broker_control(
-                {"deploy": "peakminer-zephyr-3090"}, "pause"
+                {"deploy": "peakminer-1000"}, "pause"
             )
         self.assertTrue(ok)
         self.assertEqual(state, "paused")
         self.assertEqual(calls, [
-            ("POST", "/hold", "zephyr-3090"),
+            ("POST", "/hold", "1000"),
             ("GET", "/status", None),
-            ("POST", "/hold", "renamed-3090"),
+            ("POST", "/hold", "renamed-1000"),
         ])
 
     def test_find_miner_resolves_the_requested_k3s_row(self):
-        """A multi-card host must never resolve both rows to the first slot."""
-        _config, miner = self.mc.find_miner("zephyr", "peakminer-3090.service")
-        self.assertEqual(miner["k8s"]["deploy"], "peakminer-zephyr-3090")
-        _config, miner = self.mc.find_miner("zephyr", "peakminer-zephyr-3090")
-        self.assertEqual(miner["k8s"]["deploy"], "peakminer-zephyr-3090")
-        _config, miner = self.mc.find_miner("forge", "peakminer-forge-4060-1.service")
-        self.assertEqual(miner["k8s"]["deploy"], "peakminer-forge-4060-1")
+        """Each configured host resolves its own control target."""
+        _config, miner = self.mc.find_miner("alpha", "peakminer-1000.service")
+        self.assertEqual(miner["k8s"]["deploy"], "peakminer-1000")
+        _config, miner = self.mc.find_miner("alpha", "peakminer-1000")
+        self.assertEqual(miner["k8s"]["deploy"], "peakminer-1000")
+        _config, miner = self.mc.find_miner("beta", "peakminer-beta-2000.service")
+        self.assertEqual(miner["k8s"]["deploy"], "peakminer-beta-2000")
 
     def test_find_miner_rejects_an_empty_target(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaises(SystemExit) as raised:
-                self.mc.find_miner("zephyr", "")
+                self.mc.find_miner("alpha", "")
         self.assertEqual(raised.exception.code, 1)
-        self.assertIn("Unknown unit for zephyr", output.getvalue())
+        self.assertIn("Unknown unit for alpha", output.getvalue())
 
     def test_k3s_pause_maps_to_the_requested_broker_gpu(self):
-        _config, miner = self.mc.find_miner("zephyr", "peakminer-3090.service")
+        _config, miner = self.mc.find_miner("alpha", "peakminer-1000.service")
         calls = []
 
         def fake_call(base, method, path, body=None, timeout=60):
@@ -217,8 +219,8 @@ class BrokerHotPath(unittest.TestCase):
         self.assertTrue(ok, error)
         self.assertEqual(state, "paused")
         self.assertEqual(calls[0][1], "/hold")
-        self.assertEqual(calls[0][2]["gpu"], "zephyr-3090")
-        self.assertEqual(calls[0][2]["actor"], "omarchy-panel")
+        self.assertEqual(calls[0][2]["gpu"], "1000")
+        self.assertEqual(calls[0][2]["actor"], "test-panel")
 
     def test_connection_failure_rediscovers_once(self):
         bases = []
@@ -239,7 +241,7 @@ class BrokerHotPath(unittest.TestCase):
             with mock.patch.object(self.mc, "broker_url", fake_url), \
                     mock.patch.object(self.mc, "broker_call", fake_call):
                 ok, state, error = self.mc.broker_control(
-                    {"deploy": "peakminer-zephyr-3090"}, "resume"
+                    {"deploy": "peakminer-1000"}, "resume"
                 )
         self.assertTrue(ok, error)
         self.assertEqual(state, "resuming")

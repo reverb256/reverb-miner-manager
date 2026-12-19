@@ -1,9 +1,8 @@
 """Hermetic guards for the local k3s miner API key lookup.
 
-The zephyr peakminer pods mount MINER_API_KEY from Secret/mining/miner-api-key;
-a local /summary request without it returns HTTP 401 and the panel row reads
-Inactive even while the pod hashes. The poller reads that Secret read-only and
-never logs or returns the key.
+Pods can mount the miner API key from the Kubernetes Secret configured under
+k8s.miner_api_key. A request without it returns HTTP 401, so the poller reads
+that Secret read-only and never logs or returns the key.
 
 Run by `.github/workflows/ci.yml` via `python3 -m unittest discover`.
 """
@@ -26,7 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_poll():
-    os.environ["OMARCHY_MINERS_HOSTS"] = str(ROOT / "tests" / "no-host-overrides.json")
+    os.environ["REVERB_MINER_MANAGER_CONFIG"] = str(ROOT / "tests" / "fixtures" / "config.json")
+    os.environ.pop("OMARCHY_MINERS_HOSTS", None)
     loader = importlib.machinery.SourceFileLoader("poll_local_auth", str(ROOT / "poll.py"))
     spec = importlib.util.spec_from_loader("poll_local_auth", loader)
     module = importlib.util.module_from_spec(spec)

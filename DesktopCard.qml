@@ -220,7 +220,7 @@ Item {
     anchors { top: true; bottom: true; left: true; right: true }
     mask: Region { item: card }
     exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.namespace: "omarchy-miners-card"
+    WlrLayershell.namespace: "reverb-miner-manager-card"
     WlrLayershell.layer: WlrLayer.Bottom
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 

@@ -1,48 +1,20 @@
 #!/usr/bin/env python3
-"""Poll every fleet miner and print one display-ready JSON record.
+"""Poll every configured miner and print one display-ready JSON record.
 
 The shell panel does no discovery and no flattening of its own: this script
 emits a flat `miners` list, per-host rollups, and fleet totals, so the QML
-delegates bind straight to it. Since 2.2.0 it also carries the GPU view —
-`gpus` (per-GPU util/VRAM/power/temp/clocks/owner), `workloads` (LLM, image,
-audio, transcodes), `k8s` (GPU nodes + pods) and `models` (on-disk files) —
-produced read-only by gpu.py (its own ~20 s cache keeps the ssh fan-out out
-of every tick).
+delegates bind straight to it. It also carries the GPU view — `gpus`, `workloads`,
+`k8s`, and `models` — produced read-only by gpu.py.
 
-Unit names are DATA, not derived. Each host owns its own naming:
+Every host, miner, namespace, endpoint, and path comes from the user's
+Reverb Miner Manager JSON config (`--config`, $REVERB_MINER_MANAGER_CONFIG, or
+~/.config/reverb-miner-manager/config.json). Unit names are DATA in that file,
+never derived from a port.
 
-  zephyr  Omarchy, k3s Deployment
-          -> peakminer-zephyr-3090 (3060 Ti moved to forge 2026-12-18)
-  nexus   Omarchy, k3s Deployment
-          -> peakminer-nexus-3060ti
-  forge   Omarchy, k3s Deployment
-          -> peakminer-forge-4060-0, peakminer-forge-4060-1, peakminer-forge-3060ti
-  sentry  Omarchy, k3s Deployment
-          -> peakminer-sentry-4060-0
-  krash2  Windows 11 host running a WSL2 Arch Linux k3s agent (krash2 SSH
-          alias, user 'krash') -> peakminer-krash2-4060 (k3s Deployment)
-  krash3  Windows 11 host running a WSL2 Arch Linux k3s agent (krash3 SSH
-          alias, user 'krash') -> peakminer-krash3-5060ti (k3s Deployment);
-          GPU-only since 2026-12-16
-
-Miner rows on krash2/krash3 read the node's hostNetwork /summary over the
-LAN with the cluster miner API key (source=api), falling back to ssh. The old
-Windows NSSM and read-only collector profiles are retired.
-
-Deriving a unit from the API port (the previous behaviour) matched no unit on
-any host, so every pause silently did nothing. Keep these strings in step with
-the hosts themselves, and never guess them from a port.
-
-Legacy hosts can still declare `source: "collector"` (windows-collector-
-contract.md): the poller reads status.json first and falls back to ssh on ANY
-failure — timeout, non-200, oversized body, bad JSON, or a payload that fails
-the §5 validation below. No current host uses that path; the validation stays
-for the contract tests and any future collector host.
-
-Some peakminer builds (e.g. v2.9.1 on forge) report power_w: null from their
-API. When the miner API has no power, fall back to nvidia-smi -q -d POWER —
-instantaneous draw is often N/A on headless mining hosts but the Power
-Samples average works.
+Hosts may declare `source: "api"`, `source: "collector"`, or use the ssh
+fallback. Collector payloads are validated before use; a failed validation
+falls back to ssh. Some miner builds report power_w: null; when the miner API
+has no power, fall back to nvidia-smi when available.
 """
 
 from __future__ import annotations
@@ -72,10 +44,10 @@ HOST_NAME = socket.gethostname().split(".")[0]
 def is_local(name, config):
     """An entry marked `local` is read locally ONLY on the host it names.
 
-    The widget runs on more than one machine (zephyr and nexus): on nexus,
-    zephyr is remote and must be read over its ssh alias.
+    The widget runs on more than one machine (alpha and beta): on beta,
+    alpha is remote and must be read over its ssh alias.
     """
-    return bool(config.get("local")) and name == HOST_NAME
+    return bool(config.get("local")) and name in (HOST_NAME, "local", "localhost")
 
 # SSH_OPTIONS (with the mux path and timeouts) lives in fleet.py now — gpu.py
 # shares it, so the master connections are reused across both probes.
@@ -85,23 +57,43 @@ def is_local(name, config):
 # up targeting a unit that does not exist.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fleet import FLEET, SSH_OPTIONS, AI_WORKLOADS, switch_siblings  # noqa: E402
+from fleet import (  # noqa: E402
+    FLEET, SSH_OPTIONS, AI_WORKLOADS, switch_siblings, K8S, TELEMETRY, PATHS, DEFAULTS,
+)
 import gpu  # noqa: E402
 
 
-MINER_API_KEY = os.environ.get("MINER_API_KEY", "")
+_KEY_CFG = K8S.get("miner_api_key") or {}
+_KEY_ENV = str(_KEY_CFG.get("env") or "MINER_API_KEY")
+MINER_API_KEY = os.environ.get(_KEY_ENV, "")
 _MINER_API_KEY_FROM_K8S = None
 _MINER_API_KEY_LOCK = threading.Lock()
+_BROKER_CFG = K8S.get("broker") or {}
+_GPU_PREFIX = str(_BROKER_CFG.get("gpu_prefix") or "")
+
+
+def _expand(value):
+    return os.path.expanduser(str(value or ""))
+
+
+def _gpu_api_path(config=None):
+    if isinstance(config, dict) and config.get("apiPath"):
+        return str(config["apiPath"])
+    return str(DEFAULTS.get("gpuApiPath") or "/summary")
+
+
+def _k8s_namespaces(namespaces=None):
+    raw = namespaces if namespaces else (K8S.get("namespaces") or [])
+    return tuple(dict.fromkeys(str(n) for n in raw if n))
 
 
 def _k8s_miner_api_key():
-    """Read the local miner API key from the k3s Secret (read-only).
+    """Read the miner API key from a configured Kubernetes Secret (read-only).
 
-    The zephyr peakminer pods mount MINER_API_KEY from
-    Secret/mining/miner-api-key (key api-key), so a local /summary request
-    without it gets HTTP 401. Cache the value for this poll only and never log
-    it. Returns "" when kubectl or the Secret is unavailable. The lock keeps
-    the parallel krash API probes from observing an empty in-flight cache.
+    Configure `k8s.miner_api_key.secret_namespace`, `secret_name`, and
+    `secret_key`. The value is cached for this poll only and never logged.
+    Returns "" when the config fields are empty, kubectl is unavailable, or
+    the Secret cannot be read.
     """
     global _MINER_API_KEY_FROM_K8S
     if _MINER_API_KEY_FROM_K8S is not None:
@@ -111,18 +103,21 @@ def _k8s_miner_api_key():
             return _MINER_API_KEY_FROM_K8S
         key = ""
         kubectl = kubectl_bin()
-        if kubectl:
+        secret_ns = str(_KEY_CFG.get("secret_namespace") or K8S.get("namespace") or "")
+        secret_name = str(_KEY_CFG.get("secret_name") or "")
+        secret_key = str(_KEY_CFG.get("secret_key") or "api-key")
+        if kubectl and secret_ns and secret_name:
             env = dict(os.environ)
-            env.setdefault("KUBECONFIG", str(Path.home() / ".kube" / "config"))
+            env.setdefault("KUBECONFIG", _expand(K8S.get("kubeconfig") or "~/.kube/config"))
             try:
                 completed = subprocess.run(
-                    [kubectl, "-n", "mining", "get", "secret", "miner-api-key",
+                    [kubectl, "-n", secret_ns, "get", "secret", secret_name,
                      "-o", "json", "--request-timeout=4s"],
                     capture_output=True, text=True, timeout=5, check=False, env=env,
                 )
                 if completed.returncode == 0:
                     data = (json.loads(completed.stdout) or {}).get("data") or {}
-                    encoded = data.get("api-key") or ""
+                    encoded = data.get(secret_key) or ""
                     if isinstance(encoded, str) and encoded:
                         key = base64.b64decode(encoded).decode("utf-8").strip()
             except Exception:  # noqa: BLE001 - missing Secret leaves the row offline
@@ -132,12 +127,13 @@ def _k8s_miner_api_key():
 
 
 def query_miner(ip, port):
-    """Read one miner's /summary over the network. None when unreachable."""
+    """Read one miner's summary API over the network. None when unreachable."""
+    api_path = _gpu_api_path()
     key = MINER_API_KEY or _k8s_miner_api_key()
     if key:
         try:
             request = urllib.request.Request(
-                f"http://{ip}:{port}/summary",
+                f"http://{ip}:{port}{api_path}",
                 headers={
                     "Accept": "application/json",
                     "X-API-Key": key,
@@ -150,7 +146,7 @@ def query_miner(ip, port):
     # Retry without auth for miners that don't require it.
     try:
         request = urllib.request.Request(
-            f"http://{ip}:{port}/summary",
+            f"http://{ip}:{port}{api_path}",
             headers={"Accept": "application/json"},
         )
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
@@ -160,11 +156,10 @@ def query_miner(ip, port):
 
 
 def query_host_api_direct(config):
-    """Read a host's hostNetwork miner APIs directly by host IP.
+    """Read a host's miner APIs directly by host IP (source=api).
 
-    The WSL2 k3s nodes (krash2/krash3) expose peakminer's /summary on the
-    node IP and accept the shared miner API key. No SSH or Windows collector
-    sits in that path. Returns {port: summary} or None when unreachable.
+    Hosts whose miners listen on a routable interface can be read without SSH
+    or a collector. Returns {port: summary} or None when unreachable.
     """
     ip = config.get("ip")
     if not ip:
@@ -192,10 +187,11 @@ def windows_summary_command(config, miner):
             "$k=[regex]::Match($p,'--api-key\\s+(\\S+)').Groups[1].Value; "
             "$h=@{}; if($k){$h['Authorization']='Bearer '+$k}; "
         )
+    api_path = _gpu_api_path(config)
     script = (
         auth
         + f"$c=(Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 -Headers $h "
-        + f"-Uri 'http://127.0.0.1:{port}/summary').Content; "
+        + f"-Uri 'http://127.0.0.1:{port}{api_path}').Content; "
         + f"Write-Output ('MINER {port} ' + ($c -replace '\\s+',' '))"
     )
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
@@ -204,7 +200,7 @@ def windows_summary_command(config, miner):
 def normalize_cpu_summary(summary):
     """Map an SRBMiner CPU payload onto the xmrig-shaped fields the row reads.
 
-    krash3's `krash-cpu-miner` is SRBMiner 3.9.0 (port 12000), not xmrig. Its
+    win-b's `legacy-cpu-miner` is SRBMiner 3.9.0 (port 12000), not xmrig. Its
     JSON has no gpus[] and no xmrig* keys, so the row used to read offline
     while 12 threads hashed. The values are copied verbatim; nothing is
     invented when the payload lacks them.
@@ -235,11 +231,11 @@ API_TIMEOUT_SECONDS = 8
 
 
 def api_request(config, method, path, body=None):
-    """One HTTP call to the rig's KrashMinerManager fleet API.
+    """One HTTP call to the configured manager fleet API.
 
-    The manager owns the miner APIs (bound 127.0.0.1) and NSSM, so this is
-    the only surface that can both read and control them. Returns the JSON
-    object, or None when the rig cannot be reached.
+    When a host config sets `api` (and optional `apiToken`), the manager owns
+    the miner APIs and is the surface that can both read and control them.
+    Returns the JSON object, or None when the rig cannot be reached.
     """
     base = str(config.get("api") or "").rstrip("/")
     if not base:
@@ -269,7 +265,7 @@ def summary_from_data(data):
     """Rebuild a peakminer-shaped summary from the manager's MinerData.
 
     When the rig's API answers but the manager cannot keep the verbatim body
-    (krash2's manager still held a 401 at the time of writing), `data` is the
+    (win-a's manager still held a 401 at the time of writing), `data` is the
     same numbers the manager already parsed. A card row that says offline
     against a hashing miner is worse than a row built from parsed data.
     """
@@ -301,10 +297,12 @@ def query_host_api(config):
     status = api_request(config, "GET", "/v1/status")
     if not isinstance(status, dict):
         return None
-    ports = {miner["port"] for miner in config.get("miners") or []}
-    aux = config.get("auxPorts") or [12000]
+    miner_ports = [miner["port"] for miner in config.get("miners") or []
+                   if isinstance(miner.get("port"), int)]
+    ports = set(miner_ports)
+    aux = config.get("auxPorts") or (miner_ports[1:2] if len(miner_ports) > 1 else [])
     gpu_port = min(ports) if ports else None
-    cpu_port = aux[0] if aux else 12000
+    cpu_port = aux[0] if aux else None
     results = {}
     for slot, port in (("gpu", gpu_port), ("cpu", cpu_port)):
         entry = status.get(slot)
@@ -340,6 +338,7 @@ def query_host_over_ssh(config):
     if not ports or not shutil.which("ssh"):
         return None
 
+    api_path = _gpu_api_path(config)
     # Windows hosts run PowerShell as their SSH shell, where `curl` is an
     # alias for `Invoke-WebRequest` and fails. Wrap curl.exe in cmd /c so
     # it always runs the real binary regardless of shell.
@@ -351,7 +350,7 @@ def query_host_over_ssh(config):
     else:
         script = "; ".join(
             f'printf "MINER %s %s\\n" {port} '
-            f'"$(curl -s --max-time 3 http://127.0.0.1:{port}/summary | tr -d "\\n\")"'
+            f'"$(curl -s --max-time 3 http://127.0.0.1:{port}{api_path} | tr -d "\\n\")"'
             for port in ports
         )
 
@@ -436,7 +435,7 @@ def _ssh_ok(config):
 # ---------------------------------------------------------------------------
 # Read-only Windows collector (windows-collector-contract.md §4/§5).
 #
-# krash2 is virus-quarantined: everything it emits is UNTRUSTED input. Every
+# win-a is virus-quarantined: everything it emits is UNTRUSTED input. Every
 # rule below exists because of that, and none of it may be relaxed:
 #   * the body is capped at 256 KB and the response must be 200, no redirect
 #   * collector.host must be THIS host and collector.readonly must be true
@@ -758,45 +757,32 @@ def probe_host(name, config, extras_sink=None):
                 return summaries
             # A payload that VALIDATED but carries none of this host's declared
             # ports is a collector failure, not an empty host — its `errors`
-            # said so (krash2 2026-12-01: a broken mask left miners:{} while the
+            # said so (win-a 2026-12-01: a broken mask left miners:{} while the
             # card hashed at 100% util, and the row read as no-miner). Nothing
             # from such a payload is used, not even the session text.
     return query_host_over_ssh(config)
 
 
-# The metrics broker. miner-telemetry (a DaemonSet on nexus/forge, plus the
-# nexus -> zephyr remote-pull unit) feeds VictoriaMetrics; reading the broker
-# means no ssh fan-out from every bar for the hosts it covers. j_kro's rule:
+# The metrics broker. miner-telemetry (a DaemonSet on beta/gamma, plus the
+# beta -> alpha remote-pull unit) feeds VictoriaMetrics; reading the broker
+# means no ssh fan-out from every bar for the hosts it covers. operator's rule:
 # use the proper data pipeline, ssh is only for what the broker does not cover
 # (the two Windows boxes).
-VM_QUERY_URL = "https://mining.lan/vm/api/v1/query"
-VM_FRESH_SECONDS = 240
-VM_METRICS = [
-    "miner_up",
-    "miner_hashrate_hs",
-    "miner_power_watts",
-    "miner_gpu_hashrate_hs",
-    "miner_gpu_power_watts",
-    "miner_gpu_temperature_celsius",
-    "miner_gpu_fan_percent",
-    "miner_gpu_utilization_percent",
-    # Share throughput, device-level (no gpu label): the panel row shows
-    # shares/hour and falls back to the last-share age, which is how a card
-    # that is hashing but no longer getting work accepted becomes visible.
-    "miner_share_rate_per_hour",
-    "miner_last_share_age_seconds",
-]
+VM_QUERY_URL = str(TELEMETRY.get("query_url") or "")
+VM_FRESH_SECONDS = float(TELEMETRY.get("fresh_seconds") or 0)
+VM_METRICS = list(TELEMETRY.get("metrics") or [])
 
 
 def query_vm_summaries():
-    """Read every broker-covered miner in ONE VictoriaMetrics query.
+    """Read every telemetry-covered miner in ONE configured metrics query.
 
-    Returns {(host, port): peakminer-shaped summary} for series fresh within
-    VM_FRESH_SECONDS. An empty dict (broker down, stale series, host absent)
-    makes the caller fall through to the ssh/local path — the panel never
-    depends on the broker being up, it just prefers it.
+    Returns {(host, port): summary} for series fresh within VM_FRESH_SECONDS.
+    An empty URL, missing metrics, or an unreachable server returns {} so the
+    caller falls through to the ssh/local path.
     """
-    context = ssl._create_unverified_context()  # internal .lan endpoint
+    if not VM_QUERY_URL or not VM_METRICS:
+        return {}
+    context = None if TELEMETRY.get("verify_tls") else ssl._create_unverified_context()
     # One label-match query, NOT `metric or metric`: MetricsQL's `or` drops
     # right-side series whose labels (ignoring __name__) collide with a
     # left-side one — miner_gpu_* share their label set, so `or` returned a
@@ -896,7 +882,7 @@ def normalize_peakminer_summary(payload):
     BOTH transports call this: the ssh read (query_kryptex_rig) and the
     collector (collector_summaries) hand over the same verbatim body, so a row
     must not depend on which one answered. Skipping it on the collector path is
-    how krash3's GPU row lost its hashrate and model (2026-12-01: passed in raw,
+    how win-b's GPU row lost its hashrate and model (2026-12-01: passed in raw,
     so `algorithms[]` was absent and the row read 0 / "GPU").
 
     A body that already carries `algorithms` is SRB's own shape and is returned
@@ -942,7 +928,7 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
     `/1/summary` or `/2/summary` JSON (None when the CPU miner is absent).
 
     Shape guards sit on every sub-object: on the collector path this JSON is
-    hostile input (krash2 is quarantined), so a wrong-shaped field degrades
+    hostile input (win-a is quarantined), so a wrong-shaped field degrades
     to "no reading" instead of turning into an exception.
     """
     if not isinstance(srb, dict):
@@ -959,7 +945,7 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
         hashrate = {}
     gpu_window = hashrate.get("gpu")
     gpu_window = gpu_window.get("total") if isinstance(gpu_window, dict) else None
-    # srb is None when the Kryptex GPU miner is absent (krash3 may run xmrig
+    # srb is None when the Kryptex GPU miner is absent (win-b may run xmrig
     # only). Fall through with zeroed PRL figures so the xmrig readout still
     # populates.
     prl_hashrate = number(hashrate.get("1min") or hashrate.get("1hr") or gpu_window)
@@ -1059,32 +1045,46 @@ def kryptex_summary(port, srb, xmrig, power, utilization):
 
 
 def query_kryptex_rig(config):
-    """Read the Kryptex app rig (krash3) over one ssh session.
+    """Read a configured multi-miner Windows rig over one ssh session.
 
-    Both miners bind 127.0.0.1 only, so SRB (port 4069) and xmrig (port 12000)
-    plus nvidia-smi are all gathered over ONE ssh session. Returns
+    Ports and API paths are read from the host profile. GPU summary, CPU
+    summary, and nvidia-smi are gathered over ONE ssh session. Returns
     {gpu_port: summary, cpu_port: summary}, or None when unreachable.
     """
     gpu_port = config["miners"][0]["port"]
-    # CPU port is declared in auxPorts; fall back to 12000 if not present.
-    cpu_port = (config.get("auxPorts") or [12000])[0]
+    aux = config.get("auxPorts") or []
+    if aux:
+        cpu_port = aux[0]
+    elif len(config.get("miners") or []) > 1:
+        cpu_port = config["miners"][1]["port"]
+    else:
+        cpu_port = None
+    gpu_path = _gpu_api_path(config)
+    cpu_path = str(config.get("cpuApiPath") or "/2/summary")
 
     # The local-only reads over one ssh session. SRB_END and XMR_END separate
     # the blocks: cmd/curl prints multi-line JSON, nvidia-smi follows as text.
-    script = "; ".join([
-        "cmd /c 'curl.exe -s --max-time 3 http://127.0.0.1:4069/summary'",
+    commands = [
+        f"cmd /c 'curl.exe -s --max-time 3 http://127.0.0.1:{gpu_port}{gpu_path}'",
         "echo SRB_END",
-        "cmd /c 'curl.exe -s --max-time 3 -H \"Authorization: Bearer x\" http://127.0.0.1:12000/2/summary'",
+    ]
+    if isinstance(cpu_port, int):
+        commands.append(
+            f"cmd /c 'curl.exe -s --max-time 3 -H \"Authorization: Bearer x\" "
+            f"http://127.0.0.1:{cpu_port}{cpu_path}'"
+        )
+    commands.extend([
         "echo XMR_END",
         "nvidia-smi -q -d POWER",
         "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits",
     ])
+    script = "; ".join(commands)
     target = config.get("ssh") or f"{config['user']}@{config['ip']}"
     srb = None
     xmrig = None
     power = 0.0
     utilization = None
-    # SSH options without ControlMaster: krash3's multi-command script
+    # SSH options without ControlMaster: win-b's multi-command script
     # (SRB + xmrig + nvidia-smi over one ssh session) breaks when run through
     # a multiplexed ControlMaster connection from the shared fleet options.
     _kryptex_ssh_opts = [
@@ -1207,33 +1207,24 @@ def number(value, fallback=0):
     return result
 
 
-def query_k8s_deploy_state(namespaces=("mining", "inference")):
-    """Spec + ready replicas per AI-workload Deployment across namespaces.
+def _deploy_env_captured(name):
+    return name in set(K8S.get("env_deployments") or [])
 
-    On a k3s workload, replicas == 0 is a DELIBERATE pause (the panel's
-    controls write that; the mining-k8s apps carry ignoreDifferences so it
-    sticks). Returns {deploy: {"spec": int, "ready": int, "ns": str}};
-    {} when kubectl is unavailable or no namespace answers — callers then
-    report `unknown`, never a fake "paused".
 
-    The registry spans `mining` and `inference` after homelab-ops#912; we
-    read both so a namespace move does not make a live workload look missing.
+def query_k8s_deploy_state(namespaces=None):
+    """Spec + ready replicas per Deployment in the configured namespaces.
+
+    On a workload controller, replicas == 0 is a DELIBERATE pause. Returns
+    {deploy: {"spec": int, "ready": int, "ns": str}}; {} when kubectl is
+    unavailable, no namespace is configured, or no namespace answers — callers
+    then report `unknown`, never a fake "paused".
     """
-    ns_list = tuple(dict.fromkeys(str(n) for n in (namespaces or ("mining",)) if n))
-    kubectl = shutil.which("kubectl")
-    if not kubectl:
-        candidates = sorted(Path.home().glob(".local/share/mise/installs/kubectl/*/kubectl"))
-        if candidates:
-            kubectl = str(candidates[-1])
-        else:
-            for fallback in ("/usr/local/bin/kubectl", "/usr/bin/kubectl"):
-                if os.path.exists(fallback):
-                    kubectl = fallback
-                    break
-    if not kubectl:
+    ns_list = _k8s_namespaces(namespaces)
+    kubectl = kubectl_bin()
+    if not kubectl or not ns_list:
         return {}
     env = dict(os.environ)
-    env.setdefault("KUBECONFIG", str(Path.home() / ".kube" / "config"))
+    env.setdefault("KUBECONFIG", _expand(K8S.get("kubeconfig") or "~/.kube/config"))
     state = {}
     any_ok = False
     for ns in ns_list:
@@ -1255,7 +1246,7 @@ def query_k8s_deploy_state(namespaces=("mining", "inference")):
                     "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
                     "ns": ns,
                 }
-                if name == "hyperqwen-zephyr-3090":
+                if _deploy_env_captured(name):
                     containers = (item.get("spec", {}).get("template", {}).get("spec", {})
                                   .get("containers") or [])
                     if containers and containers[0].get("env"):
@@ -1305,7 +1296,7 @@ def _broker_base_url():
     poll does not run kubectl get svc twice, and an unreachable cluster
     is retried at most every 30 s.
     """
-    override = BROKER_AUDIT_URL.strip()
+    override = BROKER_AUDIT_URL.strip() or str(_BROKER_CFG.get("url") or "").strip()
     if override:
         return override.rstrip("/")
     now = time.time()
@@ -1318,23 +1309,17 @@ def _broker_base_url():
 
 
 def _discover_broker_url():
-    kubectl = shutil.which("kubectl")
-    if not kubectl:
-        candidates = sorted(Path.home().glob(".local/share/mise/installs/kubectl/*/kubectl"))
-        if candidates:
-            kubectl = str(candidates[-1])
-        else:
-            for fallback in ("/usr/local/bin/kubectl", "/usr/bin/kubectl"):
-                if os.path.exists(fallback):
-                    kubectl = fallback
-                    break
-    if not kubectl:
+    kubectl = kubectl_bin()
+    ns = str(_BROKER_CFG.get("namespace") or K8S.get("namespace") or "")
+    service = str(_BROKER_CFG.get("service") or "miner-pause-broker")
+    port = int(_BROKER_CFG.get("port") or 21570)
+    if not kubectl or not ns:
         return None
     env = dict(os.environ)
-    env.setdefault("KUBECONFIG", str(Path.home() / ".kube" / "config"))
+    env.setdefault("KUBECONFIG", _expand(K8S.get("kubeconfig") or "~/.kube/config"))
     try:
         completed = subprocess.run(
-            [kubectl, "-n", "mining", "get", "svc", "miner-pause-broker",
+            [kubectl, "-n", ns, "get", "svc", service,
              "-o", "jsonpath={.spec.clusterIP}"],
             capture_output=True, text=True, timeout=5, check=False, env=env,
         )
@@ -1344,7 +1329,7 @@ def _discover_broker_url():
         return None
     ip = (completed.stdout or "").strip()
     if ip and ip != "None":
-        return "http://%s:21570" % ip
+        return "http://%s:%d" % (ip, port)
     return None
 
 
@@ -1405,7 +1390,7 @@ AUDIT_TERMINAL_EVENTS = ("release", "force-release", "resume", "hold-expired")
 # after the deployment is back. A real terminal row can therefore land a few
 # seconds AFTER the nominal expiry. Without a grace window the panel emitted
 # an inferred resume at the same instant the producer was about to write the
-# real one, then showed both rows for the same pause (forge, 2026-11-28).
+# real one, then showed both rows for the same pause (gamma, 2026-11-28).
 # 120 s is four watchdog sweeps: long enough for the producer, short enough
 # that a genuinely missing terminal is still visible as inferred.
 AUDIT_RESUME_GRACE_SECONDS = 120.0
@@ -1560,22 +1545,23 @@ def _k8s_endpoints_alive(hostport, timeout=2.0):
 
 
 def _load_k8s_endpoints():
+    path = _expand(K8S.get("endpoints_file") or "~/.config/reverb-miner-manager/k8s-endpoints")
     try:
-        lines = Path.home().joinpath(".config", "omarchy", "miners-k8s-endpoints").read_text(encoding="utf-8").splitlines()
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
     except OSError:
         return ()
     return tuple(c for c in (line.split("#", 1)[0].strip() for line in lines) if c)
 
 
-def query_k8s_deploy_state_with_failover(namespaces=("mining", "inference")):
-    """Like query_k8s_deploy_state(), but retries once via peer apiservers
-    when the pinned endpoint is unreachable. Mirrors miner-control's failover
-    so pause-vs-failure never collapses during an outage."""
+def query_k8s_deploy_state_with_failover(namespaces=None):
+    """Like query_k8s_deploy_state(), but retries once via configured peer
+    apiservers when the pinned kubeconfig endpoint is unreachable."""
     kubectl = kubectl_bin()
-    if not kubectl:
+    ns_list = _k8s_namespaces(namespaces)
+    if not kubectl or not ns_list:
         return {}
-    env = dict(os.environ, KUBECONFIG=str(Path.home() / ".kube" / "config"))
-    ns_list = tuple(dict.fromkeys(str(n) for n in (namespaces or ("mining",)) if n))
+    env = dict(os.environ)
+    env.setdefault("KUBECONFIG", _expand(K8S.get("kubeconfig") or "~/.kube/config"))
 
     def _read(server=None):
         state = {}
@@ -1600,10 +1586,7 @@ def query_k8s_deploy_state_with_failover(namespaces=("mining", "inference")):
                         "ready": item.get("status", {}).get("readyReplicas", 0) or 0,
                         "ns": ns,
                     }
-                    # HyperQwen profile/mode live in the pod env; the
-                    # failover read feeds poll_fleet, so it must carry
-                    # them too (query_k8s_deploy_state has the same).
-                    if name == "hyperqwen-zephyr-3090":
+                    if _deploy_env_captured(name):
                         containers = (item.get("spec", {}).get("template", {}).get("spec", {})
                                       .get("containers") or [])
                         if containers and containers[0].get("env"):
@@ -1625,7 +1608,7 @@ def query_k8s_deploy_state_with_failover(namespaces=("mining", "inference")):
     return {}
 
 
-BROKER_USER_ACTORS = ("omarchy-panel",)
+BROKER_USER_ACTORS = tuple(_BROKER_CFG.get("user_actors") or [_BROKER_CFG.get("actor") or "reverb-miner-manager"])
 
 
 def _broker_epoch_ms(value):
@@ -1651,7 +1634,7 @@ def apply_broker_status(record, status):
     """Fold a broker /status GPU entry into a miner record (in place).
 
     Deployment spec is the user desired state; an API-mode HOLD leaves
-    spec.replicas at 1 (zephyr-3090). A live hold therefore marks the
+    spec.replicas at 1 (alpha-3090). A live hold therefore marks the
     row paused so the checkbox is unchecked and a click sends /start.
     A hold opened by the panel actor is the user's own pause (pausedBy
     stays empty, the audit contract); another actor's hold keeps the
@@ -1700,7 +1683,7 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     The record cannot tell which transport produced the summary — that is the
     point (contract §5): the ssh probes and the collector path hand over the
     SAME shapes, so this builder is shared, never forked. Shape guards keep a
-    hostile collector payload (krash2 is quarantined) from becoming an
+    hostile collector payload (win-a is quarantined) from becoming an
     exception: anything unusable degrades to a row that says so.
     """
     if not isinstance(summary, dict):
@@ -1708,7 +1691,7 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     gpus = summary.get("gpus") if summary else None
     if not isinstance(gpus, list):
         gpus = []
-    # A CPU-only row (xmrig on krash3) has an empty gpus list but carries
+    # A CPU-only row (xmrig on win-b) has an empty gpus list but carries
     # xmrigHashrate — treat it as online when the CPU miner is answering.
     online = bool(
         summary
@@ -1867,7 +1850,7 @@ def build_ai_rows(deploy_state, workloads=None):
     share one GPU (a switch starts one and stops its siblings).
 
     Workload-probe records that a registry entry answers as (e.g. the
-    llama-forge-4060-0 endpoint) ride along as `probe` and are MARKED
+    llama-gamma-4060-0 endpoint) ride along as `probe` and are MARKED
     managed; endpoint rows with no registry entry are marked unmanaged —
     read-only in the panel. The old PAIR / LM Studio / ollama probes were
     retired: if an endpoint is unmanaged today it must be registered again
@@ -1894,7 +1877,7 @@ def build_ai_rows(deploy_state, workloads=None):
             else:
                 state = "inactive"
         counts[state] = counts.get(state, 0) + 1
-        # HyperQwen profile label: read HQ_PROFILE/MODE env from the live
+        # vLLM profile label: read HQ_PROFILE/MODE env from the live
         # Deployment spec when the poller fetched it (deploy_state env
         # block). Absent on every stale/offline row: profile stays "".
         profile = ""
@@ -1930,14 +1913,14 @@ def build_ai_rows(deploy_state, workloads=None):
         row = {
             "id": workload_id,
             "deploy": deploy,
-            "ns": entry.get("ns", "mining"),
+            "ns": entry.get("ns", K8S.get("namespace") or "default"),
             "host": entry.get("host", ""),
             "gpu": entry.get("gpu", ""),
             "label": entry.get("label", workload_id),
             "model": live_model,
             "kind": entry.get("kind", "llm"),
             "variant": entry.get("variant", ""),
-            # HyperQwen-only detail (empty elsewhere): A/B/C profile and
+            # vLLM-only detail (empty elsewhere): A/B/C profile and
             # serving mode from the pod env, for the row tooltip/bar label.
             "profile": profile,
             "servingMode": mode_env,
@@ -1955,7 +1938,7 @@ def build_ai_rows(deploy_state, workloads=None):
             "state": state,
             "switchGroup": entry.get("switchGroup", ""),
             "switchSiblings": switch_siblings(workload_id),
-            # Static card note (e.g. the nexus 3060 Ti's arbitration by the
+            # Static card note (e.g. the beta 3060 Ti's arbitration by the
             # pause machinery) — display-only, never a control rule.
             "hint": entry.get("hint", ""),
         }
@@ -2015,8 +1998,8 @@ def poll_fleet():
             return None
         if deploy in _broker_by_deploy:
             return _broker_by_deploy[deploy]
-        if deploy.startswith("peakminer-"):
-            return _broker_by_gpu.get(deploy[len("peakminer-"):])
+        if _GPU_PREFIX and deploy.startswith(_GPU_PREFIX):
+            return _broker_by_gpu.get(deploy[len(_GPU_PREFIX):])
         return None
 
     _broker_records = []
@@ -2172,8 +2155,8 @@ def poll_fleet():
         _k8s = _record.get("k8s") or {}
         _deploy = str(_k8s["deploy"]) if _k8s.get("deploy") else str(_record.get("unit") or "")
         _keys = {_deploy}
-        if _deploy.startswith("peakminer-"):
-            _keys.add(_deploy[len("peakminer-"):])
+        if _GPU_PREFIX and _deploy.startswith(_GPU_PREFIX):
+            _keys.add(_deploy[len(_GPU_PREFIX):])
         _events = []
         for _key in _keys:
             _events.extend(_audit_by_gpu.get(_key, []))
@@ -2299,8 +2282,12 @@ def poll_fleet():
     }
 
 
-CACHE_PATH = f"/run/user/{os.getuid()}/miners-poll-cache.json"
-LOCK_PATH = f"/run/user/{os.getuid()}/miners-poll.lock"
+_CACHE_DIR = _expand(PATHS.get("cache_dir") or "") or f"/run/user/{os.getuid()}"
+if not os.path.isdir(_CACHE_DIR):
+    _CACHE_DIR = "/tmp"
+CACHE_PATH = os.path.join(_CACHE_DIR, "reverb-miner-poll-cache.json")
+LOCK_PATH = os.path.join(_CACHE_DIR, "reverb-miner-poll.lock")
+AUDIT_LOG = _expand(PATHS.get("audit_log") or "/tmp/reverb-miner-manager-poll-audit.log")
 CACHE_MAX_AGE_SECONDS = 5.0
 # Gates and tests set MINERS_NO_CACHE=1: they must exercise this code, not the
 # live panel's /run/user cache (which can hold an older registry).
@@ -2370,7 +2357,7 @@ def _audit(payload, millis):
             f"{name}:{'up' if config.get('reachable') else 'DOWN'}"
             for name, config in hosts.items()
         )
-        with open("/tmp/miners-poll-audit.log", "a", encoding="utf-8") as handle:
+        with open(AUDIT_LOG, "a", encoding="utf-8") as handle:
             handle.write(
                 f"{time.strftime('%H:%M:%S')} pid={_os.getpid()} parent={parent} "
                 f"wall={millis}ms {reach or 'NO-DATA'}\n"

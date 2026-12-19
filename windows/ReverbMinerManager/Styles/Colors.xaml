@@ -1,0 +1,149 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ============================================================================
+         KRASH CONTROL DECK — COLOR SYSTEM (2026 refresh)
+
+         Windows 11 principles: one accent, calm neutral surfaces, and semantic
+         colour reserved for state. The previous palette leaned on four bright
+         gradients at once, which made every surface compete. Surfaces now step
+         up in luminance; colour is spent on status and the primary action only.
+
+         Targets are WCAG AA on the dark shell: TextPrimary (#F4F6FB) on
+         Background (#0B0D12) is ~17:1, TextSecondary (#A3ADBE) is ~8.4:1.
+         ============================================================================ -->
+
+    <!-- Base shell -->
+    <Color x:Key="BackgroundColor">#FF0B0D12</Color>
+    <Color x:Key="BackgroundRaisedColor">#FF10131A</Color>
+    <Color x:Key="SurfaceColor">#FF141822</Color>
+    <Color x:Key="SurfaceRaisedColor">#FF191E2A</Color>
+    <Color x:Key="SurfaceHoverColor">#FF1F2532</Color>
+    <Color x:Key="SurfaceInsetColor">#FF0E1118</Color>
+
+    <!-- Lines -->
+    <Color x:Key="BorderColor">#FF252B3A</Color>
+    <Color x:Key="BorderStrongColor">#FF343D50</Color>
+    <Color x:Key="BorderFocusColor">#FF8FA8FF</Color>
+
+    <!-- Type -->
+    <Color x:Key="TextPrimaryColor">#FFF4F6FB</Color>
+    <Color x:Key="TextSecondaryColor">#FFA3ADBE</Color>
+    <Color x:Key="TextMutedColor">#FF6E788C</Color>
+    <Color x:Key="TextDisabledColor">#FF4C5568</Color>
+    <Color x:Key="TextOnAccentColor">#FFFFFFFF</Color>
+
+    <!-- One accent family. Indigo is the action colour; teal and violet survive
+         only as brand/GPU/CPU identifiers, never as competing button fills. -->
+    <Color x:Key="AccentColor">#FF7C9CFF</Color>
+    <Color x:Key="AccentLightColor">#FF9FB4FF</Color>
+    <Color x:Key="AccentDarkColor">#FF5B7BE0</Color>
+    <Color x:Key="AccentTealColor">#FF3ED6C4</Color>
+    <Color x:Key="AccentVioletColor">#FFB18CFF</Color>
+
+    <!-- Semantic -->
+    <Color x:Key="SuccessColor">#FF45D69A</Color>
+    <Color x:Key="WarningColor">#FFF4BE5B</Color>
+    <Color x:Key="ErrorColor">#FFFF7A7A</Color>
+    <Color x:Key="InfoColor">#FF6FB6FF</Color>
+
+    <!-- ============================================================================
+         BRUSHES
+         ============================================================================ -->
+    <!-- The shell is slightly translucent so Windows 11 Mica can tint it. The
+         code-behind swaps in the solid brush on Windows 10 or when DWM rejects
+         the backdrop request. -->
+    <SolidColorBrush x:Key="AppBackgroundBrush" Color="#D90B0D12"/>
+    <SolidColorBrush x:Key="AppBackgroundSolidBrush" Color="{StaticResource BackgroundColor}"/>
+    <SolidColorBrush x:Key="BackgroundRaisedBrush" Color="{StaticResource BackgroundRaisedColor}"/>
+    <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}"/>
+    <SolidColorBrush x:Key="SurfaceRaisedBrush" Color="{StaticResource SurfaceRaisedColor}"/>
+    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="{StaticResource SurfaceHoverColor}"/>
+    <SolidColorBrush x:Key="SurfaceInsetBrush" Color="{StaticResource SurfaceInsetColor}"/>
+
+    <!-- Cards stay nearly opaque: Mica should tint the shell, not reduce the
+         contrast of telemetry text. -->
+    <SolidColorBrush x:Key="CardBrush" Color="#F2141822"/>
+    <SolidColorBrush x:Key="CardHoverBrush" Color="#FA1F2532"/>
+    <SolidColorBrush x:Key="CardHeaderBrush" Color="#FF161B25"/>
+    <SolidColorBrush x:Key="SidebarBrush" Color="#CC0E1118"/>
+    <SolidColorBrush x:Key="TitleBarBrush" Color="#CC0B0D12"/>
+    <SolidColorBrush x:Key="InputBrush" Color="#FF0E1118"/>
+
+    <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}"/>
+    <SolidColorBrush x:Key="BorderStrongBrush" Color="{StaticResource BorderStrongColor}"/>
+    <SolidColorBrush x:Key="BorderFocusBrush" Color="{DynamicResource {x:Static SystemColors.AccentColorLight1Key}}"/>
+
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}"/>
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}"/>
+    <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMutedColor}"/>
+    <SolidColorBrush x:Key="TextDisabledBrush" Color="{StaticResource TextDisabledColor}"/>
+    <SolidColorBrush x:Key="TextOnAccentBrush" Color="{StaticResource TextOnAccentColor}"/>
+
+    <!-- Accent follows the Windows personalization color. SystemColors keys are
+         available with or without the Fluent theme and update live when the
+         user changes the accent. Controls.xaml uses Fluent's AccentFillColor*
+         brushes directly on primary actions for correct on-accent contrast. -->
+    <SolidColorBrush x:Key="AccentBrush" Color="{DynamicResource {x:Static SystemColors.AccentColorKey}}"/>
+    <SolidColorBrush x:Key="AccentLightBrush" Color="{DynamicResource {x:Static SystemColors.AccentColorLight1Key}}"/>
+    <SolidColorBrush x:Key="AccentDarkBrush" Color="{DynamicResource {x:Static SystemColors.AccentColorDark1Key}}"/>
+    <SolidColorBrush x:Key="AccentTealBrush" Color="{StaticResource AccentTealColor}"/>
+    <SolidColorBrush x:Key="AccentVioletBrush" Color="{StaticResource AccentVioletColor}"/>
+
+    <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}"/>
+    <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}"/>
+    <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource ErrorColor}"/>
+    <SolidColorBrush x:Key="InfoBrush" Color="{StaticResource InfoColor}"/>
+
+    <!-- Soft fills for pills, badges and icon wells -->
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="{DynamicResource {x:Static SystemColors.AccentColorKey}}" Opacity="0.16"/>
+    <SolidColorBrush x:Key="AccentTealSoftBrush" Color="#223ED6C4"/>
+    <SolidColorBrush x:Key="SuccessSoftBrush" Color="#2245D69A"/>
+    <SolidColorBrush x:Key="WarningSoftBrush" Color="#26F4BE5B"/>
+    <SolidColorBrush x:Key="ErrorSoftBrush" Color="#26FF7A7A"/>
+    <SolidColorBrush x:Key="NeutralSoftBrush" Color="#1AA3ADBE"/>
+
+    <!-- Terminal + scrollbars -->
+    <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="#FF080A0E"/>
+    <SolidColorBrush x:Key="TerminalTextBrush" Color="#FFD7DEEA"/>
+    <SolidColorBrush x:Key="ScrollThumbBrush" Color="#40A3ADBE"/>
+    <SolidColorBrush x:Key="ScrollThumbHoverBrush" Color="#78A3ADBE"/>
+
+    <!-- ============================================================================
+         GRADIENTS
+         Gradients are now brand marks (logo, GPU/CPU tiles), not button fills.
+         ============================================================================ -->
+    <LinearGradientBrush x:Key="BrandGradientBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="{StaticResource AccentVioletColor}" Offset="0"/>
+        <GradientStop Color="{DynamicResource {x:Static SystemColors.AccentColorKey}}" Offset="0.55"/>
+        <GradientStop Color="{StaticResource AccentTealColor}" Offset="1"/>
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="GpuGradientBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#FF8B7CFF" Offset="0"/>
+        <GradientStop Color="#FF3ED6C4" Offset="1"/>
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="CpuGradientBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#FFFFB56B" Offset="0"/>
+        <GradientStop Color="#FFFF7A9E" Offset="1"/>
+    </LinearGradientBrush>
+
+    <!-- Kept for theme compatibility; the primary button now uses a solid fill. -->
+    <LinearGradientBrush x:Key="PrimaryButtonGradientBrush" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="{DynamicResource {x:Static SystemColors.AccentColorKey}}" Offset="0"/>
+        <GradientStop Color="{DynamicResource {x:Static SystemColors.AccentColorKey}}" Offset="1"/>
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="TitleBarGradientBrush" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#1A7C9CFF" Offset="0"/>
+        <GradientStop Color="#00000000" Offset="0.45"/>
+        <GradientStop Color="#143ED6C4" Offset="1"/>
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="CardSheenBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#10FFFFFF" Offset="0"/>
+        <GradientStop Color="#00FFFFFF" Offset="0.55"/>
+    </LinearGradientBrush>
+
+</ResourceDictionary>

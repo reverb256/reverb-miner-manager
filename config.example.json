@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "defaults": {
+    "gpuApiPath": "/summary"
+  },
+  "fleet": {
+    "local": {
+      "ssh": "localhost",
+      "local": true,
+      "user": "you",
+      "miners": [
+        {
+          "port": 4069,
+          "unit": "gpu-miner",
+          "label": "GPU",
+          "powerLimit": 0,
+          "baseline": {
+            "min": 0,
+            "max": 0
+          }
+        }
+      ]
+    }
+  },
+  "gpu": {
+    "local": {
+      "ssh": "localhost",
+      "local": true,
+      "user": "you",
+      "models": [],
+      "workloads": []
+    }
+  },
+  "ai_workloads": {},
+  "k8s": {
+    "namespace": "",
+    "namespaces": [],
+    "gpu_namespaces": [],
+    "env_deployments": [],
+    "workload_name_regex": "^(miner-|gpu-|llm-)",
+    "ai_workload_regex": "^(llm-)",
+    "kubeconfig": "~/.kube/config",
+    "endpoints_file": "~/.config/reverb-miner-manager/k8s-endpoints",
+    "miner_api_key": {
+      "env": "MINER_API_KEY",
+      "secret_namespace": "",
+      "secret_name": "",
+      "secret_key": "api-key"
+    },
+    "broker": {
+      "url": "",
+      "namespace": "",
+      "service": "miner-pause-broker",
+      "port": 21570,
+      "actor": "reverb-miner-manager",
+      "gpu_prefix": "",
+      "hold_timeout_seconds": 150
+    }
+  },
+  "telemetry": {
+    "query_url": "",
+    "fresh_seconds": 240,
+    "verify_tls": false,
+    "metrics": [
+      "miner_up",
+      "miner_hashrate_hs",
+      "miner_power_watts",
+      "miner_gpu_hashrate_hs",
+      "miner_gpu_power_watts",
+      "miner_gpu_temperature_celsius",
+      "miner_gpu_fan_percent",
+      "miner_gpu_utilization_percent",
+      "miner_share_rate_per_hour",
+      "miner_last_share_age_seconds"
+    ]
+  },
+  "paths": {
+    "cache_dir": "",
+    "audit_log": "/tmp/reverb-miner-manager-poll-audit.log"
+  },
+  "revenue": {
+    "pool_base_url": "https://pool.kryptex.com",
+    "coingecko_url": "https://api.coingecko.com/api/v3/simple/price",
+    "xmrchain_url": "https://xmrchain.net/api/networkinfo",
+    "prl_pool_coin": "PRL",
+    "prl_coin_id": "pearl-2",
+    "xmr_pool_coin": "XMR",
+    "xmr_coin_id": "monero",
+    "xmr_block_reward": 0.6,
+    "xmr_block_time_seconds": 120.0
+  },
+  "mcp": {
+    "enabled": true,
+    "allow_control": false,
+    "http": {
+      "host": "127.0.0.1",
+      "port": 8765,
+      "token_env": "REVERB_MINER_MCP_TOKEN"
+    }
+  }
+}

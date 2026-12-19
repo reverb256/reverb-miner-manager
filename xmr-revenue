@@ -28,14 +28,26 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
-API_BASE = "https://pool.kryptex.com"
-COINGECKO = "https://api.coingecko.com/api/v3/simple/price"
-XMRCHAIN = "https://xmrchain.net/api/networkinfo"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    import config as _cfgmod
+    _REVENUE = _cfgmod.load_config().get("revenue") or {}
+except Exception:  # config problems must not break an estimate
+    _REVENUE = {}
+
+API_BASE = str(_REVENUE.get("pool_base_url") or "https://pool.kryptex.com").rstrip("/")
+COINGECKO = str(_REVENUE.get("coingecko_url") or "https://api.coingecko.com/api/v3/simple/price")
+POOL_COIN = str(_REVENUE.get("xmr_pool_coin") or "XMR")
+COIN_ID = str(_REVENUE.get("xmr_coin_id") or "monero")
+XMRCHAIN = str(_REVENUE.get("xmrchain_url") or "https://xmrchain.net/api/networkinfo")
+SOURCE_HOST = urllib.parse.urlparse(API_BASE).hostname or "pool.kryptex.com"
 PROBE_HASHRATE = 100_000  # 100 kH/s
-BLOCK_REWARD = 0.6        # XMR tail emission, fixed since 2022
-BLOCK_TIME = 120.0        # seconds
-USER_AGENT = "omarchy-miners/2.1 (+https://github.com/reverb256/omarchy-miners)"
+BLOCK_REWARD = float(_REVENUE.get("xmr_block_reward") or 0.6)
+BLOCK_TIME = float(_REVENUE.get("xmr_block_time_seconds") or 120.0)
+USER_AGENT = "reverb-miner-manager/1.0 (+https://github.com/reverb256/reverb-miner-manager)"
 TIMEOUT = 10
 
 # The pool answers non-browser clients with an anti-bot page (HTTP 200 + JS).
@@ -69,6 +81,7 @@ class KryptexSession:
 
     def __init__(self, user_agent: str):
         self.user_agent = user_agent
+        self.domain = SOURCE_HOST
         self.jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(self.jar))
@@ -92,7 +105,7 @@ class KryptexSession:
         for name, value in (("__jhash_", str(_get_jhash(code))),
                             ("__jua_", ua_encoded)):
             self.jar.set_cookie(http.cookiejar.Cookie(
-                0, name, value, None, False, "pool.kryptex.com", False, False,
+                0, name, value, None, False, self.domain, False, False,
                 "/", True, False, expires, False, None, None, {}))
 
     def get_json(self, url: str):
@@ -137,10 +150,10 @@ def main() -> None:
 
     currency = str(args.currency or "usd").strip().upper() or "USD"
     out = {
-        "coin": "XMR",
+        "coin": POOL_COIN,
         "currency": currency.lower(),
         "fetchedAt": int(time.time()),
-        "source": "pool.kryptex.com",
+        "source": SOURCE_HOST,
         "hashrate": max(0, int(args.hashrate)),
         "error": "",
     }
@@ -151,7 +164,7 @@ def main() -> None:
     source = None
     try:
         rates = fetch_json(f"{API_BASE}/api/v1/rates")
-        price_usd = float(rates["crypto"]["XMR"])
+        price_usd = float(rates["crypto"][POOL_COIN])
         fiat = rates.get("fiat") or {}
         if currency == "USD":
             price = price_usd
@@ -161,8 +174,8 @@ def main() -> None:
         source = "kryptex-rates"
     except Exception:
         try:
-            cg = fetch_json(f"{COINGECKO}?ids=monero&vs_currencies=usd")
-            price_usd = float(cg["monero"]["usd"])
+            cg = fetch_json(f"{COINGECKO}?ids={COIN_ID}&vs_currencies=usd")
+            price_usd = float(cg[COIN_ID]["usd"])
             price = price_usd if currency == "USD" else None
             source = "coingecko"
         except Exception:
@@ -187,9 +200,9 @@ def main() -> None:
     pool_error = None
     try:
         probe = max(int(args.hashrate), PROBE_HASHRATE)
-        revenue = fetch_json(f"{API_BASE}/api/v2/daily-revenue/XMR?hashrate={probe}")
+        revenue = fetch_json(f"{API_BASE}/api/v2/daily-revenue/{POOL_COIN}?hashrate={probe}")
         entry = next(
-            (row for row in revenue if str(row.get("coin", "")).upper() == "XMR"),
+            (row for row in revenue if str(row.get("coin", "")).upper() == POOL_COIN.upper()),
             None,
         )
         if entry is None:

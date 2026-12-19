@@ -14,7 +14,7 @@ Companion to poll.py: this module observes, it never controls. It probes:
 One ssh session per host per refresh (the poll.py pattern; loopback services
 are curled ON the host, same rule as the miner APIs). Everything is cached on
 disk — ~20 s for the live sections, ~300 s for the model-file scan — so every
-bar instance on every monitor can call this cheaply, and forge (15 GB RAM)
+bar instance on every monitor can call this cheaply, and gamma (15 GB RAM)
 never sees a heavy scan more than once per five minutes.
 
 The fleet definition lives in fleet.py (GPU_FLEET); this module holds no host
@@ -40,19 +40,19 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fleet import GPU_FLEET, SSH_OPTIONS  # noqa: E402
+from fleet import GPU_FLEET, SSH_OPTIONS, K8S, PATHS  # noqa: E402
 
 HOST_NAME = socket.gethostname().split(".")[0]
 SSH_TIMEOUT_SECONDS = 30
 GPU_TTL_SECONDS = 20.0
 MODELS_TTL_SECONDS = 300.0
 
-_CACHE_DIR = f"/run/user/{os.getuid()}"
+_CACHE_DIR = os.path.expanduser(str(PATHS.get("cache_dir") or "")) or f"/run/user/{os.getuid()}"
 if not os.path.isdir(_CACHE_DIR):
     _CACHE_DIR = "/tmp"
-GPU_CACHE_PATH = f"{_CACHE_DIR}/gpufleet-gpu-cache.json"
-MODELS_CACHE_PATH = f"{_CACHE_DIR}/gpufleet-models-cache.json"
-LOCK_PATH = f"{_CACHE_DIR}/gpufleet.lock"
+GPU_CACHE_PATH = os.path.join(_CACHE_DIR, "reverb-miner-gpu-cache.json")
+MODELS_CACHE_PATH = os.path.join(_CACHE_DIR, "reverb-miner-models-cache.json")
+LOCK_PATH = os.path.join(_CACHE_DIR, "reverb-miner-gpu.lock")
 
 # nvidia-smi --query-gpu fields, in emit order. `uuid` is the join key for
 # --query-compute-apps (which names the process that owns each GPU).
@@ -102,12 +102,12 @@ AMD_PCI_NAMES = {
 
 
 def is_local(name, config):
-    """An entry marked `local` is read locally ONLY on the host it names.
+    """An entry marked `local` is read locally only when this host matches.
 
-    The widget runs on more than one machine (zephyr and nexus): on nexus,
-    zephyr is remote and must be read over its ssh alias.
+    The generic names `local` and `localhost` are also accepted for sample
+    configs and single-machine installs.
     """
-    return bool(config.get("local")) and name == HOST_NAME
+    return bool(config.get("local")) and name in (HOST_NAME, "local", "localhost")
 
 
 def number(value, fallback=None):
@@ -414,7 +414,7 @@ def _add_llama_swap_slots(name, config, sections):
     parse_llama_swap looks it up.
 
     Cost: one extra loopback curl per running model on a host that has
-    llama-swap (zephyr, which is local). Skipping the pass is not fatal — the
+    llama-swap (alpha, which is local). Skipping the pass is not fatal — the
     lane then reads as idle, which is the safe direction to be wrong.
     """
     for index, probe in enumerate(config.get("workloads") or []):
@@ -1023,12 +1023,13 @@ def _kubectl_bin():
 
 
 def query_k8s():
-    """GPU allocatable per node + GPU pods + the mining deployment replicas."""
+    """GPU allocatable per node + GPU pods + configured deployment replicas."""
     kubectl = _kubectl_bin()
     if not kubectl:
         return {"ok": False, "nodes": [], "pods": [], "deploys": {}}
     env = dict(os.environ)
-    env.setdefault("KUBECONFIG", str(Path.home() / ".kube" / "config"))
+    env.setdefault("KUBECONFIG", os.path.expanduser(str(K8S.get("kubeconfig") or "~/.kube/config")))
+    gpu_namespaces = list(K8S.get("gpu_namespaces") or [])
 
     def get(*args):
         try:
@@ -1046,7 +1047,14 @@ def query_k8s():
 
     nodes_doc = get("get", "nodes", "-o", "json")
     pods_doc = get("get", "pods", "-A", "-o", "json")
-    deploys_doc = get("-n", "mining", "get", "deploy", "-o", "json")
+    deploy_items = []
+    deploys_ok = False
+    for namespace in gpu_namespaces:
+        doc = get("-n", namespace, "get", "deploy", "-o", "json")
+        if doc is not None:
+            deploys_ok = True
+            deploy_items.extend(doc.get("items", []))
+    deploys_doc = {"items": deploy_items} if deploys_ok else None
 
     nodes = []
     for node in (nodes_doc or {}).get("items", []):
@@ -1063,7 +1071,9 @@ def query_k8s():
         })
 
     gpu_resource = re.compile(r"(nvidia\.com/gpu|squat\.ai/dri|amd\.com/gpu)")
-    workload_names = re.compile(r"^(llama-|llmster|comfyui-|yue2-|peakminer-)")
+    workload_names = re.compile(
+        str(K8S.get("workload_name_regex") or r"^(?!)$")
+    )
     pods = []
     for pod in (pods_doc or {}).get("items", []):
         meta = pod.get("metadata", {})
@@ -1076,7 +1086,7 @@ def query_k8s():
                 if gpu_resource.search(key):
                     resources[key] = _int(value, 0)
         holds_gpu = bool(resources)
-        known_workload = bool(workload_names.match(name)) and namespace in ("mining", "media")
+        known_workload = bool(workload_names.match(name)) and namespace in gpu_namespaces
         if not holds_gpu and not known_workload:
             continue
         # Completed/failed job pods (the comfyui watchdog runs every 2 min)
@@ -1326,18 +1336,21 @@ def _probe_all(include_models, k8s):
                 workloads[bucket] = []
             workloads[bucket].append(record)
 
-    # AMD owners + the sentry GPU get their context from the workload side.
+    # AMD owners get their context from the workload side on the same host.
     for gpu in gpus:
         if gpu["vendor"] != "amd":
             continue
-        if gpu["host"] == "sentry":
-            active = 0
-            for record in workloads["transcode"]:
-                if record["host"] == "sentry":
-                    active = max(active, record.get("active", 0))
-            gpu["owner"] = "Jellyfin transcode" if active > 0 else "idle"
-        elif gpu["host"] == "forge" and (gpu.get("vramUsed") or 0) > 2048:
+        host = gpu.get("host")
+        active = 0
+        for record in workloads.get("transcode", []):
+            if record.get("host") == host:
+                active = max(active, record.get("active", 0))
+        if active > 0:
+            gpu["owner"] = "transcode"
+        elif (gpu.get("vramUsed") or 0) > 2048:
             gpu["owner"] = "llama.cpp (Vulkan)"
+        elif not gpu.get("owner"):
+            gpu["owner"] = "idle"
 
     bundle = {"gpus": gpus, "gpuHosts": gpu_hosts, "workloads": workloads}
     return bundle, models

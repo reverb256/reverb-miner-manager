@@ -1,463 +1,62 @@
 #!/usr/bin/env python3
-"""The fleet definition. One source of truth for the panel and the CLI.
+"""Fleet definitions loaded from the user's Reverb Miner Manager config.
 
-Unit names are DATA, never derived. Each host names its miners its own way:
+`fleet.py` is a thin, config-driven facade. The repo ships no host names,
+addresses, miner units, Kubernetes namespaces, or workload inventory; all of
+that lives in `~/.config/reverb-miner-manager/config.json` (or the path given
+by `--config` / `$REVERB_MINER_MANAGER_CONFIG`). See `config.example.json` and
+the README for the schema.
 
-  zephyr  Omarchy. -> peakminer-zephyr-3090 (k3s Deployment; 3060 Ti moved to forge 2026-12-18)
-  nexus   Omarchy (converted from NixOS). -> peakminer-nexus-3060ti (k3s Deployment)
-  forge   Omarchy (reinstalled 2026-09-17). -> peakminer-forge-4060-0, peakminer-forge-4060-1, peakminer-forge-3060ti (k3s Deployments)
-  sentry  Omarchy. -> peakminer-sentry-4060-0 (k3s Deployment)
-  krash2  Windows 11 host running a WSL2 Arch Linux k3s agent (krash2 SSH
-          alias, user 'krash'). -> peakminer-krash2-4060 (k3s Deployment).
-          Row data comes from the node's hostNetwork /summary (source=api,
-          WSL node IP from the local overrides file) with the cluster miner
-          API key; ssh is the fallback. Monitor/control via the k3s
-          Deployment (broker); no NSSM or collector path.
-  krash3  Windows 11 host running a WSL2 Arch Linux k3s agent (krash3 SSH
-          alias, user `krash`). -> peakminer-krash3-5060ti (k3s Deployment).
-          Same API transport as krash2. GPU-only since 2026-12-16.
-          BOTH krash boxes log in as `krash` — never j_kro. j_kro is zephyr's
-          account and has no rights on these Windows hosts.
-
-k3s MIGRATION: every miner runs as a k3s Deployment in namespace `mining`
-(repo reverb256/mining-k8s + ArgoCD, root app `mining-helm`). Each k3s miner
-carries a "k8s" mapping; miner-control routes start/stop/restart/status
-through the broker/kubectl (runtime control only — config changes go through
-git + ArgoCD).
+Exports kept stable for the panel, CLI tools, and tests:
+  FLEET, GPU_FLEET, AI_WORKLOADS, K8S, TELEMETRY, PATHS, MCP
+  SSH_OPTIONS, switch_siblings(), hosts(), find_miner()
 """
-
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
-# Host-specific addresses are NOT stored here. A tracked file cannot carry the
-# home LAN or tailnet layout (AGENTS.md: no personal details; the leakguard
-# refuses a commit that does), so they come from a local, untracked file:
-#
-#   {"nexus": {"ip": "..."},
-#    "krash2": {"ip": "...", "collector": {"url": "http://.../status.json"}}}
-#
-# Path: $OMARCHY_MINERS_HOSTS or ~/.config/omarchy/miners-hosts.json.
-# Merged field-by-field per host. With no file the fleet still reads correctly
-# wherever ~/.ssh/config names the hosts, because every probe targets `ssh`
-# before `ip`.
-HOSTS_CONFIG_ENV = "OMARCHY_MINERS_HOSTS"
-HOSTS_CONFIG_PATH = "~/.config/omarchy/miners-hosts.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# host -> connection facts + configured miners.
-#   local     run systemctl here instead of over ssh
-#   unit      stable control id used by miner-control and busy keys; k3s
-#             rows keep their legacy unit name, Windows rows the NSSM name
-#   platform  "linux" (default) or "windows" (NSSM services)
-#   kind      "peakminer" (default for every Windows rig)
-#   control   "none" makes a host monitor-only (no unit to start/stop)
-#   source    "collector" reads the host's read-only collector FIRST, with
-#             the ssh probe as the fallback (windows-collector contract §5).
-#             Any collector failure — timeout, non-200, oversized, bad JSON,
-#             or a payload that fails validation — falls back to ssh, and
-#             only when both fail does the host read as offline.
-#   collector {"url", "timeout"}: endpoint facts for source=collector
-#   auxPorts  ports the host's probe reads beyond its row miners (data, like
-#             unit names — never derived from anything else)
-def _host_overrides_path() -> str:
-    """Return the local, untracked file holding host-specific addresses."""
-    return os.environ.get(HOSTS_CONFIG_ENV) or os.path.expanduser(HOSTS_CONFIG_PATH)
+import config as _config  # noqa: E402
 
+try:
+    _config.bootstrap_env()
+    CONFIG = _config.load_config()
+except _config.ConfigError as exc:
+    if __name__ != "__main__":
+        raise
+    print(f"config error: {exc}", file=sys.stderr)
+    sys.exit(2)
 
-def _load_host_overrides() -> dict:
-    """Read the overrides file; {} when absent or unreadable."""
-    import json
+FLEET = CONFIG["fleet"]
+GPU_FLEET = CONFIG["gpu"]
+AI_WORKLOADS = CONFIG["ai_workloads"]
+K8S = CONFIG["k8s"]
+TELEMETRY = CONFIG["telemetry"]
+PATHS = CONFIG["paths"]
+REVENUE = CONFIG["revenue"]
+MCP = CONFIG["mcp"]
+DEFAULTS = CONFIG["defaults"]
 
-    try:
-        with open(_host_overrides_path(), encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _apply_host_overrides(fleet: dict) -> dict:
-    """Merge local host overrides into the fleet table, per host and field."""
-    for host, values in _load_host_overrides().items():
-        if host not in fleet or not isinstance(values, dict):
-            continue
-        for key, value in values.items():
-            if isinstance(value, dict) and isinstance(fleet[host].get(key), dict):
-                fleet[host][key].update(value)
-            else:
-                fleet[host][key] = value
-    return fleet
-
-
-# `baseline` is the expected TH/s band at this card's power cap. It lives here,
-# with the rest of the miner's measured configuration, and is handed to the
-# panel on each row. Model.js deliberately has no name->band table: a new card
-# or a re-capped one changes one entry here, not a second copy in JS.
-FLEET = _apply_host_overrides({
-    "zephyr": {
-        "ip": "localhost",
-        "local": True,
-        # Read locally only when the poller runs ON zephyr (is_local() in
-        # poll.py); from any other host it reads over this alias — the alias
-        # must exist in that host's ~/.ssh/config (nexus has it).
-        "ssh": "zephyr",
-        "user": "j_kro",
-        "miners": [
-            {
-                "port": 21554,
-                "unit": "peakminer-3090.service",
-                "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3090"},
-                "label": "RTX 3090",
-                # Zephyr single-card power envelope: 230 W mining, 270 W while
-                # inference is active (370 W host budget). Measured 127-129 TH/s
-                # at 229-230 W.
-                "powerLimit": 230,
-                "baseline": {"min": 120, "max": 132},
-            },
-        ],
-    },
-    "nexus": {
-        # Address lives in the local overrides file (never in this repo).
-        # The ssh alias carries the transport: ~/.ssh/config maps it to the
-        # touchless key.
-        "ssh": "nexus",
-        "local": False,
-        "user": "j_kro",
-        "miners": [
-            {
-                "port": 21551,
-                "unit": "peakminer-nexus-3060ti.service",
-                "k8s": {"ns": "mining", "deploy": "peakminer-nexus-3060ti"},
-                "label": "RTX 3060 Ti",
-                "powerLimit": 120,
-                "baseline": {"min": 56, "max": 64},
-            },
-        ],
-    },
-    "forge": {
-        # Reached by ssh alias: LAN :22 refuses on this box, so the alias
-        # carries whichever address currently answers (the address itself
-        # lives in the local overrides file, never in this repo).
-        "ssh": "forge",
-        "local": False,
-        "user": "j_kro",
-        "miners": [
-            {
-                "port": 21550,
-                "unit": "peakminer-forge-4060-0.service",
-                "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-0"},
-                "label": "RTX 4060 #1",
-                # 105 W tuning cap; measured ~62 TH/s at 104 W.
-                "powerLimit": 105,
-                "baseline": {"min": 60, "max": 68},
-            },
-            {
-                "port": 21552,
-                "unit": "peakminer-forge-4060-1.service",
-                "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-1"},
-                "label": "RTX 4060 #2",
-                # 105 W tuning cap; measured ~62.5 TH/s at 104 W.
-                "powerLimit": 105,
-                "baseline": {"min": 60, "max": 68},
-            },
-            {
-                "port": 21553,
-                "unit": "peakminer-forge-3060ti.service",
-                "k8s": {"ns": "mining", "deploy": "peakminer-forge-3060ti"},
-                "label": "RTX 3060 Ti",
-                # Moved from zephyr 2026-12-18: 120 W cap (--gpu-lmem 810),
-                # measured 64.5-65.0 TH/s at 119 W.
-                "powerLimit": 120,
-                "baseline": {"min": 60, "max": 68},
-            },
-        ],
-    },
-    "sentry": {
-        "ssh": "sentry",
-        "local": False,
-        "user": "j_kro",
-        "miners": [
-            {
-                "port": 21555,
-                "unit": "peakminer-sentry-4060-0.service",
-                "k8s": {"ns": "mining", "deploy": "peakminer-sentry-4060-0"},
-                "label": "RTX 4060",
-                # 105 W tuning cap; measured ~62 TH/s at 104-105 W.
-                "powerLimit": 105,
-                "baseline": {"min": 60, "max": 68},
-            },
-        ],
-    },
-    "krash2": {
-        "ssh": "krash2",
-        "local": False,
-        "user": "krash",
-        # WSL2 k3s agent (mining-k8s / homelab-ops inventory). The GPU miner
-        # runs as a k3s Deployment with a hostNetwork API; read /summary
-        # directly with the cluster API key, not through the old Windows
-        # NSSM/collector path.
-        "source": "api",
-        "miners": [
-            {
-                "port": 4069,
-                "unit": "peakminer-krash2-4060",
-                "k8s": {"ns": "mining", "deploy": "peakminer-krash2-4060"},
-                "label": "RTX 4060",
-                "powerLimit": 105,
-                "baseline": {"min": 60, "max": 68},
-            },
-        ],
-    },
-    "krash3": {
-        "ssh": "krash3",
-        "local": False,
-        "user": "krash",
-        # WSL2 k3s agent (mining-k8s / homelab-ops inventory). GPU-only now:
-        # the old Windows CPU lane is retired. Read the hostNetwork /summary
-        # directly with the cluster API key.
-        "source": "api",
-        "miners": [
-            {
-                "port": 4069,
-                "unit": "peakminer-krash3-5060ti",
-                "k8s": {"ns": "mining", "deploy": "peakminer-krash3-5060ti"},
-                "label": "RTX 5060 Ti",
-                "powerLimit": 150,
-                "baseline": {"min": 90, "max": 105},
-            },
-        ],
-    },
-})
-
-
-# Same mux options as poll.py: every bar on every monitor runs its own copy,
-# so sessions to one host overlap several times a minute. One shared master
-# connection removes the connect/kex/auth churn and makes repeat probes fast.
+# Shared ssh mux options. One master connection per host keeps parallel probe
+# sessions from tripping sshd's MaxStartups limit.
+_SSH_CONTROL_DIR = f"/run/user/{os.getuid()}"
+if not os.path.isdir(_SSH_CONTROL_DIR):
+    _SSH_CONTROL_DIR = "/tmp"
 SSH_OPTIONS = [
     "-o", "BatchMode=yes",
     "-o", "ConnectTimeout=6",
-    # One connection per host instead of one per miner. The miner APIs bind
-    # 127.0.0.1 only, so each remote host needs a curl run on the host itself;
-    # opening a session per port trips sshd's MaxStartups throttling
-    # (kex_exchange_identification: Connection reset by peer) and every probe
-    # after the first fails.
     "-o", "ServerAliveInterval=5",
     "-o", "ControlMaster=auto",
-    "-o", f"ControlPath=/run/user/{os.getuid()}/ssh-miners-%C",
+    "-o", f"ControlPath={_SSH_CONTROL_DIR}/ssh-miners-%C",
     "-o", "ControlPersist=60",
 ]
 
 
-# ---------------------------------------------------------------------------
-# GPU + workload inventory (read-only) — one source of truth for gpu.py.
-#
-# This is DATA about where things live, not code. gpu.py probes each host in
-# ONE ssh session per refresh: nvidia-smi, amdgpu sysfs, model-server
-# endpoints on 127.0.0.1 (the same loopback rule the miner APIs follow), and
-# a bounded model-file find where roots are configured.
-#
-#   gpu_note          per-GPU reliability overrides (matched on the GPU name)
-#   powerFallback     true = also run `nvidia-smi -q -d POWER`; some builds
-#                     report an N/A instantaneous draw and the Power Samples
-#                     average is the only usable number
-#   cpuPower          true = read CPU package power from RAPL/powercap
-#                     (sudo -n is tried when the energy file is root-only)
-#   models            on-disk model roots; depth = find -maxdepth
-#   workloads         endpoint probes. type:
-#                     llama_server / llama_swap / lmstudio / ollama /
-#                     vllm / comfyui / http / transcodes / k8s_deploy
-# ---------------------------------------------------------------------------
-GPU_FLEET = {
-    "zephyr": {
-        "ssh": "zephyr",
-        "local": True,
-        "user": "j_kro",
-        # CPU package power (RAPL) feeds the panel's power strip beside the
-        # GPU draw. Optional: a host that cannot read RAPL reports no value.
-        "cpuPower": True,
-        "gpu_notes": [
-            {
-                "match": "3090",
-                "tempReliable": False,
-                "fanReliable": False,
-                "note": "EVGA hybrid: onboard fan/temp sensors are unreliable — not alerted on",
-            },
-        ],
-        "models": [
-            {"path": "~/models", "depth": 3},
-            {"path": "~/StabilityMatrix/Models", "depth": 3},
-            {"path": "~/.cache/huggingface/hub", "depth": 4},
-        ],
-        "workloads": [
-            # Host-level llama-swap on zephyr, verified 2026-11-27:
-            #   /opt/llama-swap/llama-swap -config /etc/llama-swap/config.yaml
-            #     -listen 0.0.0.0:21590  -> / answers 302
-            # This is the 3090 lane's model endpoint. The old :1235 PAIR
-            # aggregator probe is gone: nothing listens there and no peer
-            # service exists, so it only produced dead rows. Fleetrouter is
-            # the local router now; PAIR / LM Studio / llmster are retired
-            # (#18) and must not be re-added.
-            # llama-zephyr-3090 Bonsai lane retired 2026-12-16 (homelab-ops 64ff8e2).
-            # hyperqwen-zephyr-3090 / strata-zephyr-3090 now own the 3090.
-            # HyperQwen on the 3090: vLLM OpenAI server, hostNetwork :8000.
-            # Read-only telemetry probe; the broker owns miner contention
-            # (zephyr-3090 activityPauses is false, panel HOLD is manual).
-            {"type": "vllm", "name": "HyperQwen", "kind": "llm", "port": 8000},
-            # k3s ComfyUI on the 3090 (NodePort published on every node).
-            {"type": "comfyui", "name": "ComfyUI", "kind": "image", "port": 32188},
-            # k3s YuE2 music generator — scaled to 0 when idle (deployment spec
-            # is the truth; the service is only probed while replicas > 0).
-            {"type": "k8s_deploy", "name": "yue2", "kind": "audio",
-             "namespace": "mining", "deploy": "yue2-zephyr",
-             "serviceIP": "10.43.95.191", "port": 8080},
-        ],
-    },
-    "nexus": {
-        "ssh": "nexus",
-        "local": False,
-        "user": "j_kro",
-        "models": [
-            {"path": "~/models", "depth": 3},
-        ],
-        # No local model-server endpoints on nexus. Verified 2026-11-27:
-        # nothing listens on :1235 (old llmster/LM Studio probe) or :11434
-        # (old ollama probe), and no such k3s Deployment/Service exists. The
-        # Nexus 4B lane is a k3s Deployment, represented in AI_WORKLOADS.
-        # PAIR / LM Studio / llmster are retired (#18); do not re-add probes.
-        # voice-models is the one nexus-hosted probe (k3s Deployment in ns
-        # voice-models, nodeSelector nexus, NodePort 30805, desired 0 at rest).
-        "workloads": [
-            {"type": "http", "name": "voice-models", "kind": "audio", "port": 30805,
-             "healthPath": "/health"},
-        ],
-    },
-    "forge": {
-        "ssh": "forge",
-        "local": False,
-        "user": "j_kro",
-        "powerFallback": True,
-        "models": [
-            {"path": "~/models", "depth": 3},
-            {"path": "/models", "depth": 3},
-        ],
-        "workloads": [
-            # llama-server lanes on the two RTX 4060s. The AMD (Vulkan) pair now
-            # carries Qwen3 embed/rerank, but those lanes are read-only
-            # AI_WORKLOADS rows with no GPU_FLEET probe: they are batch
-            # endpoints, not panel-controlled llama lanes. The old
-            # llama-forge-5700xt Bonsai probe is dead — that Deployment was
-            # retired on 2026-12-02 (homelab-ops#609) along with -1. The old
-            # :1235 (LM Studio) and :11434 (ollama) probes are also removed:
-            # verified 2026-11-27 that neither port has a listener or a k3s
-            # Service on this host.
-            # llama-forge-4060-0/1 Bonsai lanes retired 2026-12-16 (homelab-ops 64ff8e2).
-            # RTX 3060 Ti moved here from zephyr 2026-12-18; no model-server
-            # probe on forge yet.
-        ],
-    },
-    "sentry": {
-        "ssh": "sentry",
-        "local": False,
-        "user": "j_kro",
-        "transcodes": True,
-        "models": [],
-        "workloads": [
-            # Jellyfin runs as a k3s pod on sentry-agent; each transcode is a
-            # jellyfin-ffmpeg process visible to the host (`pgrep -x ffmpeg`).
-            {"type": "transcodes", "name": "Jellyfin", "kind": "transcode"},
-        ],
-    },
-    "krash2": {
-        "ssh": "krash2",
-        "local": False,
-        "user": "krash",
-        "platform": "windows",
-        "powerFallback": True,
-        "models": [],
-        "workloads": [],
-    },
-    "krash3": {
-        "ssh": "krash3",
-        "local": False,
-        "user": "krash",  # never j_kro — see the FLEET header
-        "platform": "windows",
-        "powerFallback": True,
-        # Monitor-only (KrashMinerManager): GPU row only.
-        "models": [],
-        "workloads": [],
-    },
-}
-
-
-# ---------------------------------------------------------------------------
-# AI workload registry — k3s Deployments that serve models (llama.cpp,
-# ComfyUI, YuE2). One source of truth for ai-control, poll.py and the panel:
-# workload ids are DATA, never derived. Most inference fronts now live in
-# namespace `inference` (homelab-ops#912 / fleet-gitops cutover); a few
-# mining-owned services remain in `mining`. Each row carries its own ns.
-#
-# Runtime control only (start/stop/restart/switch); config changes go through
-# git (reverb256/mining-k8s) + ArgoCD, same rule as the miners.
-#
-#   host         the fleet host whose GPU runs it
-#   gpu          the card (display)
-#   label        human label (row tooltip / detail)
-#   kind         llm | image | audio — display grouping
-#   probe        the GPU_FLEET workload probe (host + probe name) this
-#                deployment answers as, when one exists — its health and
-#                loaded-model detail ride along on the panel row
-#   switchGroup  mutually-exclusive model variants that share ONE GPU:
-#                starting one is meant to stop the others (the panel's
-#                switch action; `ai-control switch <id>`). Only variants of
-#                the same card may share a group.
-#   variant      the short label the switch chip shows for this member
-AI_WORKLOADS = {
-    "hyperqwen-zephyr-3090": {
-        "ns": "inference", "deploy": "hyperqwen-zephyr-3090",
-        "host": "zephyr", "gpu": "RTX 3090",
-        "label": "HyperQwen · 3090", "kind": "llm",
-        "probe": {"host": "zephyr", "name": "HyperQwen"},
-        "hint": "resident beside the 3090 miner; profiles A/B/C via git values (PROFILES.md); AI row is read-only",
-    },
-    "strata-zephyr-3090": {
-        "ns": "inference", "deploy": "strata-zephyr-3090",
-        "host": "zephyr", "gpu": "RTX 3090",
-        "label": "Strata · 3090", "kind": "llm",
-        "hint": "paused while HyperQwen holds the card; switch via git values",
-    },
-    "yue2-zephyr": {
-        "ns": "mining", "deploy": "yue2-zephyr",
-        "host": "zephyr", "gpu": "RTX 3090",
-        "label": "YuE2 music", "kind": "audio",
-        "probe": {"host": "zephyr", "name": "yue2"},
-    },
-    "comfyui-zephyr": {
-        "ns": "inference", "deploy": "comfyui-zephyr",
-        "host": "zephyr", "gpu": "RTX 3090",
-        "label": "ComfyUI", "kind": "image",
-        "probe": {"host": "zephyr", "name": "ComfyUI"},
-    },
-    # Live in k3s ns `mining` but not controlled from the panel (no probe,
-    # no switch group, no host/gpu pin). Read-only rows so they are visible
-    # alongside the managed workloads instead of being invisible.
-    "music-site": {
-        "ns": "mining", "deploy": "music-site",
-        "host": "", "gpu": "",
-        "label": "music-site", "kind": "audio",
-        "hint": "live in k3s; not panel-controlled",
-    },
-    "sunolocal-source": {
-        "ns": "mining", "deploy": "sunolocal-source",
-        "host": "", "gpu": "",
-        "label": "sunolocal-source", "kind": "audio",
-        "hint": "live in k3s; not panel-controlled",
-    },
-}
-
-
 def switch_siblings(workload_id):
-    """Workload ids that share a switchGroup with `workload_id` (in registry
-    order). Empty when the workload has no group — a switch is then refused."""
+    """Workload ids that share a switchGroup with `workload_id`."""
     entry = AI_WORKLOADS.get(workload_id) or {}
     group = entry.get("switchGroup")
     if not group:
@@ -469,23 +68,19 @@ def switch_siblings(workload_id):
 
 
 def hosts():
-    """Host names in a stable order."""
+    """Host names in config order."""
     return list(FLEET.keys())
 
 
 def find_miner(host, unit):
-    """The configured miner for one host/unit pair, or None.
-
-    Matches a k3s Deployment name or the miner's stable control id, with or
-    without a legacy .service suffix. An empty target matches nothing.
-    """
+    """The configured miner for one host/unit pair, or None."""
     if not unit:
         return None
     config = FLEET.get(host)
     if not config:
         return None
     bare = unit[:-8] if unit.endswith(".service") else unit
-    for miner in config["miners"]:
+    for miner in config.get("miners") or []:
         k8s = miner.get("k8s") or {}
         if k8s.get("deploy") in (unit, bare):
             return miner
@@ -493,3 +88,8 @@ def find_miner(host, unit):
         if miner_unit and miner_unit in (unit, bare, f"{bare}.service"):
             return miner
     return None
+
+
+if __name__ == "__main__":
+    import json
+    print(json.dumps(_config.summary(CONFIG), indent=2, sort_keys=True))

@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "defaults": {
+    "gpuApiPath": "/summary"
+  },
+  "fleet": {
+    "alpha": {
+      "ssh": "localhost",
+      "local": true,
+      "user": "tester",
+      "miners": [
+        {
+          "port": 4069,
+          "unit": "peakminer-1000",
+          "label": "GPU 1000",
+          "powerLimit": 100,
+          "baseline": {"min": 10, "max": 20},
+          "k8s": {"ns": "mining", "deploy": "peakminer-1000"}
+        }
+      ]
+    },
+    "beta": {
+      "ssh": "beta",
+      "ip": "192.0.2.20",
+      "user": "tester",
+      "source": "api",
+      "miners": [
+        {
+          "port": 21554,
+          "unit": "peakminer-beta-2000",
+          "label": "GPU 2000",
+          "powerLimit": 120,
+          "baseline": {"min": 10, "max": 20},
+          "k8s": {"ns": "mining", "deploy": "peakminer-beta-2000"}
+        }
+      ]
+    },
+    "winbox": {
+      "ssh": "winbox",
+      "platform": "windows",
+      "control": "nssm",
+      "pauseMode": "stop",
+      "nssmPath": "C:\\tools\\nssm.exe",
+      "user": "operator",
+      "miners": [
+        {
+          "port": 4070,
+          "unit": "miner-svc",
+          "label": "Legacy",
+          "powerLimit": 80,
+          "baseline": {"min": 1, "max": 2}
+        }
+      ]
+    }
+  },
+  "gpu": {
+    "alpha": {
+      "ssh": "localhost",
+      "local": true,
+      "user": "tester",
+      "cpuPower": true,
+      "models": [],
+      "workloads": [
+        {"type": "llama_swap", "name": "llama-alpha", "port": 21590, "kind": "llm"},
+        {"type": "vllm", "name": "vllm-alpha", "port": 8000, "kind": "llm"}
+      ]
+    },
+    "beta": {
+      "ssh": "beta",
+      "ip": "192.0.2.20",
+      "local": false,
+      "user": "tester",
+      "models": [],
+      "workloads": []
+    }
+  },
+  "ai_workloads": {
+    "llama-alpha-1000": {
+      "deploy": "llama-alpha-1000",
+      "ns": "inference",
+      "host": "alpha",
+      "gpu": "RTX 1000",
+      "label": "Llama Alpha",
+      "kind": "llm",
+      "probe": {"host": "alpha", "name": "llama-alpha"}
+    },
+    "vllm-alpha-1000": {
+      "deploy": "vllm-alpha-1000",
+      "ns": "inference",
+      "host": "alpha",
+      "gpu": "RTX 1000",
+      "label": "vLLM Alpha",
+      "kind": "llm",
+      "probe": {"host": "alpha", "name": "vllm-alpha"}
+    },
+    "variant-a": {
+      "deploy": "variant-a",
+      "ns": "inference",
+      "host": "alpha",
+      "gpu": "RTX 1000",
+      "label": "Variant A",
+      "kind": "llm",
+      "switchGroup": "ab"
+    },
+    "variant-b": {
+      "deploy": "variant-b",
+      "ns": "inference",
+      "host": "alpha",
+      "gpu": "RTX 1000",
+      "label": "Variant B",
+      "kind": "llm",
+      "switchGroup": "ab"
+    }
+  },
+  "k8s": {
+    "namespace": "mining",
+    "namespaces": ["mining", "inference"],
+    "gpu_namespaces": ["mining", "inference"],
+    "env_deployments": ["vllm-alpha-1000"],
+    "workload_name_regex": "^(llama-|vllm-|variant-|peakminer-)",
+    "ai_workload_regex": "^(llama-|vllm-|variant-)",
+    "kubeconfig": "~/.kube/config",
+    "endpoints_file": "~/.config/reverb-miner-manager/k8s-endpoints",
+    "miner_api_key": {
+      "env": "TEST_MINER_API_KEY",
+      "secret_namespace": "mining",
+      "secret_name": "miner-api-key",
+      "secret_key": "api-key"
+    },
+    "broker": {
+      "url": "",
+      "namespace": "mining",
+      "service": "miner-pause-broker",
+      "port": 21570,
+      "actor": "test-panel",
+      "gpu_prefix": "peakminer-",
+      "hold_timeout_seconds": 30
+    }
+  },
+  "telemetry": {
+    "query_url": "",
+    "fresh_seconds": 240,
+    "verify_tls": false,
+    "metrics": ["miner_up", "miner_hashrate_hs", "miner_power_watts"]
+  },
+  "paths": {
+    "cache_dir": "",
+    "audit_log": "/tmp/reverb-miner-manager-poll-audit.log"
+  },
+  "revenue": {
+    "pool_base_url": "https://pool.kryptex.com",
+    "coingecko_url": "https://api.coingecko.com/api/v3/simple/price",
+    "xmrchain_url": "https://xmrchain.net/api/networkinfo"
+  },
+  "mcp": {
+    "enabled": true,
+    "allow_control": false,
+    "http": {"host": "127.0.0.1", "port": 8765}
+  }
+}

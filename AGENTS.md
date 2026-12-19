@@ -30,9 +30,14 @@ configuration-driven; the repo ships no homelab inventory.
 ## Runtime map
 
 - `config.py` — precedence: `--config` > `$REVERB_MINER_MANAGER_CONFIG` >
-  `~/.config/reverb-miner-manager/config.json`; validates and normalizes.
+  `~/.config/reverb-miner-manager/config.json`; validates and normalizes,
+  including the declarative `state_machines` table.
+- `state.py` — generic state-machine engine (`observe`, `can`, `transition`,
+  `action`, `allowed_actions`) used by poll/reconcile/controls/MCP. State
+  machines and their action policy live in config, not code.
 - `fleet.py` — compatibility facade exporting `FLEET`, `GPU_FLEET`,
-  `AI_WORKLOADS`, `K8S`, `TELEMETRY`, `PATHS`, `REVENUE`, `MCP`,
+  `AI_WORKLOADS`, `K8S`, `TELEMETRY`, `PATHS`, `REVENUE`, `MCP`, `DEFAULTS`,
+  `STATE_MACHINES`, `TIMEOUTS`, `CACHE`, `PROCESSES`, `SSH`, `SSH_OPTIONS`,
   `switch_siblings`, `hosts`, `find_miner`.
 - `poll.py` / `gpu.py` — read-only fleet and GPU probes. `reconcile.py` compares
   configured AI workloads with live deployments (exit 2 when live state is

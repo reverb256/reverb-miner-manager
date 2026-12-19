@@ -8,8 +8,9 @@ by `--config` / `$REVERB_MINER_MANAGER_CONFIG`). See `config.example.json` and
 the README for the schema.
 
 Exports kept stable for the panel, CLI tools, and tests:
-  FLEET, GPU_FLEET, AI_WORKLOADS, K8S, TELEMETRY, PATHS, MCP
-  SSH_OPTIONS, switch_siblings(), hosts(), find_miner()
+  FLEET, GPU_FLEET, AI_WORKLOADS, K8S, TELEMETRY, PATHS, REVENUE, MCP,
+  DEFAULTS, STATE_MACHINES, TIMEOUTS, CACHE, PROCESSES, SSH
+  SSH_OPTIONS, SSH_BASIC_OPTIONS, switch_siblings(), hosts(), find_miner()
 """
 from __future__ import annotations
 
@@ -39,20 +40,48 @@ PATHS = CONFIG["paths"]
 REVENUE = CONFIG["revenue"]
 MCP = CONFIG["mcp"]
 DEFAULTS = CONFIG["defaults"]
+STATE_MACHINES = CONFIG["state_machines"]
+TIMEOUTS = CONFIG["timeouts"]
+CACHE = CONFIG["cache"]
+PROCESSES = CONFIG["processes"]
+SSH = CONFIG["ssh"]
 
-# Shared ssh mux options. One master connection per host keeps parallel probe
-# sessions from tripping sshd's MaxStartups limit.
-_SSH_CONTROL_DIR = f"/run/user/{os.getuid()}"
-if not os.path.isdir(_SSH_CONTROL_DIR):
-    _SSH_CONTROL_DIR = "/tmp"
-SSH_OPTIONS = [
-    "-o", "BatchMode=yes",
-    "-o", "ConnectTimeout=6",
-    "-o", "ServerAliveInterval=5",
-    "-o", "ControlMaster=auto",
-    "-o", f"ControlPath={_SSH_CONTROL_DIR}/ssh-miners-%C",
-    "-o", "ControlPersist=60",
-]
+
+
+def ssh_basic_options(ssh_cfg=None):
+    """SSH options without a ControlMaster, for one-shot multi-command scripts."""
+    cfg = ssh_cfg if isinstance(ssh_cfg, dict) else (ssh_cfg or SSH)
+    connect = cfg.get("connect_timeout", 6)
+    alive = cfg.get("server_alive_interval", 5)
+    return [
+        "-o", "BatchMode=yes",
+        "-o", f"ConnectTimeout={connect}",
+        "-o", f"ServerAliveInterval={alive}",
+    ]
+
+
+def ssh_options(ssh_cfg=None, mux_name="miners"):
+    """Shared SSH mux options, built from the config (`ssh.*`)."""
+    cfg = ssh_cfg if isinstance(ssh_cfg, dict) else (ssh_cfg or SSH)
+    configured = os.path.expanduser(str(cfg.get("control_dir") or ""))
+    if configured:
+        control_dir = configured
+    else:
+        control_dir = f"/run/user/{os.getuid()}"
+        if not os.path.isdir(control_dir):
+            control_dir = "/tmp"
+    return [
+        *ssh_basic_options(cfg),
+        "-o", "ControlMaster=auto",
+        "-o", f"ControlPath={control_dir}/ssh-{mux_name}-%C",
+        "-o", f"ControlPersist={cfg.get('control_persist', 60)}",
+    ]
+
+
+# One master connection per host keeps parallel probe sessions from tripping
+# sshd's MaxStartups limit. Legacy Windows scripts use SSH_BASIC_OPTIONS.
+SSH_BASIC_OPTIONS = ssh_basic_options()
+SSH_OPTIONS = ssh_options()
 
 
 def switch_siblings(workload_id):

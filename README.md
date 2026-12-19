@@ -69,9 +69,21 @@ Top-level config sections:
 | `telemetry` | Optional VictoriaMetrics/telemetry query URL, freshness window, metric names, TLS verify |
 | `paths` | Optional cache directory and audit log path |
 | `revenue` | Pool, CoinGecko, and network-info URLs plus coin ids/reward parameters |
+| `defaults` | Shared probe defaults: `gpuApiPath`, `probeHost`, `probeScheme` |
+| `processes` | GPU process owner `markers` (`[[needle, label], ...]`) and `skip` names |
+| `ssh` | `connect_timeout`, `server_alive_interval`, `control_persist`, `control_dir` |
+| `timeouts` | HTTP, SSH, GPU SSH, API, kubectl, k8s probe, MCP, broker cache, and audit grace timeouts in seconds |
+| `cache` | `gpu_ttl_seconds`, `models_ttl_seconds` |
+| `state_machines` | Declarative `miner`, `workload`, and `reconcile` machines: `states`, `initial`, `transitions`, `actions`, and ordered `observe` rules |
 | `mcp` | `enabled`, `allow_control`, HTTP host/port/token env |
 
 Defaults are generic: no host, address, namespace, or miner prefix is required.
+Each workload probe can override the base URL with `baseUrl` or
+`host` + `scheme`, and override endpoint paths with `paths` (for example
+`{"health": "/ready", "running": "/api/running"}`); vLLM metric filtering uses
+`metricsRegex`. `state_machines.<name>.observe` maps named boolean signals to a
+state in key order, with `default` as the fallback. `state_machines.miner.actions`
+also gates which control actions the MCP server accepts.
 
 ## MCP
 
@@ -93,9 +105,11 @@ python3 reverb-miner-mcp --list-tools
 Tools:
 
 - `config_summary`, `config_get` (tokens redacted), `config_example`
+- `state_machines` (configured states, transitions, actions, and observe rules)
 - `fleet_status` (`poll.py` data), `gpu_status` (`gpu.py` data), `reconcile`
 - `miner_control` — `status`/`holds` are read-only; control actions require
-  `mcp.allow_control: true` in the config.
+  `mcp.allow_control: true` in the config and must be allowed by the configured
+  `state_machines.miner.actions`.
 
 HTTP binds to `mcp.http.host` (default `127.0.0.1`). If the environment variable
 named by `mcp.http.token_env` (`REVERB_MINER_MCP_TOKEN` by default) is set,

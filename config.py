@@ -22,6 +22,8 @@ import stat
 import sys
 from pathlib import Path
 
+import state as state_mod
+
 VERSION = 1
 CONFIG_ENV = "REVERB_MINER_MANAGER_CONFIG"
 LEGACY_HOSTS_ENV = "OMARCHY_MINERS_HOSTS"
@@ -32,7 +34,60 @@ DEFAULT_CONFIG = {
     "version": VERSION,
     "defaults": {
         "gpuApiPath": "/summary",
+        "probeHost": "127.0.0.1",
+        "probeScheme": "http",
     },
+    "processes": {
+        "markers": [
+            ["peakminer", "miner"],
+            ["xmrig", "miner"],
+            ["srbminer", "miner"],
+            ["pearlhash", "miner"],
+            ["llama-server", "llama.cpp"],
+            ["llama-swap", "llama.cpp"],
+            ["llama", "llama.cpp"],
+            ["stabilitymatrix", "ComfyUI"],
+            ["/opt/conda", "voice-models"],
+            ["llmster", "LM Studio"],
+            ["lm studio", "LM Studio"],
+            ["ollama", "ollama"],
+            ["vesktop", "desktop (vesktop)"],
+            ["chromium", "browser"],
+            ["chrome", "browser"],
+            ["ffmpeg", "transcode"],
+        ],
+        "skip": [
+            "dwm.exe", "logonui", "nvidia overlay", "crossdeviceresume", "nvcontainer",
+            "explorer.exe", "searchhost", "textinputhost", "runtimebroker",
+            "shellexperiencehost", "startmenuexperiencehost", "widgets.exe", "lockapp",
+            "msedgewebview2", "phoneexperiencehost", "tabtip", "applicationframehost",
+            "systemsettings.exe", "shellhost", "steamwebhelper",
+        ],
+    },
+    "ssh": {
+        "connect_timeout": 6,
+        "server_alive_interval": 5,
+        "control_persist": 60,
+        "control_dir": "",
+    },
+    "timeouts": {
+        "http_seconds": 3,
+        "ssh_seconds": 25,
+        "gpu_ssh_seconds": 30,
+        "api_seconds": 8,
+        "kubectl_seconds": 30,
+        "gpu_kubectl_seconds": 8,
+        "k8s_probe_seconds": 2,
+        "mcp_seconds": 120,
+        "broker_cache_seconds": 600,
+        "poll_broker_cache_seconds": 30,
+        "audit_resume_grace_seconds": 120,
+    },
+    "cache": {
+        "gpu_ttl_seconds": 20,
+        "models_ttl_seconds": 300,
+    },
+    "state_machines": state_mod.DEFAULT_STATE_MACHINES,
     "fleet": {},
     "gpu": {},
     "ai_workloads": {},
@@ -293,11 +348,58 @@ def validate_config(config: dict) -> list[str]:
     version = config.get("version", VERSION)
     if version != VERSION:
         errors.append(f"version: expected {VERSION}, got {version!r}")
-    for section in ("fleet", "gpu", "ai_workloads", "k8s", "telemetry", "paths", "mcp"):
+    for section in ("defaults", "processes", "ssh", "timeouts", "cache", "fleet", "gpu",
+                    "ai_workloads", "k8s", "telemetry", "paths", "revenue", "mcp",
+                    "state_machines"):
         if not isinstance(config.get(section), dict):
             errors.append(f"{section}: must be an object")
     if errors:
         return errors
+    defaults = config["defaults"]
+    if not isinstance(defaults.get("gpuApiPath"), str):
+        errors.append("defaults.gpuApiPath: must be a string")
+    if not isinstance(defaults.get("probeHost"), str) or not defaults["probeHost"]:
+        errors.append("defaults.probeHost: must be a non-empty string")
+    if not isinstance(defaults.get("probeScheme"), str) or not defaults["probeScheme"]:
+        errors.append("defaults.probeScheme: must be a non-empty string")
+
+    processes = config["processes"]
+    markers = processes.get("markers")
+    if not isinstance(markers, list):
+        errors.append("processes.markers: must be a list of [needle, label] pairs")
+    else:
+        for index, item in enumerate(markers):
+            if (not isinstance(item, list) or len(item) != 2
+                    or not all(isinstance(part, str) and part for part in item)):
+                errors.append(f"processes.markers[{index}]: must be [needle, label]")
+    skip = processes.get("skip")
+    if not isinstance(skip, list) or any(not isinstance(item, str) for item in skip):
+        errors.append("processes.skip: must be a list of process names")
+
+    ssh = config["ssh"]
+    for key in ("connect_timeout", "server_alive_interval", "control_persist"):
+        value = ssh.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            errors.append(f"ssh.{key}: must be a positive number")
+    if not isinstance(ssh.get("control_dir"), str):
+        errors.append("ssh.control_dir: must be a string (empty means the runtime dir)")
+
+    timeouts = config["timeouts"]
+    for key in ("http_seconds", "ssh_seconds", "gpu_ssh_seconds", "api_seconds",
+                "kubectl_seconds", "gpu_kubectl_seconds", "k8s_probe_seconds",
+                "mcp_seconds", "broker_cache_seconds", "poll_broker_cache_seconds",
+                "audit_resume_grace_seconds"):
+        value = timeouts.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            errors.append(f"timeouts.{key}: must be a positive number")
+
+    cache = config["cache"]
+    for key in ("gpu_ttl_seconds", "models_ttl_seconds"):
+        value = cache.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            errors.append(f"cache.{key}: must be a positive number")
+
+    state_mod.validate_state_machines(config["state_machines"], errors)
     _normalize_fleet(config["fleet"], errors)
     _normalize_gpu(config["gpu"], errors)
     k8s = config["k8s"]
@@ -372,6 +474,27 @@ def validate_config(config: dict) -> list[str]:
     return errors
 
 
+def _apply_state_machine_overrides(raw: dict, config: dict) -> None:
+    """State machines are policy: a machine with `states` replaces the default.
+
+    Other partial machine overrides replace the named key (for example `observe`)
+    and keep dict order from the user's JSON, so observation priority and
+    removed actions are not silently reintroduced by the default merge.
+    """
+    raw_machines = raw.get("state_machines") if isinstance(raw, dict) else None
+    if not isinstance(raw_machines, dict):
+        return
+    machines = config.setdefault("state_machines", {})
+    for name, spec in raw_machines.items():
+        if not isinstance(spec, dict) or "states" in spec or name not in machines:
+            machines[name] = copy.deepcopy(spec)
+            continue
+        merged = machines[name] if isinstance(machines[name], dict) else {}
+        for key, value in spec.items():
+            merged[key] = copy.deepcopy(value)
+        machines[name] = merged
+
+
 def load_config(path=None) -> dict:
     """Load, validate, and normalize the user config (or return empty defaults)."""
     requested = path or os.environ.get(CONFIG_ENV)
@@ -386,6 +509,7 @@ def load_config(path=None) -> dict:
         return config
     raw = _read_json(target)
     config = _deep_merge(DEFAULT_CONFIG, raw)
+    _apply_state_machine_overrides(raw, config)
     errors = validate_config(config)
     if errors:
         raise ConfigError("; ".join(f"{target}: {e}" for e in errors))
@@ -416,6 +540,7 @@ def summary(config: dict) -> dict:
         "miners": sum(len(h.get("miners") or []) for h in fleet.values()),
         "gpuHosts": sorted((config.get("gpu") or {}).keys()),
         "aiWorkloads": sorted((config.get("ai_workloads") or {}).keys()),
+        "stateMachines": sorted((config.get("state_machines") or {}).keys()),
         "k8sNamespace": k8s.get("namespace", ""),
         "k8sNamespaces": list(k8s.get("namespaces") or []),
         "mcp": {

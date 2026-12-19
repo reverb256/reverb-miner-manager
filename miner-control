@@ -55,7 +55,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fleet import FLEET, K8S, PATHS  # noqa: E402
+from fleet import FLEET, K8S, PATHS, SSH_OPTIONS, STATE_MACHINES, TIMEOUTS  # noqa: E402
+import state as state_mod  # noqa: E402
 
 ACTIONS = ("start", "stop", "pause", "resume", "evict", "restart", "status", "set", "holds", "force-release")
 KUBECONFIG = os.path.expanduser(str(K8S.get("kubeconfig") or "~/.kube/config"))
@@ -80,7 +81,8 @@ def _load_k8s_candidates():
 
 
 K8S_API_CANDIDATES = _load_k8s_candidates()
-K8S_PROBE_TIMEOUT = 2.0
+K8S_PROBE_TIMEOUT = float(TIMEOUTS.get("k8s_probe_seconds") or 2.0)
+KUBECTL_TIMEOUT = float(TIMEOUTS.get("kubectl_seconds") or 30)
 # POST /hold is synchronous end to end: write the Lease, tear down the resident
 # model lane, then scale the miner and wait for its replicas to reach 0. That is
 # bounded by the broker's PAUSE_WAIT (60s), so a client timeout at 60s races it
@@ -154,7 +156,7 @@ def run_k8s(command, env):
     """Run kubectl; if its pinned endpoint is unreachable, retry once via peers."""
     try:
         completed = subprocess.run(
-            command, capture_output=True, text=True, timeout=30, check=False, env=env
+            command, capture_output=True, text=True, timeout=KUBECTL_TIMEOUT, check=False, env=env
         )
     except subprocess.TimeoutExpired:
         completed, reason = None, "kubectl timed out"
@@ -170,11 +172,11 @@ def run_k8s(command, env):
         print(f"miner-control: {reason} — retrying via {endpoint}", file=sys.stderr)
         retry = [command[0], "--server", f"https://{endpoint}", *command[1:]]
         return subprocess.run(
-            retry, capture_output=True, text=True, timeout=30, check=False, env=env
+            retry, capture_output=True, text=True, timeout=KUBECTL_TIMEOUT, check=False, env=env
         )
     if completed is not None:
         return completed
-    raise subprocess.TimeoutExpired(command, 30)
+    raise subprocess.TimeoutExpired(command, KUBECTL_TIMEOUT)
 
 
 def fail(message, code=1):
@@ -244,7 +246,7 @@ BROKER_SVC = (
 )
 BROKER_ACTOR = str(_BROKER_CFG.get("actor") or "reverb-miner-manager")
 BROKER_PREFIX = str(_BROKER_CFG.get("gpu_prefix") or "")
-BROKER_CACHE_TTL = 600
+BROKER_CACHE_TTL = float(TIMEOUTS.get("broker_cache_seconds") or 600)
 BROKER_CACHE_NAME = "reverb-miner-broker-url"
 
 
@@ -410,16 +412,6 @@ def broker_force_release(gpu, actor, reason):
 #   resume  -> nssm continue <service>
 #   status  -> sc query <service> (nssm has no status verb)
 # The service name IS the unit (no .service suffix on Windows).
-
-SSH_OPTIONS = [
-    "-o", "BatchMode=yes",
-    "-o", "ConnectTimeout=6",
-    "-o", "ServerAliveInterval=5",
-    "-o", "ControlMaster=auto",
-    "-o", f"ControlPath=/run/user/{os.getuid()}/ssh-miners-%C",
-    "-o", "ControlPersist=60",
-]
-
 
 def api_request(config, method, path, body=None):
     """One HTTP call to the rig's Reverb Miner Manager fleet API."""
@@ -627,6 +619,11 @@ def main():
         unit = args.unit
 
     config, miner = find_miner(args.host, unit)
+    if args.action in ("start", "stop", "pause", "resume", "evict", "restart"):
+        try:
+            state_mod.action_target(STATE_MACHINES, "miner", args.action)
+        except state_mod.StateMachineError as exc:
+            fail(f"action {args.action!r} is not allowed by the miner state machine: {exc}")
     command, mode = build_command(args.host, unit, args.action, miner)
 
     env = dict(os.environ)
@@ -684,7 +681,7 @@ def main():
         # but is not ready; "unknown" = no apiserver answered. A paused miner
         # is NOT a failure, and a dead API is NEVER reported as a pause.
         if completed.returncode != 0:
-            state = "unknown"
+            state = state_mod.observe(STATE_MACHINES, "workload", {"default": True})
         else:
             try:
                 deploy_state = json.loads(output)
@@ -692,14 +689,12 @@ def main():
                 ready = deploy_state.get("status", {}).get("readyReplicas", 0) or 0
             except (ValueError, AttributeError):
                 spec, ready = -1, 0
-            if spec == 0:
-                state = "paused"
-            elif ready > 0:
-                state = "active"
-            elif spec > 0:
-                state = "inactive"
-            else:
-                state = "unknown"
+            state = state_mod.observe(STATE_MACHINES, "workload", {
+                "paused": spec == 0,
+                "ready": ready > 0,
+                "pending": spec > 0,
+                "default": True,
+            })
 
     print(json.dumps({
         "ok": ok,

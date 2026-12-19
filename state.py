@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-ALLOWED_MACHINE_KEYS = {"description", "initial", "states", "transitions", "actions", "observe"}
+ALLOWED_MACHINE_KEYS = {"description", "initial", "states", "transitions", "actions", "observe", "guards"}
 ALLOWED_ACTION_KEYS = {"from", "to"}
 
 
@@ -134,6 +134,31 @@ def validate_machine(name, spec, errors):
                                     f"{apath}: transition {source} -> {target} is not declared in transitions"
                                 )
 
+    guards = spec.get("guards")
+    if guards is not None:
+        if not isinstance(guards, dict):
+            errors.append(f"{path}.guards: must be an object mapping action -> [guard names]")
+        else:
+            action_names = set(actions) if isinstance(actions, dict) else set()
+            for action, names in guards.items():
+                gpath = f"{path}.guards.{action}"
+                if not _is_text(str(action)):
+                    errors.append(f"{path}.guards: action names must be non-empty strings")
+                    continue
+                if action not in action_names:
+                    errors.append(f"{gpath}: unknown action {action!r}")
+                if not isinstance(names, list):
+                    errors.append(f"{gpath}: must be a list of guard names")
+                    continue
+                seen = set()
+                for index, name in enumerate(names):
+                    if not _is_text(name):
+                        errors.append(f"{gpath}[{index}]: must be a non-empty string")
+                    elif name in seen:
+                        errors.append(f"{gpath}[{index}]: duplicate guard {name!r}")
+                    else:
+                        seen.add(name)
+
     observe_rules = spec.get("observe")
     if observe_rules is not None:
         if not isinstance(observe_rules, dict) or not observe_rules:
@@ -171,6 +196,11 @@ class StateMachine:
             for state in self.states
         }
         self.actions = deepcopy(self.spec.get("actions") or {})
+        self.guards = {
+            action: tuple(names or [])
+            for action, names in (self.spec.get("guards") or {}).items()
+            if isinstance(names, list)
+        }
         self.observe_rules = list((self.spec.get("observe") or {}).items())
 
     def _check_state(self, state):
@@ -200,6 +230,11 @@ class StateMachine:
         if not isinstance(rule, dict):
             raise StateMachineError(f"{self.name}: unknown action {action!r}")
         return rule
+
+    def guards_for(self, action):
+        """Guard names required before an action may apply (may be empty)."""
+        self.action_rule(action)
+        return list(self.guards.get(action) or ())
 
     def action(self, current, action):
         self._check_state(current)
@@ -244,6 +279,8 @@ class StateMachine:
         }
         if isinstance(self.spec.get("description"), str):
             data["description"] = self.spec["description"]
+        if self.guards:
+            data["guards"] = {k: list(v) for k, v in self.guards.items()}
         return data
 
 
@@ -335,6 +372,50 @@ DEFAULT_STATE_MACHINES = {
             "drifted": "drifted",
             "clean": "clean",
             "default": "unknown",
+        },
+    },
+    "swap": {
+        "description": "Universal swap state machine: stage, prove, shift, drain, promote, or roll back. Guards fail closed.",
+        "initial": "stable_old",
+        "states": [
+            "stable_old", "staged", "proved", "shifting",
+            "draining_old", "stable_new", "rolling_back", "failed_safe",
+        ],
+        "transitions": {
+            "stable_old": ["staged"],
+            "staged": ["proved", "rolling_back", "failed_safe"],
+            "proved": ["shifting", "rolling_back", "failed_safe"],
+            "shifting": ["draining_old", "rolling_back", "failed_safe"],
+            "draining_old": ["stable_new", "rolling_back", "failed_safe"],
+            "stable_new": ["staged", "rolling_back"],
+            "rolling_back": ["stable_old", "failed_safe"],
+            "failed_safe": ["stable_old", "rolling_back"],
+        },
+        "actions": {
+            "stage": {"from": ["stable_old", "stable_new"], "to": "staged"},
+            "prove": {"from": ["staged"], "to": "proved"},
+            "shift": {"from": ["proved"], "to": "shifting"},
+            "drain": {"from": ["shifting"], "to": "draining_old"},
+            "promote": {"from": ["draining_old"], "to": "stable_new"},
+            "rollback": {
+                "from": ["staged", "proved", "shifting", "draining_old", "stable_new", "failed_safe"],
+                "to": "rolling_back",
+            },
+            "fail": {
+                "from": ["staged", "proved", "shifting", "draining_old", "rolling_back"],
+                "to": "failed_safe",
+            },
+            "reset": {"from": ["rolling_back", "failed_safe"], "to": "stable_old"},
+        },
+        "guards": {
+            "stage": ["new_version_staged"],
+            "prove": ["readiness_proved"],
+            "shift": ["rollback_written"],
+            "drain": ["new_accepts_work", "old_stopped_accepting"],
+            "promote": ["old_drained", "resource_released"],
+            "rollback": ["rollback_target_proved"],
+            "fail": [],
+            "reset": [],
         },
     },
 }

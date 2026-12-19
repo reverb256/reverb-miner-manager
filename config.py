@@ -92,6 +92,14 @@ DEFAULT_CONFIG = {
         "broker_values": "",
         "default_namespace": "",
     },
+    "swap": {
+        "state_file": "",
+        "receipt_dir": "",
+        "min_fleet_hashrate_ratio": 0.85,
+        "share_window_seconds": 600,
+        "require_autotune_cache_version": True,
+        "require_canary_first": True,
+    },
     "state_machines": state_mod.DEFAULT_STATE_MACHINES,
     "fleet": {},
     "gpu": {},
@@ -362,9 +370,9 @@ def validate_config(config: dict) -> list[str]:
     version = config.get("version", VERSION)
     if version != VERSION:
         errors.append(f"version: expected {VERSION}, got {version!r}")
-    for section in ("defaults", "processes", "ssh", "timeouts", "cache", "contract", "fleet",
-                    "gpu", "ai_workloads", "k8s", "telemetry", "paths", "revenue", "mcp",
-                    "state_machines"):
+    for section in ("defaults", "processes", "ssh", "timeouts", "cache", "contract", "swap",
+                    "fleet", "gpu", "ai_workloads", "k8s", "telemetry", "paths", "revenue",
+                    "mcp", "state_machines"):
         if not isinstance(config.get(section), dict):
             errors.append(f"{section}: must be an object")
     if errors:
@@ -417,6 +425,20 @@ def validate_config(config: dict) -> list[str]:
     for key in ("inventory_dir", "broker_values", "default_namespace"):
         if not isinstance(contract.get(key), str):
             errors.append(f"contract.{key}: must be a string")
+
+    swap = config["swap"]
+    for key in ("state_file", "receipt_dir"):
+        if not isinstance(swap.get(key), str):
+            errors.append(f"swap.{key}: must be a string")
+    ratio = swap.get("min_fleet_hashrate_ratio")
+    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 < ratio <= 1:
+        errors.append("swap.min_fleet_hashrate_ratio: must be a number greater than 0 and at most 1")
+    window = swap.get("share_window_seconds")
+    if isinstance(window, bool) or not isinstance(window, (int, float)) or window <= 0:
+        errors.append("swap.share_window_seconds: must be a positive number")
+    for key in ("require_autotune_cache_version", "require_canary_first"):
+        if not isinstance(swap.get(key), bool):
+            errors.append(f"swap.{key}: must be true or false")
 
     state_mod.validate_state_machines(config["state_machines"], errors)
     _normalize_fleet(config["fleet"], errors)

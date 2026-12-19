@@ -123,6 +123,14 @@
     "broker_values": "",
     "default_namespace": ""
   },
+  "swap": {
+    "state_file": "",
+    "receipt_dir": "",
+    "min_fleet_hashrate_ratio": 0.85,
+    "share_window_seconds": 600,
+    "require_autotune_cache_version": true,
+    "require_canary_first": true
+  },
   "state_machines": {
     "miner": {
       "description": "Observed miner state and the policy for miner control actions.",
@@ -298,6 +306,142 @@
         "drifted": "drifted",
         "clean": "clean",
         "default": "unknown"
+      }
+    },
+    "swap": {
+      "description": "Universal swap state machine: stage, prove, shift, drain, promote, or roll back. Guards fail closed.",
+      "initial": "stable_old",
+      "states": [
+        "stable_old",
+        "staged",
+        "proved",
+        "shifting",
+        "draining_old",
+        "stable_new",
+        "rolling_back",
+        "failed_safe"
+      ],
+      "transitions": {
+        "stable_old": [
+          "staged"
+        ],
+        "staged": [
+          "proved",
+          "rolling_back",
+          "failed_safe"
+        ],
+        "proved": [
+          "shifting",
+          "rolling_back",
+          "failed_safe"
+        ],
+        "shifting": [
+          "draining_old",
+          "rolling_back",
+          "failed_safe"
+        ],
+        "draining_old": [
+          "stable_new",
+          "rolling_back",
+          "failed_safe"
+        ],
+        "stable_new": [
+          "staged",
+          "rolling_back"
+        ],
+        "rolling_back": [
+          "stable_old",
+          "failed_safe"
+        ],
+        "failed_safe": [
+          "stable_old",
+          "rolling_back"
+        ]
+      },
+      "actions": {
+        "stage": {
+          "from": [
+            "stable_old",
+            "stable_new"
+          ],
+          "to": "staged"
+        },
+        "prove": {
+          "from": [
+            "staged"
+          ],
+          "to": "proved"
+        },
+        "shift": {
+          "from": [
+            "proved"
+          ],
+          "to": "shifting"
+        },
+        "drain": {
+          "from": [
+            "shifting"
+          ],
+          "to": "draining_old"
+        },
+        "promote": {
+          "from": [
+            "draining_old"
+          ],
+          "to": "stable_new"
+        },
+        "rollback": {
+          "from": [
+            "staged",
+            "proved",
+            "shifting",
+            "draining_old",
+            "stable_new",
+            "failed_safe"
+          ],
+          "to": "rolling_back"
+        },
+        "fail": {
+          "from": [
+            "staged",
+            "proved",
+            "shifting",
+            "draining_old",
+            "rolling_back"
+          ],
+          "to": "failed_safe"
+        },
+        "reset": {
+          "from": [
+            "rolling_back",
+            "failed_safe"
+          ],
+          "to": "stable_old"
+        }
+      },
+      "guards": {
+        "stage": [
+          "new_version_staged"
+        ],
+        "prove": [
+          "readiness_proved"
+        ],
+        "shift": [
+          "rollback_written"
+        ],
+        "drain": [
+          "new_accepts_work",
+          "old_stopped_accepting"
+        ],
+        "promote": [
+          "old_drained",
+          "resource_released"
+        ],
+        "rollback": [
+          "rollback_target_proved"
+        ],
+        "fail": [],
+        "reset": []
       }
     }
   },

@@ -54,9 +54,9 @@ class StateMachineConfig(unittest.TestCase):
     def test_default_state_machines_load_and_describe(self):
         cfg = self.cfgmod.load_config()
         machines = cfg["state_machines"]
-        self.assertEqual(sorted(machines), ["miner", "reconcile", "workload"])
+        self.assertEqual(sorted(machines), ["miner", "reconcile", "swap", "workload"])
         summary = self.cfgmod.summary(cfg)
-        self.assertEqual(summary["stateMachines"], ["miner", "reconcile", "workload"])
+        self.assertEqual(summary["stateMachines"], ["miner", "reconcile", "swap", "workload"])
         described = self.state.describe_all(machines)
         self.assertEqual(described["miner"]["initial"], "unknown")
         self.assertIn("pause", described["miner"]["actions"])
@@ -260,8 +260,9 @@ class StateMachineIntegrations(unittest.TestCase):
         })
         self.assertFalse(response["result"]["isError"])
         payload = json.loads(response["result"]["content"][0]["text"])
-        self.assertEqual(payload["names"], ["miner", "reconcile", "workload"])
+        self.assertEqual(payload["names"], ["miner", "reconcile", "swap", "workload"])
         self.assertIn("actions", payload["machines"]["miner"])
+        self.assertIn("guards", payload["machines"]["swap"])
 
     def test_mcp_control_respects_configured_action_policy(self):
         with tempfile.TemporaryDirectory() as tmp:

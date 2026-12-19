@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT))
 
 import config as cfgmod  # noqa: E402
 import state as state_mod  # noqa: E402
+import swap as swap_mod  # noqa: E402
 
 SERVER_NAME = "reverb-miner-manager"
 SERVER_VERSION = "1.0.0"
@@ -56,6 +57,70 @@ TOOLS = [
         "name": "state_machines",
         "description": "Return configured state machines: states, transitions, observe rules, and actions.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "swap_status",
+        "description": "Read card ownership and swap ledger state (read-only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"card": {"type": "string"}},
+        },
+    },
+    {
+        "name": "swap_plan",
+        "description": (
+            "Order a card-by-card mining roll with the canary first and check the "
+            "fleet hashrate floor. Plan-time ratios are expected, not measured."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cards": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "card": {"type": "string"},
+                            "hashrate": {"type": "number"},
+                            "canary": {"type": "boolean"},
+                        },
+                        "required": ["card", "hashrate"],
+                    },
+                },
+                "min_fleet_hashrate_ratio": {"type": "number"},
+                "require_canary_first": {"type": "boolean"},
+            },
+            "required": ["cards"],
+        },
+    },
+    {
+        "name": "swap_receipt",
+        "description": (
+            "Assemble a content-free mining roll receipt from card observations. "
+            "Wallet addresses are hashed; the raw address is never returned."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"roll": {"type": "object"}},
+            "required": ["roll"],
+        },
+    },
+    {
+        "name": "swap_action",
+        "description": (
+            "Apply a card ownership or swap state-machine action to the local swap "
+            "ledger. Requires mcp.allow_control=true and a fresh event_id."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string"},
+                "card": {"type": "string"},
+                "event_id": {"type": "string"},
+            },
+            "required": ["action", "card", "event_id"],
+            "additionalProperties": True,
+        },
     },
     {
         "name": "fleet_status",
@@ -139,6 +204,37 @@ def _tool_state_machines(loaded, *_):
     return {"names": sorted(machines), "machines": state_mod.describe_all(machines)}
 
 
+def _tool_swap_status(loaded, args):
+    card = str(args.get("card") or "").strip() or None
+    return swap_mod.SwapLedger(loaded).status(card)
+
+
+def _tool_swap_plan(loaded, args):
+    swap_cfg = loaded.get("swap") or {}
+    return swap_mod.plan_roll(
+        args.get("cards"),
+        min_fleet_hashrate_ratio=args.get(
+            "min_fleet_hashrate_ratio", swap_cfg.get("min_fleet_hashrate_ratio", 0.85)),
+        require_canary_first=args.get(
+            "require_canary_first", swap_cfg.get("require_canary_first", True)),
+    )
+
+
+def _tool_swap_receipt(loaded, args):
+    roll = args.get("roll") if isinstance(args.get("roll"), dict) else args
+    return swap_mod.mining_roll_receipt(roll, swap_cfg=loaded.get("swap") or {})
+
+
+def _tool_swap_action(loaded, args):
+    if not bool((loaded.get("mcp") or {}).get("allow_control")):
+        raise ToolError(
+            "swap actions are disabled; set mcp.allow_control=true in the config to enable them")
+    try:
+        return swap_mod.SwapLedger(loaded).apply(dict(args))
+    except swap_mod.SwapRefusal as exc:
+        raise ToolError(f"{exc.code}: {exc.message}") from exc
+
+
 def _tool_fleet_status(loaded, fleet_mod, gpu_mod, poll_mod, reconcile_mod):
     return poll_mod.poll_fleet()
 
@@ -210,6 +306,23 @@ def call_tool(name: str, arguments: dict | None) -> dict:
         return _tool_config_example(loaded)
     if name == "state_machines":
         return _tool_state_machines(loaded)
+    if name == "swap_status":
+        try:
+            return _tool_swap_status(loaded, arguments or {})
+        except swap_mod.SwapRefusal as exc:
+            raise ToolError(f"{exc.code}: {exc.message}") from exc
+    if name == "swap_plan":
+        try:
+            return _tool_swap_plan(loaded, arguments or {})
+        except swap_mod.SwapRefusal as exc:
+            raise ToolError(f"{exc.code}: {exc.message}") from exc
+    if name == "swap_receipt":
+        try:
+            return _tool_swap_receipt(loaded, arguments or {})
+        except swap_mod.SwapRefusal as exc:
+            raise ToolError(f"{exc.code}: {exc.message}") from exc
+    if name == "swap_action":
+        return _tool_swap_action(loaded, arguments or {})
     runtime = _load_runtime()
     if name == "fleet_status":
         return _tool_fleet_status(*runtime)

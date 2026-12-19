@@ -8,6 +8,14 @@
     "broker_values": "",
     "default_namespace": "mining"
   },
+  "swap": {
+    "state_file": "",
+    "receipt_dir": "",
+    "min_fleet_hashrate_ratio": 0.85,
+    "share_window_seconds": 600,
+    "require_autotune_cache_version": true,
+    "require_canary_first": true
+  },
   "fleet": {
     "alpha": {
       "ssh": "localhost",

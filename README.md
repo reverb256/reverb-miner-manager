@@ -13,7 +13,7 @@ existing installs and pins keep working.
 
 - **Omarchy plugin** (repo root): `manifest.json`, `BarWidget.qml`, `Panel.qml`,
   `poll.py`, `gpu.py`, `miner-control`, `ai-control`, `reconcile.py`,
-  `prl-revenue`, `xmr-revenue`.
+  `swap.py`, `reverb-miner-swap`, `prl-revenue`, `xmr-revenue`.
 - **Config tooling**: `reverb-miner-config` and `config.example.json`.
 - **MCP**: `reverb-miner-mcp` (Python stdio + optional HTTP JSON-RPC server) and
   `mcp.example.json` for MCP clients.
@@ -75,7 +75,8 @@ Top-level config sections:
 | `timeouts` | HTTP, SSH, GPU SSH, API, kubectl, k8s probe, MCP, broker cache, and audit grace timeouts in seconds |
 | `cache` | `gpu_ttl_seconds`, `models_ttl_seconds` |
 | `contract` | Optional cross-repo contract check: `inventory_dir` of FleetApplication YAML files, `broker_values` values.yaml, and `default_namespace` fallback |
-| `state_machines` | Declarative `miner`, `workload`, and `reconcile` machines: `states`, `initial`, `transitions`, `actions`, and ordered `observe` rules |
+| `swap` | Card swap policy: `state_file`, `receipt_dir`, `min_fleet_hashrate_ratio`, `share_window_seconds`, `require_autotune_cache_version`, `require_canary_first` |
+| `state_machines` | Declarative `miner`, `workload`, `reconcile`, and `swap` machines: `states`, `initial`, `transitions`, `actions`, `guards`, and ordered `observe` rules |
 | `mcp` | `enabled`, `allow_control`, HTTP host/port/token env |
 
 Defaults are generic: no host, address, namespace, or miner prefix is required.
@@ -105,6 +106,20 @@ the namespace under `workload_ref` or `destination`). `contract.default_namespac
 `rendererNamespace`. Exit codes: 0 clean, 1 drift, 2 unknown (missing config or
 files).
 
+### Card swaps and receipts
+
+`swap.py` and `reverb-miner-swap` provide a card ownership mutex, a guarded
+swap state machine driven by `state_machines.swap`, and content-free mining
+receipts. Actions need a fresh `event_id`; replayed event ids are refused.
+Guards fail closed: stage/prove/shift/drain/promote/rollback/fail/reset each
+require their named evidence. `plan` orders a card-by-card roll canary first
+and refuses plans below `swap.min_fleet_hashrate_ratio` (default `0.85`).
+`mining-receipt` hashes the payout address and reports the measured minimum
+fleet hashrate ratio, capacity dip, rejected-share spikes, and lost
+hashrate-minutes; missing samples stay unmeasured and `good_swap` is false.
+See [`docs/SWAP-RUNBOOK.md`](docs/SWAP-RUNBOOK.md) for states, guards, receipt
+fields, and the honesty constraint.
+
 ## MCP
 
 `reverb-miner-mcp` exposes fleet data and config helpers over MCP-compatible
@@ -125,7 +140,9 @@ python3 reverb-miner-mcp --list-tools
 Tools:
 
 - `config_summary`, `config_get` (tokens redacted), `config_example`
-- `state_machines` (configured states, transitions, actions, and observe rules)
+- `state_machines` (configured states, transitions, actions, guards, and observe rules)
+- `swap_status`, `swap_plan`, `swap_receipt` (read-only card/roll helpers)
+- `swap_action` — applies a swap ledger action; requires `mcp.allow_control: true`
 - `fleet_status` (`poll.py` data), `gpu_status` (`gpu.py` data), `reconcile`
 - `miner_control` — `status`/`holds` are read-only; control actions require
   `mcp.allow_control: true` in the config and must be allowed by the configured

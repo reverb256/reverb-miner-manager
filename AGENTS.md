@@ -42,11 +42,11 @@ Reverb's explicit yes.
   `~/.config/reverb-miner-manager/config.json`; validates and normalizes,
   including the declarative `state_machines` table.
 - `state.py` — generic state-machine engine (`observe`, `can`, `transition`,
-  `action`, `allowed_actions`) used by poll/reconcile/controls/MCP. State
-  machines and their action policy live in config, not code.
+  `action`, `allowed_actions`, `guards_for`) used by poll/reconcile/controls/
+  MCP/swap. State machines and their action policy live in config, not code.
 - `fleet.py` — compatibility facade exporting `FLEET`, `GPU_FLEET`,
   `AI_WORKLOADS`, `K8S`, `TELEMETRY`, `PATHS`, `REVENUE`, `MCP`, `DEFAULTS`,
-  `STATE_MACHINES`, `TIMEOUTS`, `CACHE`, `PROCESSES`, `SSH`, `CONTRACT`,
+  `STATE_MACHINES`, `TIMEOUTS`, `CACHE`, `PROCESSES`, `SSH`, `CONTRACT`, `SWAP`,
   `SSH_OPTIONS`, `switch_siblings`, `hosts`, `find_miner`.
 - `poll.py` / `gpu.py` — read-only fleet and GPU probes. `reconcile.py` compares
   configured AI workloads with live deployments (exit 2 when live state is
@@ -57,6 +57,10 @@ Reverb's explicit yes.
 - `prl-revenue` / `xmr-revenue` — keyless earnings estimates using
   `revenue.*` URLs and ids.
 - `reverb-miner-config` — init/validate/show/path CLI.
+- `swap.py` / `reverb-miner-swap` — card ownership mutex, guarded swap state
+  machine (`state_machines.swap`), roll planner, mining receipts, and local
+  ledger CLI. `swap_action` over MCP requires `mcp.allow_control`; receipts
+  hash payout addresses and never include the raw wallet address.
 - `reverb-miner-mcp` — stdlib MCP server; stdio by default, HTTP via
   `mcp.http`; refuses to start when `mcp.enabled` is false.
 - `windows/ReverbMinerManager/` — WPF app; config override via `--config` and

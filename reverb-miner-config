@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Create, validate, and inspect the Reverb Miner Manager config file.
+
+Usage:
+  reverb-miner-config init [--config PATH] [--force]
+  reverb-miner-config validate [--config PATH]
+  reverb-miner-config show [--config PATH]   # redacts tokens
+  reverb-miner-config path
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import config as cfg  # noqa: E402
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command")
+    init = sub.add_parser("init", help="write config.example.json to the config path")
+    init.add_argument("--force", action="store_true", help="overwrite an existing config")
+    sub.add_parser("validate", help="validate the config and print a summary")
+    sub.add_parser("show", help="print the effective config with secrets redacted")
+    sub.add_parser("path", help="print the resolved config path")
+
+    # Accept --config before or after the subcommand without argparse eating it.
+    raw = sys.argv[1:]
+    config_arg = None
+    rest = []
+    index = 0
+    while index < len(raw):
+        item = raw[index]
+        if item == "--config":
+            if index + 1 >= len(raw):
+                parser.error("--config requires a path")
+            config_arg = raw[index + 1]
+            index += 2
+            continue
+        if item.startswith("--config="):
+            config_arg = item.split("=", 1)[1]
+            index += 1
+            continue
+        rest.append(item)
+        index += 1
+    args = parser.parse_args(rest)
+
+    if config_arg:
+        cfg.bootstrap_env(["--config", config_arg])
+
+    try:
+        if args.command == "path":
+            print(cfg.config_path(config_arg))
+            return 0
+        if args.command == "init":
+            path = cfg.write_example(config_arg, force=init and args.force)
+            print(f"wrote {path}")
+            print("Edit it with your hosts, miners, and optional k8s/AI settings.")
+            return 0
+        loaded = cfg.load_config(config_arg)
+        if args.command == "validate":
+            print(json.dumps(cfg.summary(loaded), indent=2, sort_keys=True))
+            return 0
+        if args.command == "show":
+            print(json.dumps(cfg.redact(loaded), indent=2, sort_keys=True))
+            return 0
+        parser.print_help()
+        return 0
+    except cfg.ConfigError as exc:
+        print(f"reverb-miner-config: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

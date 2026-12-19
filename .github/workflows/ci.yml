@@ -1,6 +1,7 @@
-# ci — cheap static checks for omarchy-miners. Runs on the repo's own self-hosted ARC
+# ci — cheap static checks for reverb-miner-manager. Runs on the repo's own self-hosted ARC
 # scale set (arc-omarchy-miners, media-k8s helm/apps/arc-runner-omarchy-miners.yaml): $0, no
-# hosted minutes. merge-when-green watches this workflow by name.
+# hosted minutes. merge-when-green watches this workflow by name. The runner label is
+# kept as arc-omarchy-miners until the media-k8s scale set is renamed.
 name: ci
 
 on:
@@ -34,7 +35,17 @@ jobs:
           for f in $files; do echo "py_compile $f"; python3 -m py_compile "$f"; done
       - name: manifest.json is valid JSON with the plugin id
         run: python3 -c "import json; m=json.load(open('manifest.json')); assert m['id'].startswith('io.github.reverb256.'), m['id']; print(m['id'], m['version'])"
-      - name: Fleet ↔ broker contract (no cluster needed)
+      - name: Config schema + MCP surface (generic fixture, no cluster)
+        env:
+          REVERB_MINER_MANAGER_CONFIG: tests/fixtures/config.json
+        run: |
+          set -euo pipefail
+          python3 reverb-miner-config validate --config config.example.json >/dev/null
+          python3 reverb-miner-config validate --config tests/fixtures/config.json >/dev/null
+          python3 reverb-miner-mcp --config tests/fixtures/config.json --list-tools >/dev/null
+      - name: Unit tests (no cluster needed)
+        env:
+          REVERB_MINER_MANAGER_CONFIG: tests/fixtures/config.json
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: No private addresses, tokens or keys committed
         run: |

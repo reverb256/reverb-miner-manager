@@ -15,7 +15,7 @@ control path:
 
   * start / stop   kubectl scale on deployment <deploy> in namespace <ns>
                    (1 / 0). Runtime control only — config lives in git
-                   (reverb256/mining-k8s) + ArgoCD.
+                   (reverb256/cluster repo) + ArgoCD.
   * restart        kubectl rollout restart.
   * status         reads spec.replicas + readyReplicas as JSON so a
                    deliberate pause (replicas == 0) can never be conflated
@@ -23,7 +23,7 @@ control path:
                    a pause.
   * switch <id>    the model-switch action for variants that share ONE GPU
                    (fleet.py switchGroup). No live registry row has a group
-                   since the retired pq2 lane was disabled in mining-k8s;
+                   since the retired pq2 lane was disabled in cluster repo;
                    switch_plan() therefore refuses every workload until a
                    genuine, licensed variant pair is registered again.
 
@@ -50,24 +50,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fleet import AI_WORKLOADS, switch_siblings  # noqa: E402
+from fleet import AI_WORKLOADS, switch_siblings, K8S  # noqa: E402
 
 ACTIONS = ("start", "stop", "restart", "status", "switch")
-KUBECONFIG = str(Path.home() / ".kube" / "config")
+KUBECONFIG = os.path.expanduser(str(K8S.get("kubeconfig") or "~/.kube/config"))
 
 # --- k8s API endpoint failover -------------------------------------------------
-# Same story as miner-control: the kubeconfig pins ONE apiserver. After a
-# connectivity-class failure, probe the peers in order and retry the action
-# once against the first live one. Probe = "does anything answer TLS on 6443":
-# the apiserver requires auth even for /readyz, so ANY HTTP response (401
-# included) proves it is up.
-# Test override: MINER_K8S_ENDPOINTS="192.0.2.1:6443,<vip>:6443"
-# (the same hook and file miner-control uses: one test surface for both).
-# The candidates are LAN addresses, so they live OUTSIDE git (leakguard):
-# ~/.config/omarchy/miners-k8s-endpoints, one host:port per line in failover
-# order (VIP, sentry, forge, nexus), `#` comments allowed. No file = no
-# failover; the kubeconfig's own server is still used.
-K8S_ENDPOINTS_FILE = Path.home() / ".config" / "omarchy" / "miners-k8s-endpoints"
+# Same failover hook as miner-control: configured in `k8s.endpoints_file`,
+# or overridden for tests with MINER_K8S_ENDPOINTS. No file = no failover.
+K8S_ENDPOINTS_FILE = Path(os.path.expanduser(str(
+    K8S.get("endpoints_file") or "~/.config/reverb-miner-manager/k8s-endpoints"
+)))
 
 
 def _load_k8s_candidates():
@@ -91,7 +84,7 @@ UNREACHABLE_MARKERS = (
     "tls handshake timeout",
     "network is unreachable",
     # 5xx from the apiserver means the listener is up but cannot serve.
-    # Seen on the dead VIP/nexus during the 2026-11-23 outage while other
+    # Seen on the dead VIP/beta during the 2026-11-23 outage while other
     # control-planes were healthy; without these the failover never fires.
     "serviceunavailable",
     "the server is currently unable to handle the request",
@@ -190,11 +183,13 @@ def kubectl_bin():
 
 def build_k8s_command(entry, workload_id, action):
     deploy = entry.get("deploy", workload_id)
-    ns = entry.get("ns", "mining")
+    ns = entry.get("ns") or K8S.get("namespace") or ""
+    if not ns:
+        fail(f"no namespace configured for {workload_id}")
     kubectl = kubectl_bin()
     if action == "status":
         # spec.replicas is the USER-INTENT signal: 0 = paused deliberately
-        # (the panel's stop writes that; the mining-k8s apps carry
+        # (the panel's stop writes that; the cluster repo apps carry
         # ignoreDifferences on the field so it sticks). readyReplicas is the
         # liveness signal. Read both as JSON so "paused" and "crashed" can
         # never be conflated.
@@ -227,6 +222,7 @@ def run_single(entry, workload_id, action, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", help="path to the JSON config file")
     parser.add_argument("action", choices=ACTIONS)
     parser.add_argument("workload")
     args = parser.parse_args()

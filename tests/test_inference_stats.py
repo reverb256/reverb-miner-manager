@@ -2,7 +2,7 @@
 
 The bar has to count work in flight — busy llama.cpp slots and ComfyUI queue
 runs — never loaded models or active deployments. A loaded server with every
-slot idle is the normal state of the fleet (forge's two forge-4060 servers sit
+slot idle is the normal state of the fleet (gamma's two gamma-4060 servers sit
 exactly there between jobs), and it must read as no inference at all. The live
 `/slots` shape that prompted these tests:
 
@@ -31,8 +31,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_gpu():
-    # Never let a local overrides file skew the counts.
-    os.environ["OMARCHY_MINERS_HOSTS"] = str(ROOT / "tests" / "no-host-overrides.json")
+    # Always load the tracked generic fixture config for deterministic tests.
+    os.environ["REVERB_MINER_MANAGER_CONFIG"] = str(ROOT / "tests" / "fixtures" / "config.json")
+    os.environ.pop("OMARCHY_MINERS_HOSTS", None)
     loader = importlib.machinery.SourceFileLoader("gpu_inference", str(ROOT / "gpu.py"))
     spec = importlib.util.spec_from_loader("gpu_inference", loader)
     module = importlib.util.module_from_spec(spec)
@@ -97,12 +98,12 @@ class LlamaServer(unittest.TestCase):
         cls.gpu = load_gpu()
 
     def parse(self, slots):
-        probe = {"name": "llama-forge", "port": 21582, "kind": "llm"}
+        probe = {"name": "llama-gamma", "port": 21582, "kind": "llm"}
         props = {
             "model_path": "/models/Llama-3.1-8B-Instruct-Q4_K_M.gguf",
             "default_generation_settings": {"n_ctx": 8192},
         }
-        return self.gpu.parse_llama_server("forge", probe, llama_section(props, slots))
+        return self.gpu.parse_llama_server("gamma", probe, llama_section(props, slots))
 
     def test_loaded_but_idle_reports_no_processing(self):
         workload = self.parse([idle_slot()])
@@ -147,7 +148,7 @@ def swap_running(*model_ids):
 def vllm_section(health="200", model_id="qwen4", max_model_len=131072,
                  running=1, waiting=0, kv=0.6875, queries=1000, hits=250,
                  prompt=44438889, generation=1142549):
-    """A HyperQwen/vLLM probe section in the exact wire shape."""
+    """A vLLM/vLLM probe section in the exact wire shape."""
     models = {"object": "list", "data": [{
         "id": model_id, "object": "model", "max_model_len": max_model_len,
     }]}
@@ -173,9 +174,9 @@ class LlamaSwap(unittest.TestCase):
         cls.gpu = load_gpu()
 
     def parse(self, slots=None, running=None):
-        probe = {"name": "llama-zephyr-3090", "port": 21590, "kind": "llm"}
+        probe = {"name": "llama-alpha-3090", "port": 21590, "kind": "llm"}
         section = swap_section(running or swap_running("bonsai"), None, slots)
-        return self.gpu.parse_llama_swap("zephyr", probe, section)
+        return self.gpu.parse_llama_swap("alpha", probe, section)
 
     def test_running_ids_come_from_the_model_field(self):
         running = {"running": [{"model": "bonsai", "name": "Bonsai (display)"}]}
@@ -232,7 +233,7 @@ class LlamaSwapSecondPass(unittest.TestCase):
 
     def test_second_pass_requests_each_running_models_upstream_slots(self):
         gpu = self.gpu
-        sections = {"WL0": ["#NAME", "llama-zephyr-3090", "#RUNNING", json.dumps(swap_running("peer/bonsai"))]}
+        sections = {"WL0": ["#NAME", "llama-alpha-3090", "#RUNNING", json.dumps(swap_running("peer/bonsai"))]}
         seen = {}
 
         def fake_probe(name, config, script):
@@ -241,7 +242,7 @@ class LlamaSwapSecondPass(unittest.TestCase):
 
         config = {"workloads": [{"type": "llama_swap", "port": 21590}]}
         with mock.patch.object(gpu, "_probe_command", fake_probe):
-            gpu._add_llama_swap_slots("zephyr", config, sections)
+            gpu._add_llama_swap_slots("alpha", config, sections)
 
         # A peer id contains a slash, so it must be URL-quoted.
         self.assertIn("/upstream/peer%2Fbonsai/slots", seen["script"])
@@ -253,7 +254,7 @@ class LlamaSwapSecondPass(unittest.TestCase):
         before = list(sections["WL0"])
         config = {"workloads": [{"type": "llama_swap", "port": 21590}]}
         with mock.patch.object(gpu, "_probe_command", lambda name, cfg, script: (name, None, False)):
-            gpu._add_llama_swap_slots("zephyr", config, sections)
+            gpu._add_llama_swap_slots("alpha", config, sections)
         self.assertEqual(sections["WL0"], before)
 
     def test_idle_swap_never_asks_for_slots(self):
@@ -264,20 +265,20 @@ class LlamaSwapSecondPass(unittest.TestCase):
         with mock.patch.object(
             gpu, "_probe_command", lambda name, cfg, script: (calls.append(script), (name, {}, True))[1]
         ):
-            gpu._add_llama_swap_slots("zephyr", config, sections)
+            gpu._add_llama_swap_slots("alpha", config, sections)
         self.assertEqual(calls, [])
 
 
 class VllmProbe(unittest.TestCase):
-    """HyperQwen on the 3090: vLLM /health + /v1/models + /metrics."""
+    """vLLM on the 3090: vLLM /health + /v1/models + /metrics."""
 
     @classmethod
     def setUpClass(cls):
         cls.gpu = load_gpu()
 
     def parse(self, **kwargs):
-        probe = {"name": "HyperQwen", "port": 8000, "kind": "llm"}
-        return self.gpu.parse_vllm("zephyr", probe, vllm_section(**kwargs))
+        probe = {"name": "vLLM", "port": 8000, "kind": "llm"}
+        return self.gpu.parse_vllm("alpha", probe, vllm_section(**kwargs))
 
     def test_busy_vllm_carries_model_requests_cache_and_tokens(self):
         workload = self.parse(running=1, waiting=2, kv=0.6875,
@@ -310,7 +311,7 @@ class VllmProbe(unittest.TestCase):
         self.assertTrue(inference["busy"])
         self.assertEqual(inference["active"], 1)
         self.assertEqual(inference["processingSlots"], 1)
-        self.assertEqual(inference["workloads"], ["HyperQwen"])
+        self.assertEqual(inference["workloads"], ["vLLM"])
 
     def test_idle_vllm_is_loaded_but_not_inference(self):
         workload = self.parse(running=0, waiting=0, kv=0.0,
@@ -336,7 +337,7 @@ class VllmProbe(unittest.TestCase):
         self.assertEqual(workload["error"], "no health response")
 
     def test_script_probes_health_models_and_metrics(self):
-        config = {"workloads": [{"type": "vllm", "name": "HyperQwen", "port": 8000}]}
+        config = {"workloads": [{"type": "vllm", "name": "vLLM", "port": 8000}]}
         script = self.gpu._linux_script(config, False)
         self.assertIn("http://127.0.0.1:8000/health", script)
         self.assertIn("http://127.0.0.1:8000/v1/models", script)
@@ -357,7 +358,7 @@ class InferenceTotals(unittest.TestCase):
         }
         return self.gpu._compose(bundle, [])
 
-    def llm(self, name="llama-forge", loaded=1, slots=2, processing=0, tin=0, tout=0):
+    def llm(self, name="llama-gamma", loaded=1, slots=2, processing=0, tin=0, tout=0):
         return {
             "name": name, "loadedCount": loaded, "slotsTotal": slots,
             "processing": processing, "tokensIn": tin, "tokensOut": tout,
@@ -382,7 +383,7 @@ class InferenceTotals(unittest.TestCase):
         self.assertEqual((inference["tokensIn"], inference["tokensOut"]), (74, 12))
 
     def test_comfyui_queue_counts_as_work_not_as_slots(self):
-        image = [{"name": "ComfyUI zephyr", "queueRunning": 2, "queuePending": 3}]
+        image = [{"name": "ComfyUI alpha", "queueRunning": 2, "queuePending": 3}]
         inference = self.compose(image=image)["totals"]["inference"]
         self.assertTrue(inference["busy"])
         self.assertEqual(inference["queueRunning"], 2)
@@ -391,7 +392,7 @@ class InferenceTotals(unittest.TestCase):
         self.assertEqual(inference["active"], 1)
 
     def test_idle_comfyui_is_not_busy(self):
-        image = [{"name": "ComfyUI zephyr", "queueRunning": 0, "queuePending": 0}]
+        image = [{"name": "ComfyUI alpha", "queueRunning": 0, "queuePending": 0}]
         inference = self.compose(image=image)["totals"]["inference"]
         self.assertFalse(inference["busy"])
         self.assertEqual(inference["active"], 0)

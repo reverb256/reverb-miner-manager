@@ -22,7 +22,8 @@ def load(name, filename):
 class PowerReadoutContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        os.environ["OMARCHY_MINERS_HOSTS"] = str(ROOT / "tests" / "no-host-overrides.json")
+        os.environ["REVERB_MINER_MANAGER_CONFIG"] = str(ROOT / "tests" / "fixtures" / "config.json")
+        os.environ.pop("OMARCHY_MINERS_HOSTS", None)
         cls.gpu = load("power_gpu_contract", "gpu.py")
         cls.fleet = load("power_fleet_contract", "fleet.py")
 
@@ -44,8 +45,8 @@ class PowerReadoutContract(unittest.TestCase):
         self.assertIn("sudo", enabled)
         self.assertNotIn("@SECT:CPUPOWER", self.gpu._linux_script({}, False))
 
-    def test_zephyr_enables_cpu_power(self):
-        self.assertTrue(self.fleet.GPU_FLEET["zephyr"].get("cpuPower"))
+    def test_fixture_host_enables_cpu_power(self):
+        self.assertTrue(self.fleet.GPU_FLEET["alpha"].get("cpuPower"))
 
     def test_panel_wiring_shows_cpu_and_both_gpu_entries(self):
         main = (ROOT / "Main.qml").read_text(encoding="utf-8")

@@ -135,7 +135,7 @@ BarWidget {
     if (showEarnings) {
       // No rate yet -> fall back to a bare icon rather than a fake "$0.00".
       if (!fleetData.revenueReady) return ""
-      // All-in: PRL fleet + the krash3 XMR CPU miner (folded same as the panel).
+      // All-in: PRL fleet + the win-b XMR CPU miner (folded same as the panel).
       return Format.formatFiat(fleetData.totalDayFiat, fleetData.revenueCurrency) + "/day"
     }
     var text = Format.formatHashrate(fleetData.totalHashrate)

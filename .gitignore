@@ -18,3 +18,6 @@ __pycache__/
 .claude/
 .claude-ai/
 .claude-labs/
+# .NET build output
+bin/
+obj/

@@ -88,7 +88,7 @@ Item {
   // Monitor-only rows (the Kryptex app rig) get no pause/resume at all.
   readonly property bool controllable: !root.miner || root.miner.controllable !== false
   // The software chip that used to sit in the control rail is gone: it crowded
-  // the hashrate on the krash3 row. Nothing was lost by removing it, because
+  // the hashrate on the win-b row. Nothing was lost by removing it, because
   // peakminer (GPU) and xmrig (CPU) are separate LANES, not alternatives for
   // one card — a slot chooses its own binary (gpu: peakminer | SRB Miner,
   // cpu: xmrig | SRB Miner). That per-slot switch lives on the state pill now:
@@ -195,7 +195,7 @@ Item {
     return ""
   }
 
-  // One-line co-tenant summary (e.g. "HyperQwen C · 1 req"): profile +
+  // One-line co-tenant summary (e.g. "vLLM C · 1 req"): profile +
   // live request count from the AI row on this card. Empty when none.
   readonly property string companionText: {
     if (!root.companion) return ""
@@ -564,7 +564,7 @@ Item {
       Item {
         id: rate
         // Straight to the control rail. The software chip that used to sit
-        // between them is gone (it crowded the hashrate text on the krash3
+        // between them is gone (it crowded the hashrate text on the win-b
         // row for a fact the tooltip already carries).
         anchors.right: controlLane.left
         anchors.rightMargin: Style.spacing.md

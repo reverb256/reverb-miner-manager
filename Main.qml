@@ -11,8 +11,8 @@ import "Model.js" as Model
 // agents plugin uses between Main.qml and Panel.qml.
 //
 // poll.py owns the fleet definition, including each miner's EXACT systemd unit
-// name. Unit names are data per host, never derived from a port: zephyr runs
-// Omarchy with hand-managed units, nexus and forge name theirs after their Nix
+// name. Unit names are data per host, never derived from a port: alpha runs
+// Omarchy with hand-managed units, beta and gamma name theirs after their Nix
 // instances. This QML never builds a systemctl command itself; miner-control
 // resolves and validates every action.
 Item {
@@ -393,7 +393,7 @@ Item {
   }
 
   // ------------------------------------------------------------- xmr revenue
-  // The same idea for krash3's CPU miner: xmr-revenue probes Kryptex's XMR
+  // The same idea for win-b's CPU miner: xmr-revenue probes Kryptex's XMR
   // coins/day rate + price (keyless; xmrchain chain stats as fallback); this
   // side scales the rate by the live xmrig hashrate so the row tracks the rig.
 
@@ -412,7 +412,7 @@ Item {
     return sum
   }
 
-  // All-in fleet totals: PRL (the GPU fleet) + XMR (the krash3 CPU miner).
+  // All-in fleet totals: PRL (the GPU fleet) + XMR (the win-b CPU miner).
   // Per-row figures stay per-coin; only the fleet totals fold together.
   readonly property real xmrDayFiat: xmrRevenueReady ? earningsDayXmrFiat(totalXmrigHashrate) : 0
   readonly property real totalDayFiat: (revenueReady ? earningsDayFiat(totalHashrate) : 0) + xmrDayFiat
@@ -480,7 +480,7 @@ Item {
     interval: Math.max(60, Number(setting("revenueIntervalSec", 600))) * 1000
     // Same ordering rule as revenueTimer. XMR is priced against the CPU miner's
     // hashrate; with no xmrig lane reporting there is nothing to price yet.
-    // (krash3's xmrig API was not answering :12000 at the time of writing, so
+    // (win-b's xmrig API was not answering :12000 at the time of writing, so
     // this deliberately stays dormant instead of publishing a $0.00 estimate.)
     running: root.totalXmrigHashrate > 0
     repeat: true
@@ -565,7 +565,7 @@ Item {
     process.running = true
   }
 
-  // Pause/resume: NSSM-controlled hosts (krash3) use nssm pause/continue;
+  // Pause/resume: NSSM-controlled hosts (win-b) use nssm pause/continue;
   // k3s hosts use the broker's hold/start. Both are reached through miner-control
   // with the "pause"/"resume" actions — miner-control maps them to the right
   // path per host type.

@@ -1,4 +1,4 @@
-# merge-when-green — AI auto-merge for omarchy-miners.
+# merge-when-green — AI auto-merge for reverb-miner-manager.
 #
 # Why a workflow and not branch protection: the repo is private on the free
 # plan, so the branch-protection and rulesets APIs return 403. This gate is the

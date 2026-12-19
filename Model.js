@@ -112,7 +112,7 @@ function baselineText(row) {
 // threshold only: a mining card sits near the warm threshold by design, and
 // a warn-tier bar alert on every rig is noise, not signal (the reader still
 // sees warn-level temps coloured in the panel rows). A GPU whose temp sensor
-// is flagged unreliable (fleet.py gpu_notes; zephyr's 3090 EVGA hybrid) is
+// is flagged unreliable (fleet.py gpu_notes; alpha's 3090 EVGA hybrid) is
 // skipped for temp entirely.
 
 function gpuShortName(name) {
@@ -210,7 +210,7 @@ function historyEventLabel(event) {
 // -------------------------------------------------- miner <-> GPU pairing
 // One peakminer instance drives one GPU (the fleet definition enforces the
 // dedup), so every miner row can carry its card's own readings. Matching is
-// by host + model, and each card is claimed exactly once: forge runs two
+// by host + model, and each card is claimed exactly once: gamma runs two
 // identical RTX 4060s beside the moved 3060 Ti, so index-free matching would
 // collapse the 4060s onto one card and the second miner would lose its GPU
 // facts.
@@ -236,7 +236,7 @@ function gpuKey(gpu) {
 // ordering sorts by, so the row's colouring and the sort can never disagree.
 // The card's own sensor is the independent measurement and wins when the
 // record carries one and is not flagged unreliable (peakminer builds report
-// null power, and zephyr's hybrid 3090 has no trustworthy die sensor); the
+// null power, and alpha's hybrid 3090 has no trustworthy die sensor); the
 // miner's own reading is the fallback, and a missing reading stays missing
 // rather than becoming a zero that reads as a stopped miner.
 function rowFacts(miner, gpu, alarmC) {

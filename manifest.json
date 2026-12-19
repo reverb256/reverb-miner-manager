@@ -1,25 +1,27 @@
 {
   "schemaVersion": 1,
   "id": "io.github.reverb256.miners",
-  "name": "GPU Fleet",
+  "name": "Reverb Miner Manager",
   "version": "2.4.0",
   "author": "reverb256",
   "license": "MIT",
-  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings; LLM, image/audio and Jellyfin transcode workloads; k3s GPU pods; on-disk model inventory. Read-only by default \u2014 the only control (miner pause/resume, through the k3s miner-pause-broker) needs an explicit click plus confirmation; AI workloads are read-only.",
-  "homepage": "https://github.com/reverb256/omarchy-miners",
-  "repository": "https://github.com/reverb256/omarchy-miners",
+  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings; LLM, image/audio and transcode workloads; k3s GPU pods; on-disk model inventory. All hosts, miners, namespaces and endpoints come from one JSON config. Read-only by default; control needs an explicit click plus confirmation.",
+  "homepage": "https://github.com/reverb256/reverb-miner-manager",
+  "repository": "https://github.com/reverb256/reverb-miner-manager",
   "keywords": [
     "mining",
     "gpu",
     "hashrate",
-    "peakminer",
+    "miner",
     "fleet",
     "nvidia",
     "amd",
     "prl",
     "earnings",
     "llm",
-    "vram"
+    "vram",
+    "mcp",
+    "omarchy"
   ],
   "kinds": [
     "bar-widget"
@@ -28,8 +30,8 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "GPU Fleet",
-    "description": "Fleet hashrate, loaded model count and GPU alerts; panel shows every GPU, workload, k3s GPU pod and on-disk model in the homelab.",
+    "displayName": "Reverb Miner Manager",
+    "description": "Fleet hashrate, loaded model count and GPU alerts; the panel shows every configured GPU, workload, k3s GPU pod and on-disk model.",
     "category": "System",
     "aliases": [
       "miners",

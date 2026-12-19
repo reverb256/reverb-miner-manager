@@ -1,0 +1,1082 @@
+<Window x:Class="ReverbMinerManager.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:local="clr-namespace:ReverbMinerManager.Views"
+        xmlns:vm="clr-namespace:ReverbMinerManager.ViewModels"
+        mc:Ignorable="d"
+        Title="Reverb Miner Manager"
+        Height="920" Width="1280"
+        MinHeight="720" MinWidth="1024"
+        Background="Transparent"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        FontFamily="Segoe UI Variable Text, Segoe UI, system-ui, sans-serif"
+        WindowStartupLocation="CenterScreen"
+        StateChanged="Window_StateChanged"
+        Closing="Window_Closing">
+
+    <Window.DataContext>
+        <vm:MainViewModel/>
+    </Window.DataContext>
+
+    <Window.Resources>
+        <Style x:Key="TerminalTextBlock" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, monospace"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Foreground" Value="{StaticResource TerminalTextBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+
+        <Style x:Key="TerminalHeaderStyle" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource SurfaceRaisedBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+            <Setter Property="Padding" Value="12,8"/>
+        </Style>
+
+        <Style x:Key="TerminalContentStyle" TargetType="ScrollViewer">
+            <Setter Property="Background" Value="{StaticResource TerminalBackgroundBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="12"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="HorizontalScrollBarVisibility" Value="Auto"/>
+        </Style>
+
+        <Style x:Key="TerminalBorderStyle" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource TerminalBackgroundBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="0"/>
+        </Style>
+    </Window.Resources>
+
+    <!-- Root shell. Code-behind keeps AppBackgroundBrush when Mica is available
+         and swaps to AppBackgroundSolidBrush when DWM declines the backdrop. -->
+    <Grid x:Name="RootShell" Background="{StaticResource AppBackgroundBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- ============================================================================
+             DASHBOARD
+             ============================================================================ -->
+        <ScrollViewer Grid.Row="0" Style="{StaticResource SubtleScrollViewer}">
+            <Grid Margin="28,24,28,28">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Header -->
+                <Grid Grid.Row="0" Margin="0,0,0,26">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Orientation="Horizontal">
+                        <Border Width="46" Height="46" CornerRadius="12"
+                                Background="{StaticResource BrandGradientBrush}">
+                            <TextBlock Text="⛏" FontSize="22" Foreground="White"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="Reverb Miner Manager" Style="{StaticResource TextTitle}"/>
+                            <TextBlock Text="Miner operations · live telemetry"
+                                       Style="{StaticResource TextCaption}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Background="{StaticResource SurfaceBrush}"
+                                BorderBrush="{StaticResource BorderBrush}"
+                                BorderThickness="1" CornerRadius="14" Padding="12,7"
+                                Margin="0,0,10,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="8" Height="8" Fill="{Binding ApiStatusColor}"
+                                         VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding ApiStatus}"
+                                           Foreground="{Binding ApiStatusColor}"
+                                           FontSize="12" FontWeight="SemiBold"
+                                           Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <!-- Auto-pause is the one policy that changes mining without a
+                             click, so it gets a chip beside API status: its state is
+                             visible at a glance instead of buried in a tooltip. -->
+                        <Border x:Name="AutoPauseChip"
+                                Background="{StaticResource SurfaceBrush}"
+                                BorderBrush="{StaticResource BorderBrush}"
+                                BorderThickness="1" CornerRadius="14" Padding="12,7"
+                                Margin="0,0,10,0" Cursor="Hand"
+                                MouseLeftButtonUp="AutoPauseChip_Click"
+                                ToolTip="Auto-pause: mining pauses while a game or a local llama-server is generating, and resumes after the idle delay. Click to toggle.">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse x:Name="AutoPauseDot" Width="8" Height="8"
+                                         Fill="{StaticResource TextMutedBrush}"
+                                         VerticalAlignment="Center"/>
+                                <TextBlock x:Name="AutoPauseText" Text="Auto-pause"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           FontSize="12" FontWeight="SemiBold"
+                                           Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <Button Content="Refresh" Command="{Binding RefreshCommand}"
+                                Style="{StaticResource SecondaryButtonStyle}" MinWidth="88"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Section: miners -->
+                <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="2,0,0,12">
+                    <Border Width="3" Height="14" CornerRadius="2"
+                            Background="{StaticResource AccentBrush}"
+                            Margin="0,0,9,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="MINERS" Style="{StaticResource MetricLabel}" VerticalAlignment="Center"/>
+                    <TextBlock Text="GPU and CPU services on this rig"
+                               Style="{StaticResource TextCaption}"
+                               Margin="10,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <!-- ====================================================================
+                     GPU MINER
+                     ==================================================================== -->
+                <Border Grid.Row="2" Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="0,0,0,18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border Width="44" Height="44" CornerRadius="10"
+                                    Background="{StaticResource GpuGradientBrush}">
+                                <TextBlock Text="⛏" FontSize="20" Foreground="White"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+
+                            <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="GPU Miner" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock Text="{Binding GpuMiner.Data.Pool.Wallet}"
+                                           Style="{StaticResource TextCaption}"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding GpuMiner.Data.Pool.Wallet}"
+                                           Margin="0,2,0,0"/>
+                            </StackPanel>
+
+                            <Border Grid.Column="2" Style="{StaticResource BadgeStyle}"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="7" Height="7"
+                                             Fill="{Binding GpuMiner.StatusColor}"
+                                             VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding GpuMiner.StatusText}"
+                                               Foreground="{Binding GpuMiner.StatusColor}"
+                                               FontSize="12" FontWeight="SemiBold"
+                                               Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Primary telemetry -->
+                        <UniformGrid Grid.Row="1" Columns="7" Margin="0,0,0,16">
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="HASHRATE" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding GpuMiner.Hashrate1m}"
+                                           Style="{StaticResource MetricValue}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="15 MIN" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding GpuMiner.Hashrate15m}"
+                                           Style="{StaticResource MetricValue}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="ACCEPTED" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding GpuMiner.AcceptedShares}"
+                                           Style="{StaticResource MetricValue}"
+                                           Foreground="{StaticResource SuccessBrush}"
+                                           Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="REJECTED" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding GpuMiner.RejectedShares}"
+                                           Style="{StaticResource MetricValue}"
+                                           Foreground="{StaticResource ErrorBrush}"
+                                           Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="EFFICIENCY" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding GpuMiner.Efficiency}"
+                                           Style="{StaticResource MetricValue}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="EST. EARNINGS" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding GpuMiner.EarningsPerDay}"
+                                           Style="{StaticResource MetricValue}"
+                                           Foreground="{StaticResource SuccessBrush}"
+                                           Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding GpuMiner.EarningsCoinsPerDay}"
+                                           Style="{StaticResource TextCaption}"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           Margin="0,1,0,0"/>
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="POWER / PING" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding GpuMiner.PowerDraw}"
+                                           Style="{StaticResource MetricValue}" Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding GpuMiner.PoolLatency}"
+                                           Style="{StaticResource TextCaption}"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </UniformGrid>
+
+                        <Border Grid.Row="2" Style="{StaticResource InsetPanelStyle}" Margin="0,0,0,14">
+                            <TextBlock Text="{Binding GpuMiner.DetailLine}"
+                                       Style="{StaticResource TextMonoSmall}"
+                                       TextWrapping="Wrap"/>
+                        </Border>
+
+                        <!-- Per-card breakdown -->
+                        <Border Grid.Row="3" Style="{StaticResource InsetPanelStyle}" Padding="14,10">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="2*"/>
+                                        <ColumnDefinition Width="1.2*"/>
+                                        <ColumnDefinition Width="0.8*"/>
+                                        <ColumnDefinition Width="0.7*"/>
+                                        <ColumnDefinition Width="0.7*"/>
+                                        <ColumnDefinition Width="0.9*"/>
+                                        <ColumnDefinition Width="0.9*"/>
+                                        <ColumnDefinition Width="1.1*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="CARD" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="1" Text="HASHRATE" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="2" Text="TEMP" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="3" Text="FAN" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="4" Text="UTIL" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="5" Text="POWER" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="6" Text="SHARES" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="7" Text="EARNINGS" Style="{StaticResource MetricLabel}"/>
+                                </Grid>
+
+                                <ItemsControl ItemsSource="{Binding GpuMiner.Cards}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="{StaticResource BorderBrush}"
+                                                    BorderThickness="0,1,0,0" Padding="0,8" Margin="0,6,0,0">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="2*"/>
+                                                        <ColumnDefinition Width="1.2*"/>
+                                                        <ColumnDefinition Width="0.8*"/>
+                                                        <ColumnDefinition Width="0.7*"/>
+                                                        <ColumnDefinition Width="0.7*"/>
+                                                        <ColumnDefinition Width="0.9*"/>
+                                                        <ColumnDefinition Width="0.9*"/>
+                                                        <ColumnDefinition Width="1.1*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="13"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Hashrate}" FontSize="13"
+                                                               FontWeight="SemiBold"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding Temp}" FontSize="13"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                                    <TextBlock Grid.Column="3" Text="{Binding Fan}" FontSize="13"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                                    <TextBlock Grid.Column="4" Text="{Binding Util}" FontSize="13"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                                    <TextBlock Grid.Column="5" Text="{Binding Power}" FontSize="13"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                                    <TextBlock Grid.Column="6" Text="{Binding Shares}" FontSize="13"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                                    <TextBlock Grid.Column="7" Text="{Binding Earnings}" FontSize="13"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{StaticResource SuccessBrush}"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Grid.Row="4" Text="{Binding GpuMiner.ApiError}"
+                                   FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"
+                                   Foreground="{StaticResource WarningBrush}"/>
+
+                        <WrapPanel Grid.Row="5" Orientation="Horizontal"
+                                   HorizontalAlignment="Right" Margin="0,18,0,0">
+                            <Button Content="Start" Command="{Binding GpuMiner.StartCommand}"
+                                    Style="{StaticResource PrimaryButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Button Content="Pause" Command="{Binding GpuMiner.PauseCommand}"
+                                    Style="{StaticResource WarningButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Button Content="Resume" Command="{Binding GpuMiner.ResumeCommand}"
+                                    Style="{StaticResource SuccessButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Button Content="Restart" Command="{Binding GpuMiner.RestartCommand}"
+                                    Style="{StaticResource GhostButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Button Content="Stop" Command="{Binding GpuMiner.StopCommand}"
+                                    Style="{StaticResource DangerButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Border Width="1" Height="22" Background="{StaticResource BorderBrush}"
+                                    Margin="4,6,12,6" VerticalAlignment="Center"/>
+                            <ComboBox ItemsSource="{Binding GpuMiner.AvailableSoftware}"
+                                      SelectedItem="{Binding GpuMiner.SelectedSoftware}"
+                                      DisplayMemberPath="DisplayName"
+                                      MinWidth="136" Margin="0,0,8,0"/>
+                            <Button Content="Apply" Command="{Binding GpuMiner.ApplySoftwareCommand}"
+                                    Style="{StaticResource GhostButtonStyle}" MinWidth="64"/>
+                        </WrapPanel>
+                    </Grid>
+                </Border>
+
+                <!-- ====================================================================
+                     CPU MINER
+                     ==================================================================== -->
+                <Border Grid.Row="3" Style="{StaticResource CardStyle}" Margin="0,0,0,24">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="0,0,0,18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border Width="44" Height="44" CornerRadius="10"
+                                    Background="{StaticResource CpuGradientBrush}">
+                                <TextBlock Text="⛏" FontSize="20" Foreground="White"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+
+                            <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="CPU Miner" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock Text="{Binding CpuMiner.Data.Pool.Wallet}"
+                                           Style="{StaticResource TextCaption}"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding CpuMiner.Data.Pool.Wallet}"
+                                           Margin="0,2,0,0"/>
+                            </StackPanel>
+
+                            <Border Grid.Column="2" Style="{StaticResource BadgeStyle}"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="7" Height="7"
+                                             Fill="{Binding CpuMiner.StatusColor}"
+                                             VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding CpuMiner.StatusText}"
+                                               Foreground="{Binding CpuMiner.StatusColor}"
+                                               FontSize="12" FontWeight="SemiBold"
+                                               Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <UniformGrid Grid.Row="1" Columns="7" Margin="0,0,0,16">
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="HASHRATE" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding CpuMiner.Hashrate1m}"
+                                           Style="{StaticResource MetricValue}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="15 MIN" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding CpuMiner.Hashrate15m}"
+                                           Style="{StaticResource MetricValue}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="ACCEPTED" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding CpuMiner.AcceptedShares}"
+                                           Style="{StaticResource MetricValue}"
+                                           Foreground="{StaticResource SuccessBrush}"
+                                           Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="REJECTED" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding CpuMiner.RejectedShares}"
+                                           Style="{StaticResource MetricValue}"
+                                           Foreground="{StaticResource ErrorBrush}"
+                                           Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="EFFICIENCY" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding CpuMiner.Efficiency}"
+                                           Style="{StaticResource MetricValue}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="EST. EARNINGS" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding CpuMiner.EarningsPerDay}"
+                                           Style="{StaticResource MetricValue}"
+                                           Foreground="{StaticResource SuccessBrush}"
+                                           Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding CpuMiner.EarningsCoinsPerDay}"
+                                           Style="{StaticResource TextCaption}"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           Margin="0,1,0,0"/>
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="POWER / PING" Style="{StaticResource MetricLabel}"/>
+                                <TextBlock Text="{Binding CpuMiner.PowerDraw}"
+                                           Style="{StaticResource MetricValue}" Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding CpuMiner.PoolLatency}"
+                                           Style="{StaticResource TextCaption}"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </UniformGrid>
+
+                        <Border Grid.Row="2" Style="{StaticResource InsetPanelStyle}" Margin="0,0,0,14">
+                            <TextBlock Text="{Binding CpuMiner.DetailLine}"
+                                       Style="{StaticResource TextMonoSmall}"
+                                       TextWrapping="Wrap"/>
+                        </Border>
+
+                        <Border Grid.Row="3" Style="{StaticResource InsetPanelStyle}" Padding="14,10">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="2*"/>
+                                        <ColumnDefinition Width="1.2*"/>
+                                        <ColumnDefinition Width="0.8*"/>
+                                        <ColumnDefinition Width="0.9*"/>
+                                        <ColumnDefinition Width="1.1*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="DEVICE" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="1" Text="HASHRATE" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="2" Text="TEMP" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="3" Text="SHARES" Style="{StaticResource MetricLabel}"/>
+                                    <TextBlock Grid.Column="4" Text="EARNINGS" Style="{StaticResource MetricLabel}"/>
+                                </Grid>
+
+                                <ItemsControl ItemsSource="{Binding CpuMiner.Cards}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="{StaticResource BorderBrush}"
+                                                    BorderThickness="0,1,0,0" Padding="0,8" Margin="0,6,0,0">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="2*"/>
+                                                        <ColumnDefinition Width="1.2*"/>
+                                                        <ColumnDefinition Width="0.8*"/>
+                                                        <ColumnDefinition Width="0.9*"/>
+                                                        <ColumnDefinition Width="1.1*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="13"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Hashrate}" FontSize="13"
+                                                               FontWeight="SemiBold"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding Temp}" FontSize="13"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                                    <TextBlock Grid.Column="3" Text="{Binding Shares}" FontSize="13"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                                    <TextBlock Grid.Column="4" Text="{Binding Earnings}" FontSize="13"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{StaticResource SuccessBrush}"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Grid.Row="4" Text="{Binding CpuMiner.ApiError}"
+                                   FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"
+                                   Foreground="{StaticResource WarningBrush}"/>
+
+                        <WrapPanel Grid.Row="5" Orientation="Horizontal"
+                                   HorizontalAlignment="Right" Margin="0,18,0,0">
+                            <Button Content="Start" Command="{Binding CpuMiner.StartCommand}"
+                                    Style="{StaticResource PrimaryButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Button Content="Pause" Command="{Binding CpuMiner.PauseCommand}"
+                                    Style="{StaticResource WarningButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Button Content="Resume" Command="{Binding CpuMiner.ResumeCommand}"
+                                    Style="{StaticResource SuccessButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Button Content="Restart" Command="{Binding CpuMiner.RestartCommand}"
+                                    Style="{StaticResource GhostButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Button Content="Stop" Command="{Binding CpuMiner.StopCommand}"
+                                    Style="{StaticResource DangerButtonStyle}" MinWidth="76" Margin="0,0,8,0"/>
+                            <Border Width="1" Height="22" Background="{StaticResource BorderBrush}"
+                                    Margin="4,6,12,6" VerticalAlignment="Center"/>
+                            <ComboBox ItemsSource="{Binding CpuMiner.AvailableSoftware}"
+                                      SelectedItem="{Binding CpuMiner.SelectedSoftware}"
+                                      DisplayMemberPath="DisplayName"
+                                      MinWidth="136" Margin="0,0,8,0"/>
+                            <Button Content="Apply" Command="{Binding CpuMiner.ApplySoftwareCommand}"
+                                    Style="{StaticResource GhostButtonStyle}" MinWidth="64"/>
+                        </WrapPanel>
+                    </Grid>
+                </Border>
+
+                <!-- ====================================================================
+                     LOWER DECK
+                     ==================================================================== -->
+                <Grid Grid.Row="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="20"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- LEFT -->
+                    <StackPanel Grid.Column="0">
+                        <!-- Fleet -->
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <StackPanel Margin="0,0,0,14">
+                                    <TextBlock Text="Fleet" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="Rigs polled from config.json"
+                                               Style="{StaticResource TextCaption}" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <ItemsControl ItemsSource="{Binding FleetMiners}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Style="{StaticResource InsetPanelStyle}" Margin="0,0,0,8">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontSize="13"
+                                                                   FontWeight="SemiBold"/>
+                                                        <TextBlock Style="{StaticResource TextCaption}"
+                                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                                   Margin="0,2,0,0">
+                                                            <Run Text="{Binding Host, Mode=OneWay}"/>
+                                                            <Run Text=" · "/>
+                                                            <Run Text="{Binding Gpu, Mode=OneWay}"/>
+                                                        </TextBlock>
+                                                    </StackPanel>
+
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center"
+                                                                Margin="14,0,0,0">
+                                                        <TextBlock Text="{Binding Hashrate}" FontSize="13"
+                                                                   FontWeight="SemiBold"
+                                                                   HorizontalAlignment="Right"/>
+                                                        <TextBlock Style="{StaticResource TextCaption}"
+                                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                                   HorizontalAlignment="Right" Margin="0,2,0,0">
+                                                            <Run Text="Accepted "/>
+                                                            <Run Text="{Binding Accepted, Mode=OneWay}"/>
+                                                        </TextBlock>
+                                                    </StackPanel>
+
+                                                    <Border Grid.Column="2" Style="{StaticResource BadgeStyle}"
+                                                            Margin="14,0,0,0" VerticalAlignment="Center">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <Ellipse Width="7" Height="7"
+                                                                     Fill="{Binding StatusColor}"
+                                                                     VerticalAlignment="Center"/>
+                                                            <TextBlock Text="{Binding Status}"
+                                                                       Foreground="{Binding StatusColor}"
+                                                                       FontSize="12" FontWeight="SemiBold"
+                                                                       Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Local GPU sensors -->
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <StackPanel Margin="0,0,0,14">
+                                    <TextBlock Text="Local GPUs" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="nvidia-smi telemetry"
+                                               Style="{StaticResource TextCaption}" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <ItemsControl ItemsSource="{Binding GpuSensors}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Style="{StaticResource InsetPanelStyle}" Margin="0,0,0,8">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontSize="13"
+                                                                   FontWeight="SemiBold"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Style="{StaticResource TextCaption}"
+                                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                                   Margin="0,3,0,0">
+                                                            <Run Text="Temp "/>
+                                                            <Run Text="{Binding Temp, Mode=OneWay}"/>
+                                                            <Run Text="  ·  Util "/>
+                                                            <Run Text="{Binding Util, Mode=OneWay}"/>
+                                                            <Run Text="  ·  Fan "/>
+                                                            <Run Text="{Binding Fan, Mode=OneWay}"/>
+                                                            <Run Text="  ·  "/>
+                                                            <Run Text="{Binding CoreClock, Mode=OneWay}"/>
+                                                            <Run Text=" / "/>
+                                                            <Run Text="{Binding MemClock, Mode=OneWay}"/>
+                                                        </TextBlock>
+                                                    </StackPanel>
+
+                                                    <TextBlock Grid.Column="1" Text="{Binding Power}"
+                                                               FontSize="13" FontWeight="SemiBold"
+                                                               VerticalAlignment="Center" Margin="14,0,0,0"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Sessions -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <StackPanel Margin="0,0,0,14">
+                                    <TextBlock Text="User Sessions" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="Who is using this rig"
+                                               Style="{StaticResource TextCaption}" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <ItemsControl ItemsSource="{Binding Sessions}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Style="{StaticResource InsetPanelStyle}" Margin="0,0,0,8">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding User}" FontSize="13"
+                                                                   FontWeight="SemiBold"/>
+                                                        <TextBlock Text="{Binding Session}"
+                                                                   Style="{StaticResource TextCaption}"
+                                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                                   Margin="0,2,0,0"/>
+                                                    </StackPanel>
+
+                                                    <Border Grid.Column="1" Style="{StaticResource BadgeStyle}"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding State}"
+                                                                   Foreground="{Binding StateColor}"
+                                                                   FontSize="11" FontWeight="SemiBold"/>
+                                                    </Border>
+
+                                                    <TextBlock Grid.Column="2" Text="{Binding Idle}"
+                                                               Style="{StaticResource TextCaption}"
+                                                               Foreground="{StaticResource TextMutedBrush}"
+                                                               VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- RIGHT -->
+                    <StackPanel Grid.Column="2">
+                        <!-- Configuration -->
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <StackPanel Margin="0,0,0,14">
+                                    <TextBlock Text="Configuration" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="Live pool identity, supplied by the miners"
+                                               Style="{StaticResource TextCaption}" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Wallet"
+                                               Style="{StaticResource TextCaption}" Margin="0,0,14,10"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Wallet}"
+                                               ToolTip="{Binding Wallet}"
+                                               FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11.5"
+                                               TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="GPU pool"
+                                               Style="{StaticResource TextCaption}" Margin="0,0,14,10"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding GpuPool}"
+                                               ToolTip="{Binding GpuPool}"
+                                               FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11.5"
+                                               TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="CPU pool"
+                                               Style="{StaticResource TextCaption}" Margin="0,0,14,10"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding CpuPool}"
+                                               ToolTip="{Binding CpuPool}"
+                                               FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11.5"
+                                               TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
+
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="GPU worker"
+                                               Style="{StaticResource TextCaption}" Margin="0,0,14,10"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding GpuWorker}"
+                                               FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11.5"
+                                               TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
+
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="CPU worker"
+                                               Style="{StaticResource TextCaption}" Margin="0,0,14,10"/>
+                                    <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding CpuWorker}"
+                                               FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11.5"
+                                               TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
+
+                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="GPU power"
+                                               Style="{StaticResource TextCaption}" Margin="0,0,14,0"/>
+                                    <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding GpuPower}"
+                                               FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11.5"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Updates -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Miner Updates" Style="{StaticResource SectionTitle}"/>
+                                        <TextBlock Text="Release check for peakminer and xmrig"
+                                                   Style="{StaticResource TextCaption}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="Check Now"
+                                            Command="{Binding UpdateManager.CheckUpdatesCommand}"
+                                            Style="{StaticResource GhostButtonStyle}"
+                                            IsEnabled="{Binding UpdateManager.IsChecking,
+                                            Converter={StaticResource BoolToInverseConverter}}"
+                                            VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <!-- GPU update -->
+                                <Border Style="{StaticResource InsetPanelStyle}" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="GPU · PEAKMINER"
+                                                       Style="{StaticResource MetricLabel}"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding UpdateManager.GpuStatus}"
+                                                       Style="{StaticResource TextCaption}"
+                                                       TextTrimming="CharacterEllipsis" Margin="12,0,0,0"/>
+                                        </Grid>
+
+                                        <Grid Margin="0,10,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+
+                                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Current"
+                                                       Style="{StaticResource TextCaption}" Margin="0,0,14,6"/>
+                                            <TextBlock Grid.Row="0" Grid.Column="1"
+                                                       Text="{Binding UpdateManager.GpuCurrentVersion}"
+                                                       FontFamily="Cascadia Mono, Consolas, monospace" FontSize="12"/>
+
+                                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Latest"
+                                                       Style="{StaticResource TextCaption}" Margin="0,0,14,0"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="1"
+                                                       Text="{Binding UpdateManager.GpuLatestVersion}"
+                                                       FontFamily="Cascadia Mono, Consolas, monospace" FontSize="12"
+                                                       Foreground="{Binding UpdateManager.GpuUpdateAvailable,
+                                                       Converter={StaticResource BoolToStatusColorConverter}}"/>
+                                        </Grid>
+
+                                        <TextBlock Text="{Binding UpdateManager.GpuProgress}"
+                                                   Foreground="{StaticResource AccentLightBrush}"
+                                                   FontSize="11" Margin="0,7,0,0"/>
+
+                                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                            <Button Content="Update GPU Miner"
+                                                    Command="{Binding UpdateManager.UpdateGpuCommand}"
+                                                    Style="{StaticResource PrimaryButtonStyle}" MinWidth="140"
+                                                    IsEnabled="{Binding UpdateManager.GpuUpdateAvailable}"/>
+                                            <Button Content="View Notes"
+                                                    Command="{Binding UpdateManager.ViewReleaseNotesCommand}"
+                                                    Style="{StaticResource GhostButtonStyle}" Margin="8,0,0,0"
+                                                    IsEnabled="{Binding UpdateManager.GpuUpdateAvailable}"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- CPU update -->
+                                <Border Style="{StaticResource InsetPanelStyle}" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="CPU · XMRIG"
+                                                       Style="{StaticResource MetricLabel}"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding UpdateManager.CpuStatus}"
+                                                       Style="{StaticResource TextCaption}"
+                                                       TextTrimming="CharacterEllipsis" Margin="12,0,0,0"/>
+                                        </Grid>
+
+                                        <Grid Margin="0,10,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+
+                                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Current"
+                                                       Style="{StaticResource TextCaption}" Margin="0,0,14,6"/>
+                                            <TextBlock Grid.Row="0" Grid.Column="1"
+                                                       Text="{Binding UpdateManager.CpuCurrentVersion}"
+                                                       FontFamily="Cascadia Mono, Consolas, monospace" FontSize="12"/>
+
+                                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Latest"
+                                                       Style="{StaticResource TextCaption}" Margin="0,0,14,0"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="1"
+                                                       Text="{Binding UpdateManager.CpuLatestVersion}"
+                                                       FontFamily="Cascadia Mono, Consolas, monospace" FontSize="12"
+                                                       Foreground="{Binding UpdateManager.CpuUpdateAvailable,
+                                                       Converter={StaticResource BoolToStatusColorConverter}}"/>
+                                        </Grid>
+
+                                        <TextBlock Text="{Binding UpdateManager.CpuProgress}"
+                                                   Foreground="{StaticResource AccentLightBrush}"
+                                                   FontSize="11" Margin="0,7,0,0"/>
+
+                                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                            <Button Content="Update CPU Miner"
+                                                    Command="{Binding UpdateManager.UpdateCpuCommand}"
+                                                    Style="{StaticResource PrimaryButtonStyle}" MinWidth="140"
+                                                    IsEnabled="{Binding UpdateManager.CpuUpdateAvailable}"/>
+                                            <Button Content="View Notes"
+                                                    Command="{Binding UpdateManager.ViewReleaseNotesCommand}"
+                                                    Style="{StaticResource GhostButtonStyle}" Margin="8,0,0,0"
+                                                    IsEnabled="{Binding UpdateManager.CpuUpdateAvailable}"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBlock Style="{StaticResource TextCaption}" Margin="0,2,0,0">
+                                    <Run Text="Last check: "/>
+                                    <Run Text="{Binding UpdateManager.LastCheck, Mode=OneWay}"
+                                         FontWeight="SemiBold"
+                                         Foreground="{StaticResource TextPrimaryBrush}"/>
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </ScrollViewer>
+
+        <!-- ============================================================================
+             LIVE LOGS
+             ============================================================================ -->
+        <Grid Grid.Row="1" x:Name="TerminalPanel" Height="300" Visibility="Collapsed"
+              Background="{StaticResource TerminalBackgroundBrush}">
+            <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0"
+                    Background="{StaticResource TerminalBackgroundBrush}">
+                <TabControl x:Name="TerminalTabs" Background="Transparent" BorderThickness="0"
+                            Margin="18,8,18,14" Padding="0">
+                    <TabControl.Resources>
+                        <Style TargetType="TabItem" BasedOn="{StaticResource TerminalTabItemStyle}"/>
+                    </TabControl.Resources>
+
+                    <TabItem Header="GPU · peakminer" x:Name="GpuTerminalTab">
+                        <Border Style="{StaticResource TerminalBorderStyle}" Margin="0,8,0,0">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+
+                                <Border Grid.Row="0" Style="{StaticResource TerminalHeaderStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal"
+                                                    VerticalAlignment="Center">
+                                            <TextBlock Text="GPU miner log"
+                                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                                       FontSize="11" FontWeight="SemiBold"
+                                                       VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="GpuTerminalStatus" Text="✗ Stopped"
+                                                       Foreground="{StaticResource ErrorBrush}"
+                                                       FontSize="11" FontWeight="SemiBold"
+                                                       Margin="14,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                            <Button x:Name="GpuTerminalClearBtn" Content="Clear"
+                                                    Style="{StaticResource GhostButtonStyle}"
+                                                    Padding="10,0" MinHeight="26" Margin="0,0,6,0"
+                                                    Click="GpuTerminalClear_Click"/>
+                                            <Button x:Name="GpuTerminalScrollToBottomBtn" Content="Scroll to bottom"
+                                                    Style="{StaticResource GhostButtonStyle}"
+                                                    Padding="10,0" MinHeight="26"
+                                                    Click="GpuTerminalScrollToBottom_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <ScrollViewer Grid.Row="1" x:Name="GpuTerminalScroll"
+                                              Style="{StaticResource TerminalContentStyle}"
+                                              ScrollChanged="GpuTerminalScroll_ScrollChanged">
+                                    <TextBlock x:Name="GpuTerminalOutput"
+                                               Style="{StaticResource TerminalTextBlock}"
+                                               Text="Waiting for miner to start..."/>
+                                </ScrollViewer>
+                            </Grid>
+                        </Border>
+                    </TabItem>
+
+                    <TabItem Header="CPU · xmrig" x:Name="CpuTerminalTab">
+                        <Border Style="{StaticResource TerminalBorderStyle}" Margin="0,8,0,0">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+
+                                <Border Grid.Row="0" Style="{StaticResource TerminalHeaderStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal"
+                                                    VerticalAlignment="Center">
+                                            <TextBlock Text="CPU miner log"
+                                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                                       FontSize="11" FontWeight="SemiBold"
+                                                       VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="CpuTerminalStatus" Text="✗ Stopped"
+                                                       Foreground="{StaticResource ErrorBrush}"
+                                                       FontSize="11" FontWeight="SemiBold"
+                                                       Margin="14,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                            <Button x:Name="CpuTerminalClearBtn" Content="Clear"
+                                                    Style="{StaticResource GhostButtonStyle}"
+                                                    Padding="10,0" MinHeight="26" Margin="0,0,6,0"
+                                                    Click="CpuTerminalClear_Click"/>
+                                            <Button x:Name="CpuTerminalScrollToBottomBtn" Content="Scroll to bottom"
+                                                    Style="{StaticResource GhostButtonStyle}"
+                                                    Padding="10,0" MinHeight="26"
+                                                    Click="CpuTerminalScrollToBottom_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <ScrollViewer Grid.Row="1" x:Name="CpuTerminalScroll"
+                                              Style="{StaticResource TerminalContentStyle}"
+                                              ScrollChanged="CpuTerminalScroll_ScrollChanged">
+                                    <TextBlock x:Name="CpuTerminalOutput"
+                                               Style="{StaticResource TerminalTextBlock}"
+                                               Text="Waiting for miner to start..."/>
+                                </ScrollViewer>
+                            </Grid>
+                        </Border>
+                    </TabItem>
+                </TabControl>
+            </Border>
+        </Grid>
+
+        <!-- ============================================================================
+             STATUS BAR
+             ============================================================================ -->
+        <Border Grid.Row="2" Height="46" Background="{StaticResource TitleBarBrush}"
+                BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0"
+                Padding="24,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse Width="7" Height="7" Fill="{Binding ApiStatusColor}"
+                             VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding ApiStatus}" Foreground="{Binding ApiStatusColor}"
+                               FontSize="12" FontWeight="SemiBold"
+                               Margin="8,0,0,0" VerticalAlignment="Center"/>
+                    <Border Width="1" Height="16" Background="{StaticResource BorderBrush}"
+                            Margin="14,0" VerticalAlignment="Center"/>
+                    <TextBlock Style="{StaticResource TextCaption}" VerticalAlignment="Center">
+                        <Run Text="Last sync "/>
+                        <Run Text="{Binding LastUpdate, Mode=OneWay}"
+                             Foreground="{StaticResource TextPrimaryBrush}"
+                             FontWeight="SemiBold"/>
+                    </TextBlock>
+                    <Border Width="1" Height="16" Background="{StaticResource BorderBrush}"
+                            Margin="14,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="Auto-refresh 10 s" Style="{StaticResource TextCaption}"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <ToggleButton Grid.Column="1" x:Name="TerminalToggleBtn" Content="Terminals"
+                              Style="{StaticResource SidebarToggleStyle}"
+                              Checked="TerminalToggle_Checked"
+                              Unchecked="TerminalToggle_Unchecked"
+                              VerticalAlignment="Center"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

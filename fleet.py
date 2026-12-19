@@ -3,31 +3,27 @@
 
 Unit names are DATA, never derived. Each host names its miners its own way:
 
-  zephyr  Omarchy. -> peakminer-zephyr-3060ti, peakminer-zephyr-3090 (k3s Deployments)
+  zephyr  Omarchy. -> peakminer-zephyr-3090 (k3s Deployment; 3060 Ti moved to forge 2026-12-18)
   nexus   Omarchy (converted from NixOS). -> peakminer-nexus-3060ti (k3s Deployment)
-  forge   Omarchy (reinstalled 2026-09-17). -> peakminer-forge-4060-0, peakminer-forge-4060-1 (k3s Deployments)
-  krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
-          -> pearlhash (NSSM service name)
-          Row data comes from the read-only collector (source=collector,
-          windows-collector-contract.md); the ssh read stays as the fallback.
-          The box is virus-quarantined: collector data is HOSTILE input and
-          poll.py validates it before use. MONITOR-ONLY (control=none).
-  krash3  Windows 11, managed by KrashMinerManager (krash3 SSH alias, user `krash`).
+  forge   Omarchy (reinstalled 2026-09-17). -> peakminer-forge-4060-0, peakminer-forge-4060-1, peakminer-forge-3060ti (k3s Deployments)
+  sentry  Omarchy. -> peakminer-sentry-4060-0 (k3s Deployment)
+  krash2  Windows 11 host running a WSL2 Arch Linux k3s agent (krash2 SSH
+          alias, user 'krash'). -> peakminer-krash2-4060 (k3s Deployment).
+          Row data comes from the node's hostNetwork /summary (source=api,
+          WSL node IP from the local overrides file) with the cluster miner
+          API key; ssh is the fallback. Monitor/control via the k3s
+          Deployment (broker); no NSSM or collector path.
+  krash3  Windows 11 host running a WSL2 Arch Linux k3s agent (krash3 SSH
+          alias, user `krash`). -> peakminer-krash3-5060ti (k3s Deployment).
+          Same API transport as krash2. GPU-only since 2026-12-16.
           BOTH krash boxes log in as `krash` — never j_kro. j_kro is zephyr's
-          account and has no rights on these Windows hosts, so a wrong user
-          here turns every probe and every nssm control verb into a silent
-          auth failure.
-          Monitor-only — there is no unit to control. Data comes from the
-          collector first (source=collector), falling back to the ssh read:
-          the app's bundled miners — SRBMiner HTTP API for PRL,
-          xmrig HTTP API for XMR (127.0.0.1 only; read over ssh), and
-          nvidia-smi for the GPU.
+          account and has no rights on these Windows hosts.
 
-k3s MIGRATION (2026-09-21): all six Linux miners now run as k3s Deployments
-in namespace `mining` (repo reverb256/mining-k8s + ArgoCD, root app
-`mining-helm`). Each k3s miner carries a "k8s" mapping; miner-control routes
-start/stop/restart/status through kubectl (runtime control only — config
-changes go through git + ArgoCD).
+k3s MIGRATION: every miner runs as a k3s Deployment in namespace `mining`
+(repo reverb256/mining-k8s + ArgoCD, root app `mining-helm`). Each k3s miner
+carries a "k8s" mapping; miner-control routes start/stop/restart/status
+through the broker/kubectl (runtime control only — config changes go through
+git + ArgoCD).
 """
 
 from __future__ import annotations
@@ -108,20 +104,15 @@ FLEET = _apply_host_overrides({
         "user": "j_kro",
         "miners": [
             {
-                "port": 21553,
-                "unit": "peakminer-3060ti.service",
-                "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3060ti"},
-                "label": "RTX 3060 Ti",
-                "powerLimit": 120,
-                "baseline": {"min": 56, "max": 64},
-            },
-            {
                 "port": 21554,
                 "unit": "peakminer-3090.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-zephyr-3090"},
                 "label": "RTX 3090",
-                "powerLimit": 250,
-                "baseline": {"min": 85, "max": 100},
+                # Zephyr single-card power envelope: 230 W mining, 270 W while
+                # inference is active (370 W host budget). Measured 127-129 TH/s
+                # at 229-230 W.
+                "powerLimit": 230,
+                "baseline": {"min": 120, "max": 132},
             },
         ],
     },
@@ -156,7 +147,8 @@ FLEET = _apply_host_overrides({
                 "unit": "peakminer-forge-4060-0.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-0"},
                 "label": "RTX 4060 #1",
-                "powerLimit": 118,
+                # 105 W tuning cap; measured ~62 TH/s at 104 W.
+                "powerLimit": 105,
                 "baseline": {"min": 60, "max": 68},
             },
             {
@@ -164,7 +156,18 @@ FLEET = _apply_host_overrides({
                 "unit": "peakminer-forge-4060-1.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-forge-4060-1"},
                 "label": "RTX 4060 #2",
-                "powerLimit": 115,
+                # 105 W tuning cap; measured ~62.5 TH/s at 104 W.
+                "powerLimit": 105,
+                "baseline": {"min": 60, "max": 68},
+            },
+            {
+                "port": 21553,
+                "unit": "peakminer-forge-3060ti.service",
+                "k8s": {"ns": "mining", "deploy": "peakminer-forge-3060ti"},
+                "label": "RTX 3060 Ti",
+                # Moved from zephyr 2026-12-18: 120 W cap (--gpu-lmem 810),
+                # measured 64.5-65.0 TH/s at 119 W.
+                "powerLimit": 120,
                 "baseline": {"min": 60, "max": 68},
             },
         ],
@@ -179,7 +182,8 @@ FLEET = _apply_host_overrides({
                 "unit": "peakminer-sentry-4060-0.service",
                 "k8s": {"ns": "mining", "deploy": "peakminer-sentry-4060-0"},
                 "label": "RTX 4060",
-                "powerLimit": 90,
+                # 105 W tuning cap; measured ~62 TH/s at 104-105 W.
+                "powerLimit": 105,
                 "baseline": {"min": 60, "max": 68},
             },
         ],
@@ -268,8 +272,8 @@ GPU_FLEET = {
         "ssh": "zephyr",
         "local": True,
         "user": "j_kro",
-        # CPU package power (RAPL) feeds the panel's power strip beside both
-        # GPU draws. Optional: a host that cannot read RAPL reports no value.
+        # CPU package power (RAPL) feeds the panel's power strip beside the
+        # GPU draw. Optional: a host that cannot read RAPL reports no value.
         "cpuPower": True,
         "gpu_notes": [
             {
@@ -301,9 +305,6 @@ GPU_FLEET = {
             {"type": "vllm", "name": "HyperQwen", "kind": "llm", "port": 8000},
             # k3s ComfyUI on the 3090 (NodePort published on every node).
             {"type": "comfyui", "name": "ComfyUI", "kind": "image", "port": 32188},
-            # k3s voice-models (TTS) on the 3060 Ti (NodePort).
-            {"type": "http", "name": "voice-models", "kind": "audio", "port": 30805,
-             "healthPath": "/health"},
             # k3s YuE2 music generator — scaled to 0 when idle (deployment spec
             # is the truth; the service is only probed while replicas > 0).
             {"type": "k8s_deploy", "name": "yue2", "kind": "audio",
@@ -323,7 +324,12 @@ GPU_FLEET = {
         # (old ollama probe), and no such k3s Deployment/Service exists. The
         # Nexus 4B lane is a k3s Deployment, represented in AI_WORKLOADS.
         # PAIR / LM Studio / llmster are retired (#18); do not re-add probes.
-        "workloads": [],
+        # voice-models is the one nexus-hosted probe (k3s Deployment in ns
+        # voice-models, nodeSelector nexus, NodePort 30805, desired 0 at rest).
+        "workloads": [
+            {"type": "http", "name": "voice-models", "kind": "audio", "port": 30805,
+             "healthPath": "/health"},
+        ],
     },
     "forge": {
         "ssh": "forge",
@@ -335,7 +341,7 @@ GPU_FLEET = {
             {"path": "/models", "depth": 3},
         ],
         "workloads": [
-            # llama-server on the two RTX 4060s. The AMD (Vulkan) pair now
+            # llama-server lanes on the two RTX 4060s. The AMD (Vulkan) pair now
             # carries Qwen3 embed/rerank, but those lanes are read-only
             # AI_WORKLOADS rows with no GPU_FLEET probe: they are batch
             # endpoints, not panel-controlled llama lanes. The old
@@ -345,7 +351,8 @@ GPU_FLEET = {
             # verified 2026-11-27 that neither port has a listener or a k3s
             # Service on this host.
             # llama-forge-4060-0/1 Bonsai lanes retired 2026-12-16 (homelab-ops 64ff8e2).
-            # No replacement llama-server probe on forge yet.
+            # RTX 3060 Ti moved here from zephyr 2026-12-18; no model-server
+            # probe on forge yet.
         ],
     },
     "sentry": {

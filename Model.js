@@ -211,8 +211,9 @@ function historyEventLabel(event) {
 // One peakminer instance drives one GPU (the fleet definition enforces the
 // dedup), so every miner row can carry its card's own readings. Matching is
 // by host + model, and each card is claimed exactly once: forge runs two
-// identical RTX 4060s, so index-free matching would collapse them onto one
-// card and the second miner would lose its GPU facts.
+// identical RTX 4060s beside the moved 3060 Ti, so index-free matching would
+// collapse the 4060s onto one card and the second miner would lose its GPU
+// facts.
 
 function normalizeName(value) {
   return String(value || "")

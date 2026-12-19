@@ -27,7 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 # Deployment the broker does not own. host -> (deploy, port).
 CANONICAL_MINERS = {
     "zephyr": [
-        ("peakminer-zephyr-3060ti", 21553),
         ("peakminer-zephyr-3090", 21554),
     ],
     "nexus": [
@@ -36,6 +35,7 @@ CANONICAL_MINERS = {
     "forge": [
         ("peakminer-forge-4060-0", 21550),
         ("peakminer-forge-4060-1", 21552),
+        ("peakminer-forge-3060ti", 21553),
     ],
     "sentry": [
         ("peakminer-sentry-4060-0", 21555),
@@ -147,6 +147,31 @@ class FleetContract(unittest.TestCase):
             "peakminer-zephyr-3090",
         )
         self.assertIsNone(self.fleet.find_miner("zephyr", ""))
+
+    def test_power_limits_match_live_tuning_caps(self):
+        expected = {
+            "peakminer-zephyr-3090": 230,
+            "peakminer-nexus-3060ti": 120,
+            "peakminer-forge-4060-0": 105,
+            "peakminer-forge-4060-1": 105,
+            "peakminer-forge-3060ti": 120,
+            "peakminer-sentry-4060-0": 105,
+            "peakminer-krash2-4060": 105,
+            "peakminer-krash3-5060ti": 150,
+        }
+        actual = {}
+        for spec in self.fleet.FLEET.values():
+            for miner in spec["miners"]:
+                deploy = (miner.get("k8s") or {}).get("deploy")
+                if deploy:
+                    actual[deploy] = miner.get("powerLimit")
+        self.assertEqual(actual, expected)
+
+    def test_voice_models_probe_follows_its_nexus_deployment(self):
+        zephyr = [p.get("name") for p in self.fleet.GPU_FLEET["zephyr"].get("workloads") or []]
+        nexus = [p.get("name") for p in self.fleet.GPU_FLEET["nexus"].get("workloads") or []]
+        self.assertNotIn("voice-models", zephyr)
+        self.assertIn("voice-models", nexus)
 
     def test_hyperqwen_is_a_registered_vllm_probe(self):
         probes = [

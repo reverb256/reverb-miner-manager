@@ -28,9 +28,9 @@ definition, and runs the ONE allowed control path:
     lane and refuses to resume under another owner's lease. restart is a
     `kubectl rollout restart` (no change to what holds the card); status reads
     the Deployment.
-  * Windows NSSM miners (krash3): start/stop/pause/resume/status go through
-    `nssm.exe` over ssh (service names `krash-gpu-miner`, `krash-cpu-miner`).
-    pause/resume map to `nssm pause` / `nssm continue`.
+  * Legacy Windows NSSM miners: start/stop/pause/resume/status go through
+    `nssm.exe` over ssh. No active fleet host uses this path any more —
+    krash2/krash3 are WSL2 k3s agents with k3s Deployments.
   * Anything without a k3s or NSSM mapping: monitor-only; control is refused.
 
 Refusing an unknown host/unit pair keeps a bad panel binding from reaching
@@ -392,9 +392,9 @@ def broker_force_release(gpu, actor, reason):
     return False, "unknown", f"broker force-release {gpu}: HTTP {code} {payload.get('error', '')}".strip()
 
 
-# --- Windows NSSM control over ssh -------------------------------------------
-# krash3's NSSM services (krash-gpu-miner, krash-cpu-miner) are controlled
-# via nssm.exe over ssh. nssm maps:
+# --- Legacy Windows NSSM control over ssh ------------------------------------
+# Retained for any future/legacy Windows NSSM host; krash2/krash3 now use k3s.
+# nssm maps:
 #   start   -> nssm start <service>
 #   stop    -> nssm stop <service>
 #   pause   -> nssm pause <service>

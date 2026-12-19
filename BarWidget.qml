@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Quickshell
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -24,14 +25,28 @@ BarWidget {
 
   // The single source of fleet data, owned by the bar widget.
   readonly property alias fleet: fleetData
+  property string actionError: ""
 
   Main {
     id: fleetData
     settings: root.settings
     onActionFailed: function(message) {
-      if (panelLoader.item && panelLoader.item.reportActionError)
-        panelLoader.item.reportActionError(message)
+      root.reportActionError(message)
     }
+  }
+
+  Timer {
+    id: actionErrorTimer
+    interval: 12000
+    repeat: false
+    onTriggered: root.actionError = ""
+  }
+
+  function reportActionError(message) {
+    root.actionError = String(message || "")
+    if (root.actionError !== "") actionErrorTimer.restart()
+    if (panelLoader.item && panelLoader.item.reportActionError)
+      panelLoader.item.reportActionError(message)
   }
 
   function injectPanel() {
@@ -194,6 +209,23 @@ BarWidget {
       root.injectPanel()
       Qt.callLater(root.injectPanel)
     }
+  }
+
+  // One persistent desktop card per bar screen (bottom-right, behind normal
+  // windows). The bar widget already owns the fleet poll for its monitor, so
+  // the card adds no extra poller. Disable with the desktopCard setting.
+  DesktopCard {
+    id: desktopCard
+    fleet: root.fleet
+    targetScreen: root.QsWindow.window ? root.QsWindow.window.screen : null
+    hostWidget: root
+    cardEnabled: root.setting("desktopCard", true) !== false
+    actionError: root.actionError
+    foreground: root.foreground
+    urgent: root.urgent
+    fontFamily: root.fontFamily
+    tempWarnC: Number(root.setting("tempWarnC", 70))
+    tempAlarmC: root.tempAlarmC
   }
 
   // One button that switches presentation: the icon-only form uses

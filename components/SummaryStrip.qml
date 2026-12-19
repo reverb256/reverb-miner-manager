@@ -15,6 +15,7 @@ Item {
 
   property string totalText: ""
   property string countsText: ""
+  property string powerText: ""
   property string ageText: ""
   property bool countsAlarming: false
   property bool ageAlarming: false

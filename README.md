@@ -140,39 +140,31 @@ the CLIs:
   but `status` is refused until a broker-mediated path exists. Config changes
   go through git (reverb256/mining-k8s) + ArgoCD.
 
-Miners by host (unchanged):
+Miners by host:
 
 | Host | Platform | Units |
 |------|----------|-------|
-| zephyr | Omarchy | k3s `peakminer-zephyr-3060ti`, `peakminer-zephyr-3090` (rollback units: peakminer-3060ti.service, peakminer-3090.service) |
+| zephyr | Omarchy | k3s `peakminer-zephyr-3090` (rollback unit: peakminer-3090.service) |
 | nexus | Omarchy | k3s `peakminer-nexus-3060ti` (rollback unit: peakminer-nexus-3060ti.service) |
-| forge | Omarchy | k3s `peakminer-forge-4060-0/1` (rollback units: peakminer-forge-4060-0/1.service) |
-| krash2 | Windows 11 | pearlhash (NSSM service) — controllable via `nssm.exe` over ssh; pause/resume = stop/start (`NOT_PAUSABLE`) |
-| krash3 | Windows 11 | `krash-gpu-miner` + `krash-cpu-miner` (NSSM services) — controllable via `nssm.exe` over ssh |
+| forge | Omarchy | k3s `peakminer-forge-4060-0`, `peakminer-forge-4060-1`, `peakminer-forge-3060ti` (rollback units: peakminer-forge-4060-0/1.service) |
+| sentry | Omarchy | k3s `peakminer-sentry-4060-0` |
+| krash2 | Windows 11 + WSL2 Arch k3s agent | k3s `peakminer-krash2-4060` |
+| krash3 | Windows 11 + WSL2 Arch k3s agent | k3s `peakminer-krash3-5060ti` |
 
-### Windows read-only collector
+### Miner API transport (krash2/krash3 and the collector contract)
 
-Both Windows hosts run a read-only collector
-(`http://<ip>:9700/status.json`; contract: `windows-collector-contract.md`).
-A host profile with `source: "collector"` (`fleet.py`) is read over that
-endpoint FIRST — 2.5 s timeout, 256 KB cap — and the payload is validated
-strictly before any use (krash2 is virus-quarantined: its payload is hostile
-input): host + `readonly: true` required, JSON types checked, numbers clamped
-to physical ranges, strings truncated/stripped, only the declared ports
-accepted. `miners.<port>` then feeds the same parsing code the ssh read uses.
+Both Windows hosts run their miner as a WSL2 k3s Deployment. A host profile
+with `source: "api"` (`fleet.py`; krash2 and krash3) reads the node's
+hostNetwork `/summary` directly by its WSL node IP with the cluster miner API
+key, then falls back to ssh. No Windows collector or NSSM service is active.
 
-**Fallback order: collector → ssh read → host offline.** Any collector failure
-(timeout, non-200, redirect, oversized body, bad JSON, failed validation, or a
-body that validates but carries **none** of the host's declared ports) is a
-failed probe, never data. That last case is not theoretical: on 2026-12-01
-krash2's collector served `miners: {}` beside `"4069: masked payload failed
-JSON re-check"` while the card hashed at 100% util and 104 W — a row built from
-that payload reads as a host with no miner at all. Payload data never reaches a shell, a file path, or
-a unit name. Windows control is explicit per host: `control: "none"` keeps a
-row monitor-only, while `control: "nssm"` permits start/stop/pause/resume over
-ssh through `nssm.exe` (krash2's `pearlhash` is NOT_PAUSABLE, so that host sets
-`pauseMode: "stop"` and maps pause/resume to stop/start). `status` is always a
-read and stays available on every host.
+The legacy read-only collector contract (`windows-collector-contract.md`) is
+still implemented in `poll.py` for any profile that declares
+`source: "collector"`: 2.5 s timeout, 256 KB cap, strict payload validation
+(host + `readonly: true` required, JSON types checked, numbers clamped,
+strings truncated/stripped, only declared ports accepted), and any failure
+falls back to ssh. Payload data never reaches a shell, a file path, or a unit
+name.
 
 ### Earnings estimate
 
@@ -187,15 +179,13 @@ web calculator uses:
 CoinGecko (`pearl-2`) is the price fallback if the pool feed is down. The
 estimate is gross of pool fees; it is an estimate, not a promise.
 
-`xmr-revenue` does the same for the krash3 CPU miner's XMR hashrate, from the
-same keyless sources — `crypto.XMR` on `/api/v1/rates` and
-`/api/v2/daily-revenue/XMR` (probed at 100 kH/s). Fallbacks: CoinGecko
-(`monero`) for price and `xmrchain.net/api/networkinfo` chain stats — the
-fixed 0.6 XMR/block tail emission over the network hashrate — for the rate.
-
-The fleet totals (summary strip, collapsed earnings line, bar earnings text,
-tooltip) fold both together: all-in $/day = PRL fleet + krash3 XMR. Per-row
-figures stay per-coin; the price caption lists both pool rates.
+`xmr-revenue` does the same from the same keyless sources — `crypto.XMR` on
+`/api/v1/rates` and `/api/v2/daily-revenue/XMR` (probed at 100 kH/s).
+Fallbacks: CoinGecko (`monero`) for price and `xmrchain.net/api/networkinfo`
+chain stats for the rate. krash3's CPU/XMR lane was retired on 2026-12-16
+(GPU-only since), so its XMR contribution is $0; the script and the fold stay
+for compatibility. The fleet totals fold PRL + XMR together; per-row figures
+stay per-coin.
 
 ## Security
 
@@ -203,17 +193,17 @@ figures stay per-coin; the price caption lists both pool rates.
   read — nvidia-smi queries, amdgpu sysfs reads, `curl` GETs against the
   host's own loopback, `kubectl get`, and bounded `find` listings. `gpu.py`
   and `poll.py` contain no control verb at all (gate G28 enforces this).
-- **Windows collector payloads are treated as hostile** (krash2 is
-  virus-quarantined): `poll.py` validates every collector body against the
-  contract before use (host + `readonly: true`, JSON types, numeric clamps,
-  64-char string truncation with control characters stripped, only declared
-  ports, 256 KB cap), and a body that fails any rule is a **failed probe** —
-  never data. Nothing from a payload is ever interpolated into a shell, a file
-  path, or a unit name. Gate G32 locks this with oversized / wrong-type /
-  bad-host / `readonly: false` bodies served over a real HTTP endpoint.
+- **Legacy collector payloads are treated as hostile**: `poll.py` validates
+  every collector body against the contract before use (host + `readonly: true`,
+  JSON types, numeric clamps, 64-char string truncation with control characters
+  stripped, only declared ports, 256 KB cap), and a body that fails any rule is
+  a **failed probe** — never data. Nothing from a payload is ever interpolated
+  into a shell, a file path, or a unit name. Gate G32 locks this with oversized
+  / wrong-type / bad-host / `readonly: false` bodies over a real HTTP endpoint.
 - **Service management — miners only, unchanged**: the plugin manages miners
-  through `miner-control` (start/stop/restart/status). The Linux miners
-  are k3s Deployments (namespace `mining`); pause/resume/evict goes through the
+  through `miner-control` (start/stop/restart/status). All miners are k3s
+  Deployments (namespace `mining`; krash2/krash3 via WSL2 k3s agents);
+  pause/resume/evict goes through the
   miner-pause-broker (`POST /hold` with `mode: hold|evict` / `POST /start`,
   actor `omarchy-panel`;
   `POST /start` defers to another owner's hold, and `POST /force-release` is
@@ -224,8 +214,8 @@ figures stay per-coin; the price caption lists both pool rates.
   more (2026-11-09). Targets are validated
   against the fleet definition before any control call, and monitor-only
   hosts (`control: "none"`) refuse every control verb; only the read-only
-  `status` answers there. Windows hosts with `control: "nssm"` control their
-  declared services through `nssm.exe` over ssh. If the kubeconfig's
+  `status` answers there. Legacy Windows hosts with `control: "nssm"` would
+  control their declared services through `nssm.exe` over ssh. If the kubeconfig's
   pinned apiserver is unreachable, `miner-control` probes the other cluster
   endpoints (cluster VIP → sentry → forge → nexus, read from the untracked
   `~/.config/omarchy/miners-k8s-endpoints`) and retries the
@@ -268,17 +258,17 @@ figures stay per-coin; the price caption lists both pool rates.
   rules (heat/VRAM; unreliable sensors excluded), the miner⇄GPU pairing, and
   the shared row-facts resolution the rows and the ordering both use
 - **`fleet.py`** — Fleet definition (one source of truth): miners (`FLEET`)
-  — hosts, connection facts, exact unit names, the collector endpoints
+  — hosts, connection facts, exact unit names, API/collector transport facts
   (`source`/`collector`) and declared auxiliary ports (`auxPorts`) — and the
   GPU view (`GPU_FLEET`), plus the shared ssh mux options
-- **`poll.py`** — Polls all miners (read-only collector first where declared,
-  with strict §5 payload validation, then the ssh read) and embeds the GPU
-  view; emits one JSON; one record builder serves both transports
+- **`poll.py`** — Polls all miners (direct `/summary` for `source: "api"`
+  hosts, legacy collector first where declared, then the ssh read) and embeds
+  the GPU view; emits one JSON; one record builder serves both transports
 - **`gpu.py`** — Read-only GPU/workload/k8s/model probes: one ssh session
   per host per refresh (loopback curls run ON the host), ~20 s cache for the
   live sections and ~300 s for the model-file scan
 - **`prl-revenue`** — Pool rate + PRL price → $/hour · $/day · $/month
-- **`xmr-revenue`** — Pool rate + XMR price → the krash3 CPU miner's $/day
+- **`xmr-revenue`** — Pool rate + XMR price → legacy XMR lane's $/day (krash3 CPU lane retired 2026-12-16)
 - **`miner-control`** — Privileged entry point for miner control (kubectl /
   systemd / NSSM)
 - **`components/`** — `SummaryStrip`, `CollapseLine`, `WorkloadRow`,

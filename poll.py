@@ -12,29 +12,32 @@ of every tick).
 Unit names are DATA, not derived. Each host owns its own naming:
 
   zephyr  Omarchy, k3s Deployment
-          -> peakminer-zephyr-3060ti, peakminer-zephyr-3090
+          -> peakminer-zephyr-3090 (3060 Ti moved to forge 2026-12-18)
   nexus   Omarchy, k3s Deployment
           -> peakminer-nexus-3060ti
   forge   Omarchy, k3s Deployment
-          -> peakminer-forge-4060-0, peakminer-forge-4060-1
-  krash2  Windows 11, NSSM service (krash2 SSH alias, user 'krash')
-          -> pearlhash (NSSM service name)
-  krash3  Windows 11, NSSM services krash-gpu-miner / krash-cpu-miner.
-          PRL via the bundled SRBMiner's API on the LAN; XMR + GPU power
-          are 127.0.0.1-only reads, gathered over one ssh session.
+          -> peakminer-forge-4060-0, peakminer-forge-4060-1, peakminer-forge-3060ti
+  sentry  Omarchy, k3s Deployment
+          -> peakminer-sentry-4060-0
+  krash2  Windows 11 host running a WSL2 Arch Linux k3s agent (krash2 SSH
+          alias, user 'krash') -> peakminer-krash2-4060 (k3s Deployment)
+  krash3  Windows 11 host running a WSL2 Arch Linux k3s agent (krash3 SSH
+          alias, user 'krash') -> peakminer-krash3-5060ti (k3s Deployment);
+          GPU-only since 2026-12-16
+
+Miner rows on krash2/krash3 read the node's hostNetwork /summary over the
+LAN with the cluster miner API key (source=api), falling back to ssh. The old
+Windows NSSM and read-only collector profiles are retired.
 
 Deriving a unit from the API port (the previous behaviour) matched no unit on
 any host, so every pause silently did nothing. Keep these strings in step with
 the hosts themselves, and never guess them from a port.
 
-The two Windows hosts also run a READ-ONLY collector
-(windows-collector-contract.md). When a host profile declares
-`source: "collector"`, this poller reads the collector's status.json FIRST and
-falls back to its ssh read on ANY failure — timeout, non-200, oversized body,
-bad JSON, or a payload that fails the §5 validation below. krash2 is
-virus-quarantined, so a collector payload is HOSTILE input: nothing from it
-reaches a shell, a file path, or a unit name, and a payload that fails
-validation is a FAILED PROBE, never data.
+Legacy hosts can still declare `source: "collector"` (windows-collector-
+contract.md): the poller reads status.json first and falls back to ssh on ANY
+failure — timeout, non-200, oversized body, bad JSON, or a payload that fails
+the §5 validation below. No current host uses that path; the validation stays
+for the contract tests and any future collector host.
 
 Some peakminer builds (e.g. v2.9.1 on forge) report power_w: null from their
 API. When the miner API has no power, fall back to nvidia-smi -q -d POWER —

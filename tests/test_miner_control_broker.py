@@ -193,8 +193,6 @@ class BrokerHotPath(unittest.TestCase):
         self.assertEqual(miner["k8s"]["deploy"], "peakminer-zephyr-3090")
         _config, miner = self.mc.find_miner("zephyr", "peakminer-zephyr-3090")
         self.assertEqual(miner["k8s"]["deploy"], "peakminer-zephyr-3090")
-        _config, miner = self.mc.find_miner("zephyr", "peakminer-3060ti.service")
-        self.assertEqual(miner["k8s"]["deploy"], "peakminer-zephyr-3060ti")
         _config, miner = self.mc.find_miner("forge", "peakminer-forge-4060-1.service")
         self.assertEqual(miner["k8s"]["deploy"], "peakminer-forge-4060-1")
 

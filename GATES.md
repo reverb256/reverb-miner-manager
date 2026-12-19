@@ -15,11 +15,11 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G6 | Control ids single-sourced | every `FLEET` miner has a unique non-empty `unit` control id; `poll.py` has exactly one `"unit"` record mapping and no hardcoded unit literal — `fleet.py` is the one source | `ok (fleet unit ids unique; one poll record mapping)` |
 | G9 | Refuses a bogus unit | `miner-control stop zephyr peakminer-99999.service` | `False` (`ok:false` IS the pass) |
 | G10 | Reads a real local unit | `miner-control status zephyr peakminer-3090.service` | `True` |
-| G10b | Reads the Windows unit | `miner-control status krash2 pearlhash` — routes to NSSM over ssh | `ok (running/stopped/paused)` |
+| G10b | Reads the k3s krash2 miner | `miner-control status krash2 peakminer-krash2-4060` — k3s Deployment status | `ok (active/paused/inactive)` |
 | G10c | Pause via broker only | pure check: k3s pause/stop map to the broker, never `kubectl scale`/systemctl, and `ai-control stop` stays read-only | `True` |
 | G12 | Plugin present in shell.json | `grep -c io.github.reverb256.miners ~/.config/omarchy/shell.json` | `>= 1` |
 | G13 | Running shell discovers it | `listPlugins` on the RUNNING shell's config path (pgrep-derived; falls back to `/usr/share/omarchy/shell`). This box runs a custom clone at `~/omarchy/shell`. | `1` |
-| G15 | zephyr 3060 Ti live (k3s) | `miner-control status zephyr peakminer-3060ti.service` — routes to the k3s Deployment | `ok (active)` |
+| G15 | forge 3060 Ti live (k3s) | `miner-control status forge peakminer-forge-3060ti.service` — routes to the k3s Deployment | `ok (active/paused)` |
 | G16 | zephyr 3090 live (k3s) | `miner-control status zephyr peakminer-3090.service` | `ok (active)` |
 | G17 | forge 4060-0 controllable | `miner-control status forge peakminer-forge-4060-0.service` | `True` |
 | G18 | forge 4060-1 controllable | `miner-control status forge peakminer-forge-4060-1.service` | `True` |
@@ -34,7 +34,7 @@ Validation checklist for the miners plugin. Run from the plugin root (as
 | G27 | Keyboard confirm | `grep -c 'cursorConfirmIndex' Panel.qml` — Enter also two-steps a stop | count ≥ 1 |
 | G28 | Dashboard read-only | `poll.py`/`gpu.py` contain no `miner-control`/`ai-control` invocation and no kubectl mutation verb | `ok` |
 | G29 | Single scrollable pane | exactly one `Flickable` in `Panel.qml`; no `ScrollBar`/`ScrollView`/`contentY`/`flickableDirection` in `Panel.qml`/`MinerRow.qml`/`BarWidget.qml`/`components/*.qml`; the panel draws one `MinerRow` per entry of the merged `root.rows` list | `ok` |
-| G30 | Windows control mode | every `platform == "windows"` host declares `control` in `{none, nssm}`; `nssm` hosts use `nssm.exe` over ssh, `none` stays monitor-only | `ok (<host>=<mode>, ...)` |
+| G30 | Windows control mode | every `platform == "windows"` host declares `control` in `{none, nssm}`; `nssm` hosts use `nssm.exe` over ssh, `none` stays monitor-only | `ok (<host>=<mode>, ...)` or `ok (no windows hosts)` |
 | G31 | Collector fixture equivalence | `fixtures/krash2-status.json` + `fixtures/krash3-status.json` (saved status.json records) run through §5 validation + the shared record builder; rows must equal the ssh-shaped inputs for the same miners, session extras asserted, undeclared port dropped | `ok (both hosts: identical rows on both transports)` |
 | G32 | Hostile payloads rejected | oversized / wrong-type / bad-host / readonly:false bodies served over a real HTTP endpoint, plus a body that validates but carries `miners: {}`; each must be a failed probe that falls back to the ssh read — no exception, no payload data in the result (no collector extras either). A valid payload positive control proves the gate cannot pass by rejecting everything | `ok (4 hostile bodies + 1 no-miner payload rejected → probe failed → ssh fallback)` |
 | G33 | AI control failover | `ai-control status llama-nexus-3060ti` with `KUBECONFIG` pointing at a dead server (an-unreachable-test-server) must land via a peer — `retrying via` on stderr proves the failover path ran. Also asserts the failover candidate/marker/timeout constants stay IDENTICAL to `miner-control`'s (deliberate copies, no drift) | `ok (failover, candidate lists in step)` |
@@ -100,11 +100,12 @@ ExecStart is redirected by a `/usr/local/lib/systemd/system` drop-in
 stopping a transient unit deletes it, so the panel could never start a paused
 miner again. Keep the units in step with `fleet.py`.
 
-k3s MIGRATION (2026-09-21): all five Linux miners run as k3s Deployments in
-namespace `mining` (repo reverb256/mining-k8s + ArgoCD `mining-helm`).
-`miner-control` routes their start/stop/restart/status through kubectl
-(runtime control only; config = git + ArgoCD). The systemd units above are
-stopped+disabled and are the rollback path.
+k3s MIGRATION: all eight miners run as k3s Deployments in namespace `mining`
+(repo reverb256/mining-k8s + ArgoCD `mining-helm`); krash2/krash3 run their
+k3s agents inside WSL2 Arch Linux. `miner-control` routes their
+start/stop/restart/status through the broker/kubectl (runtime control only;
+config = git + ArgoCD). The old systemd units are stopped+disabled and are
+the rollback path.
 
 ## Running the gates
 

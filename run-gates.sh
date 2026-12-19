@@ -56,11 +56,10 @@ printf 'G10 reads real unit        : '
 python3 ./miner-control status zephyr peakminer-3090.service |
   python3 -c "import sys,json;print(json.load(sys.stdin)['ok'])"
 
-# Windows NSSM control is explicitly opted in per fleet entry. krash2's
-# pearlhash is NOT_PAUSABLE, so pause/resume map to stop/start.
-printf 'G10b krash2 nssm status    : '
-python3 ./miner-control status krash2 pearlhash |
-  python3 -c "import sys,json;d=json.load(sys.stdin);s=d.get('state','?');print('ok ('+s+')' if d.get('ok') and d.get('mode')=='nssm' and s in ('running','stopped','paused') else 'FAIL:'+json.dumps(d))"
+# krash2 runs its miner as a k3s Deployment on its WSL2 k3s agent.
+printf 'G10b krash2 k3s status    : '
+python3 ./miner-control status krash2 peakminer-krash2-4060 |
+  python3 -c "import sys,json;d=json.load(sys.stdin);s=d.get('state','?');print('ok ('+s+')' if d.get('ok') and d.get('mode')=='k8s' and s in ('active','paused','inactive') else 'FAIL:'+json.dumps(d))"
 # Pause/resume of a k3s miner is the broker's job, never kubectl scale; and
 # AI workloads are read-only (status only). Pure checks, no cluster calls.
 printf 'G10c pause via broker only : '
@@ -94,8 +93,8 @@ quickshell ipc -p "$QS_PATH" call shell listPlugins 2>/dev/null |
 
 # G15/G16: a user pause (deployment scaled to 0) is a NORMAL state; the gates
 # accept active OR paused and fail only on unknown/malformed answers.
-printf 'G15 zephyr 3060ti (k3s)    : '
-python3 ./miner-control status zephyr peakminer-3060ti.service |
+printf 'G15 forge 3060ti (k3s)    : '
+python3 ./miner-control status forge peakminer-forge-3060ti.service |
   python3 -c "import sys,json;d=json.load(sys.stdin);s=d.get('state','?');print('ok ('+s+')' if d.get('ok') and s in ('active','paused') else 'FAIL:'+json.dumps(d))"
 
 printf 'G16 zephyr 3090 (k3s)      : '
@@ -126,7 +125,7 @@ printf 'G21 control failover       : '
 # state here: the point is that the FAILOVER answered, not what the miner does.
 BADCFG=$(mktemp)
 sed 's|https://[0-9.]*:6443|https://192.0.2.1:6443|' ~/.kube/config > "$BADCFG"
-KUBECONFIG="$BADCFG" python3 ./miner-control status zephyr peakminer-3060ti.service 2>/dev/null |
+KUBECONFIG="$BADCFG" python3 ./miner-control status zephyr peakminer-3090.service 2>/dev/null |
   python3 -c "import sys,json;d=json.load(sys.stdin);print('ok (failover)' if d.get('ok') and d.get('state') in ('active','paused') else 'FAIL:'+str(d))"
 rm -f "$BADCFG"
 
@@ -300,8 +299,10 @@ for host in windows:
         if extra:
             problems.append(f"{host}(allows undeclared {extra})")
 detail = ", ".join(f"{h}={FLEET[h].get('control')}" for h in windows)
-print(f"ok ({detail})" if windows and not problems
-      else "FAIL:" + (",".join(problems) if problems else "no windows hosts found"))
+if problems:
+    print("FAIL:" + ",".join(problems))
+else:
+    print(f"ok ({detail})" if windows else "ok (no windows hosts)")
 PY
 
 # G31: a SAVED status.json fixture parses to the same row values as the ssh

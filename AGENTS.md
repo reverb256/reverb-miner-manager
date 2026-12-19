@@ -27,6 +27,15 @@ configuration-driven; the repo ships no homelab inventory.
   loopback HTTP MCP server. Keep tool schemas, redaction, and control gating in
   step with the config schema.
 
+## Review and merging
+
+Reverb is the creative director, not an engineer or a reviewer. AI agents do all
+code review, post exact-head evidence as a PR comment, and let
+`merge-when-green` auto-merge when every check on the head commit is green. This
+repo's gate has no label requirement. Never run `gh pr merge`; never push to
+`master`. Live mining actions (start/stop/pause/evict/resume) still need
+Reverb's explicit yes.
+
 ## Runtime map
 
 - `config.py` — precedence: `--config` > `$REVERB_MINER_MANAGER_CONFIG` >
@@ -37,11 +46,12 @@ configuration-driven; the repo ships no homelab inventory.
   machines and their action policy live in config, not code.
 - `fleet.py` — compatibility facade exporting `FLEET`, `GPU_FLEET`,
   `AI_WORKLOADS`, `K8S`, `TELEMETRY`, `PATHS`, `REVENUE`, `MCP`, `DEFAULTS`,
-  `STATE_MACHINES`, `TIMEOUTS`, `CACHE`, `PROCESSES`, `SSH`, `SSH_OPTIONS`,
-  `switch_siblings`, `hosts`, `find_miner`.
+  `STATE_MACHINES`, `TIMEOUTS`, `CACHE`, `PROCESSES`, `SSH`, `CONTRACT`,
+  `SSH_OPTIONS`, `switch_siblings`, `hosts`, `find_miner`.
 - `poll.py` / `gpu.py` — read-only fleet and GPU probes. `reconcile.py` compares
   configured AI workloads with live deployments (exit 2 when live state is
-  unknown).
+  unknown); `reconcile.py --contract` checks the configured broker registry and
+  resident/renderer namespaces against the local inventory files.
 - `miner-control` / `ai-control` — control entry points; broker/k8s/NSSM paths
   are config-driven. `ai-control` is read-only (status only).
 - `prl-revenue` / `xmr-revenue` — keyless earnings estimates using

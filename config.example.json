@@ -118,6 +118,11 @@
     "gpu_ttl_seconds": 20,
     "models_ttl_seconds": 300
   },
+  "contract": {
+    "inventory_dir": "",
+    "broker_values": "",
+    "default_namespace": ""
+  },
   "state_machines": {
     "miner": {
       "description": "Observed miner state and the policy for miner control actions.",

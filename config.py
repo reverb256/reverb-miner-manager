@@ -87,6 +87,11 @@ DEFAULT_CONFIG = {
         "gpu_ttl_seconds": 20,
         "models_ttl_seconds": 300,
     },
+    "contract": {
+        "inventory_dir": "",
+        "broker_values": "",
+        "default_namespace": "",
+    },
     "state_machines": state_mod.DEFAULT_STATE_MACHINES,
     "fleet": {},
     "gpu": {},
@@ -256,6 +261,11 @@ def _apply_legacy_host_overrides(config: dict) -> None:
     merge_rows(config["gpu"])
 
 
+def _validate_pause_mode(value, path: str, errors: list[str]) -> None:
+    if value not in (None, "", "pause", "stop"):
+        errors.append(f"{path}: must be 'pause' or 'stop'")
+
+
 def _normalize_fleet(fleet: dict, errors: list[str]) -> None:
     for host, spec in fleet.items():
         path = f"fleet.{host}"
@@ -265,6 +275,8 @@ def _normalize_fleet(fleet: dict, errors: list[str]) -> None:
         spec.setdefault("ssh", host)
         spec.setdefault("local", False)
         spec.setdefault("user", "")
+        if "pauseMode" in spec:
+            _validate_pause_mode(spec.get("pauseMode"), f"{path}.pauseMode", errors)
         miners = spec.get("miners")
         if not isinstance(miners, list):
             errors.append(f"{path}.miners: must be a list")
@@ -286,6 +298,8 @@ def _normalize_fleet(fleet: dict, errors: list[str]) -> None:
                 miner["unit"] = k8s.get("deploy") or f"{host}-{index + 1}"
             miner.setdefault("label", "")
             miner.setdefault("powerLimit", 0)
+            if "pauseMode" in miner:
+                _validate_pause_mode(miner.get("pauseMode"), f"{mpath}.pauseMode", errors)
             baseline = miner.setdefault("baseline", {"min": 0, "max": 0})
             if not isinstance(baseline, dict):
                 errors.append(f"{mpath}.baseline: must be an object with min and max")
@@ -348,8 +362,8 @@ def validate_config(config: dict) -> list[str]:
     version = config.get("version", VERSION)
     if version != VERSION:
         errors.append(f"version: expected {VERSION}, got {version!r}")
-    for section in ("defaults", "processes", "ssh", "timeouts", "cache", "fleet", "gpu",
-                    "ai_workloads", "k8s", "telemetry", "paths", "revenue", "mcp",
+    for section in ("defaults", "processes", "ssh", "timeouts", "cache", "contract", "fleet",
+                    "gpu", "ai_workloads", "k8s", "telemetry", "paths", "revenue", "mcp",
                     "state_machines"):
         if not isinstance(config.get(section), dict):
             errors.append(f"{section}: must be an object")
@@ -398,6 +412,11 @@ def validate_config(config: dict) -> list[str]:
         value = cache.get(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
             errors.append(f"cache.{key}: must be a positive number")
+
+    contract = config["contract"]
+    for key in ("inventory_dir", "broker_values", "default_namespace"):
+        if not isinstance(contract.get(key), str):
+            errors.append(f"contract.{key}: must be a string")
 
     state_mod.validate_state_machines(config["state_machines"], errors)
     _normalize_fleet(config["fleet"], errors)

@@ -64,6 +64,7 @@ import state as state_mod  # noqa: E402
 
 TIMEOUT_SECONDS = float(TIMEOUTS.get("http_seconds") or 3)
 SSH_TIMEOUT_SECONDS = float(TIMEOUTS.get("ssh_seconds") or 25)
+GPU_SSH_TIMEOUT_SECONDS = float(TIMEOUTS.get("gpu_ssh_seconds") or 30)
 
 
 _KEY_CFG = K8S.get("miner_api_key") or {}
@@ -178,27 +179,49 @@ def query_host_api_direct(config):
     return summaries or None
 
 
+def _powershell_command(script):
+    """Wrap a PowerShell script so the remote shell cannot expand its variables."""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"powershell -NoProfile -EncodedCommand {encoded}"
+
+
+def _windows_summary_expression(nssm, service, port, api_path):
+    """PowerShell expression for one miner summary with the host's API key.
+
+    peakminer accepts `X-API-Key`, not `Authorization: Bearer`. The key is
+    read from the service's own command line on the host; no `$` variables are
+    needed. The timeout is config-driven through `timeouts.http_seconds`.
+    """
+    timeout = max(1, int(round(TIMEOUT_SECONDS)))
+    quoted = str(nssm).replace("'", "''")
+    return (
+        "(Invoke-WebRequest -UseBasicParsing "
+        f"-TimeoutSec {timeout} -Headers @{{'X-API-Key' = "
+        f"[regex]::Match((& '{quoted}' get {service} AppParameters), "
+        "'--api-key\\s+(\\S+)').Groups[1].Value} "
+        f"-Uri 'http://127.0.0.1:{port}{api_path}').Content"
+    )
+
+
 def windows_summary_command(config, miner):
     """One ssh command that prints one miner summary with a port marker."""
     port = miner["port"]
     nssm = config.get("nssmPath")
     service = str(miner.get("unit") or "")
-    auth = "$h=@{}; "
-    if nssm and re.fullmatch(r"[A-Za-z0-9._-]+", service):
-        auth = (
-            f"$p=& '{nssm}' get {service} AppParameters; "
-            "$k=[regex]::Match($p,'--api-key\\s+(\\S+)').Groups[1].Value; "
-            "$h=@{}; if($k){$h['Authorization']='Bearer '+$k}; "
-        )
     api_path = _gpu_api_path(config)
+    if nssm and re.fullmatch(r"[A-Za-z0-9._-]+", service):
+        content = _windows_summary_expression(nssm, service, port, api_path)
+    else:
+        timeout = max(1, int(round(TIMEOUT_SECONDS)))
+        content = (
+            "(Invoke-WebRequest -UseBasicParsing "
+            f"-TimeoutSec {timeout} -Uri 'http://127.0.0.1:{port}{api_path}').Content"
+        )
     script = (
-        auth
-        + f"$c=(Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 -Headers $h "
-        + f"-Uri 'http://127.0.0.1:{port}{api_path}').Content; "
-        + f"Write-Output ('MINER {port} ' + ($c -replace '\\s+',' '))"
+        f"$c=({content}); "
+        f"Write-Output ('MINER {port} ' + ($c -replace '\\s+',' '))"
     )
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    return f"powershell -NoProfile -EncodedCommand {encoded}"
+    return _powershell_command(script)
 
 def normalize_cpu_summary(summary):
     """Map an SRBMiner CPU payload onto the xmrig-shaped fields the row reads.
@@ -1066,9 +1089,25 @@ def query_kryptex_rig(config):
     cpu_path = str(config.get("cpuApiPath") or "/2/summary")
 
     # The local-only reads over one ssh session. SRB_END and XMR_END separate
-    # the blocks: cmd/curl prints multi-line JSON, nvidia-smi follows as text.
+    # the blocks: the GPU read prints JSON, nvidia-smi follows as text. The GPU
+    # row reads peakminer, which answers 401 to a keyless curl, so use the same
+    # host-side API-key expression as the fleet read when NSSM metadata exists.
+    miners = config.get("miners") or []
+    gpu_unit = str((miners[0].get("unit") if miners else "") or "")
+    nssm = config.get("nssmPath")
+    if nssm and re.fullmatch(r"[A-Za-z0-9._-]+", gpu_unit):
+        gpu_script = (
+            f"$c=({_windows_summary_expression(nssm, gpu_unit, gpu_port, gpu_path)}); "
+            "Write-Output ($c -replace '\\s+',' ')"
+        )
+        gpu_read = _powershell_command(gpu_script)
+    else:
+        gpu_read = (
+            f"cmd /c 'curl.exe -s --max-time 3 "
+            f"http://127.0.0.1:{gpu_port}{gpu_path}'"
+        )
     commands = [
-        f"cmd /c 'curl.exe -s --max-time 3 http://127.0.0.1:{gpu_port}{gpu_path}'",
+        gpu_read,
         "echo SRB_END",
     ]
     if isinstance(cpu_port, int):
@@ -1094,7 +1133,7 @@ def query_kryptex_rig(config):
             ["ssh", *SSH_BASIC_OPTIONS, target, script],
             capture_output=True,
             text=True,
-            timeout=SSH_TIMEOUT_SECONDS,
+            timeout=GPU_SSH_TIMEOUT_SECONDS,
             check=False,
         )
         stdout = completed.stdout or ""

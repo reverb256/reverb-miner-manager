@@ -17,8 +17,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fleet import AI_WORKLOADS, FLEET, GPU_FLEET, K8S  # noqa: E402
+from fleet import AI_WORKLOADS, FLEET, GPU_FLEET, K8S, STATE_MACHINES  # noqa: E402
 from poll import query_k8s_deploy_state  # noqa: E402
+import state as state_mod  # noqa: E402
 
 
 def _ai_regex():
@@ -82,11 +83,15 @@ def reconcile() -> dict:
         "registryMissingLive": [],
         "gpuUnregistered": [],
         "retiredProbes": drift,
+        "state": "unknown",
     }
     if not live:
         result["error"] = (
             "kubectl could not read the configured namespaces; live state is unknown"
         )
+        result["state"] = state_mod.observe(STATE_MACHINES, "reconcile", {
+            "unavailable": True, "default": True,
+        })
         return result
     registered = {entry.get("deploy", wid) for wid, entry in AI_WORKLOADS.items()}
     result["registryMissingLive"] = sorted(registered - set(live))
@@ -99,6 +104,11 @@ def reconcile() -> dict:
         or result["gpuUnregistered"]
         or result["retiredProbes"]
     )
+    result["state"] = state_mod.observe(STATE_MACHINES, "reconcile", {
+        "drifted": not result["ok"],
+        "clean": result["ok"],
+        "default": True,
+    })
     return result
 
 

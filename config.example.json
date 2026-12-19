@@ -1,7 +1,300 @@
 {
   "version": 1,
   "defaults": {
-    "gpuApiPath": "/summary"
+    "gpuApiPath": "/summary",
+    "probeHost": "127.0.0.1",
+    "probeScheme": "http"
+  },
+  "processes": {
+    "markers": [
+      [
+        "peakminer",
+        "miner"
+      ],
+      [
+        "xmrig",
+        "miner"
+      ],
+      [
+        "srbminer",
+        "miner"
+      ],
+      [
+        "pearlhash",
+        "miner"
+      ],
+      [
+        "llama-server",
+        "llama.cpp"
+      ],
+      [
+        "llama-swap",
+        "llama.cpp"
+      ],
+      [
+        "llama",
+        "llama.cpp"
+      ],
+      [
+        "stabilitymatrix",
+        "ComfyUI"
+      ],
+      [
+        "/opt/conda",
+        "voice-models"
+      ],
+      [
+        "llmster",
+        "LM Studio"
+      ],
+      [
+        "lm studio",
+        "LM Studio"
+      ],
+      [
+        "ollama",
+        "ollama"
+      ],
+      [
+        "vesktop",
+        "desktop (vesktop)"
+      ],
+      [
+        "chromium",
+        "browser"
+      ],
+      [
+        "chrome",
+        "browser"
+      ],
+      [
+        "ffmpeg",
+        "transcode"
+      ]
+    ],
+    "skip": [
+      "dwm.exe",
+      "logonui",
+      "nvidia overlay",
+      "crossdeviceresume",
+      "nvcontainer",
+      "explorer.exe",
+      "searchhost",
+      "textinputhost",
+      "runtimebroker",
+      "shellexperiencehost",
+      "startmenuexperiencehost",
+      "widgets.exe",
+      "lockapp",
+      "msedgewebview2",
+      "phoneexperiencehost",
+      "tabtip",
+      "applicationframehost",
+      "systemsettings.exe",
+      "shellhost",
+      "steamwebhelper"
+    ]
+  },
+  "ssh": {
+    "connect_timeout": 6,
+    "server_alive_interval": 5,
+    "control_persist": 60,
+    "control_dir": ""
+  },
+  "timeouts": {
+    "http_seconds": 3,
+    "ssh_seconds": 25,
+    "gpu_ssh_seconds": 30,
+    "api_seconds": 8,
+    "kubectl_seconds": 30,
+    "gpu_kubectl_seconds": 8,
+    "k8s_probe_seconds": 2,
+    "mcp_seconds": 120,
+    "broker_cache_seconds": 600,
+    "poll_broker_cache_seconds": 30,
+    "audit_resume_grace_seconds": 120
+  },
+  "cache": {
+    "gpu_ttl_seconds": 20,
+    "models_ttl_seconds": 300
+  },
+  "state_machines": {
+    "miner": {
+      "description": "Observed miner state and the policy for miner control actions.",
+      "initial": "unknown",
+      "states": [
+        "unknown",
+        "mining",
+        "paused",
+        "offline",
+        "stopped"
+      ],
+      "transitions": {
+        "unknown": [
+          "mining",
+          "paused",
+          "offline",
+          "stopped"
+        ],
+        "mining": [
+          "paused",
+          "offline",
+          "stopped",
+          "unknown"
+        ],
+        "paused": [
+          "mining",
+          "offline",
+          "stopped",
+          "unknown"
+        ],
+        "offline": [
+          "mining",
+          "paused",
+          "stopped",
+          "unknown"
+        ],
+        "stopped": [
+          "mining",
+          "paused",
+          "unknown"
+        ]
+      },
+      "actions": {
+        "start": {
+          "from": [
+            "paused",
+            "offline",
+            "stopped",
+            "unknown"
+          ],
+          "to": "mining"
+        },
+        "resume": {
+          "from": [
+            "paused",
+            "stopped",
+            "unknown"
+          ],
+          "to": "mining"
+        },
+        "stop": {
+          "from": [
+            "mining",
+            "paused",
+            "offline"
+          ],
+          "to": "stopped"
+        },
+        "pause": {
+          "from": [
+            "mining",
+            "unknown"
+          ],
+          "to": "paused"
+        },
+        "evict": {
+          "from": [
+            "mining",
+            "paused",
+            "unknown"
+          ],
+          "to": "paused"
+        },
+        "restart": {
+          "from": [
+            "mining",
+            "paused",
+            "offline",
+            "stopped",
+            "unknown"
+          ],
+          "to": "mining"
+        }
+      },
+      "observe": {
+        "paused": "paused",
+        "online": "mining",
+        "reachable": "offline",
+        "default": "unknown"
+      }
+    },
+    "workload": {
+      "description": "Observed k3s Deployment state for miners and AI workloads.",
+      "initial": "unknown",
+      "states": [
+        "unknown",
+        "active",
+        "paused",
+        "inactive"
+      ],
+      "transitions": {
+        "unknown": [
+          "active",
+          "paused",
+          "inactive"
+        ],
+        "active": [
+          "paused",
+          "inactive",
+          "unknown"
+        ],
+        "paused": [
+          "active",
+          "inactive",
+          "unknown"
+        ],
+        "inactive": [
+          "active",
+          "paused",
+          "unknown"
+        ]
+      },
+      "observe": {
+        "paused": "paused",
+        "ready": "active",
+        "pending": "inactive",
+        "default": "unknown"
+      }
+    },
+    "reconcile": {
+      "description": "Read-only reconciliation verdict.",
+      "initial": "unknown",
+      "states": [
+        "unknown",
+        "clean",
+        "drifted",
+        "unavailable"
+      ],
+      "transitions": {
+        "unknown": [
+          "clean",
+          "drifted",
+          "unavailable"
+        ],
+        "unavailable": [
+          "clean",
+          "drifted",
+          "unknown"
+        ],
+        "drifted": [
+          "clean",
+          "unavailable",
+          "unknown"
+        ],
+        "clean": [
+          "drifted",
+          "unavailable",
+          "unknown"
+        ]
+      },
+      "observe": {
+        "unavailable": "unavailable",
+        "drifted": "drifted",
+        "clean": "clean",
+        "default": "unknown"
+      }
+    }
   },
   "fleet": {
     "local": {

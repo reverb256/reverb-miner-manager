@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import config as cfgmod  # noqa: E402
+import state as state_mod  # noqa: E402
 
 SERVER_NAME = "reverb-miner-manager"
 SERVER_VERSION = "1.0.0"
@@ -49,6 +50,11 @@ TOOLS = [
     {
         "name": "config_example",
         "description": "Return the documented config.example.json used by this install.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "state_machines",
+        "description": "Return configured state machines: states, transitions, observe rules, and actions.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -128,6 +134,11 @@ def _tool_config_example(loaded, *_):
     return json.loads(example.read_text(encoding="utf-8"))
 
 
+def _tool_state_machines(loaded, *_):
+    machines = loaded.get("state_machines") or {}
+    return {"names": sorted(machines), "machines": state_mod.describe_all(machines)}
+
+
 def _tool_fleet_status(loaded, fleet_mod, gpu_mod, poll_mod, reconcile_mod):
     return poll_mod.poll_fleet()
 
@@ -151,6 +162,12 @@ def _tool_miner_control(loaded, fleet_mod, gpu_mod, poll_mod, reconcile_mod, arg
         raise ToolError(
             "miner control is disabled; set mcp.allow_control=true in the config to enable it"
         )
+    if action in ("start", "stop", "pause", "resume", "evict", "restart"):
+        try:
+            state_mod.action_target(loaded.get("state_machines") or {}, "miner", action)
+        except state_mod.StateMachineError as exc:
+            raise ToolError(f"miner action {action!r} is not allowed by config: {exc}") from exc
+    timeout = float((loaded.get("timeouts") or {}).get("mcp_seconds") or DEFAULT_TIMEOUT)
     command = [
         sys.executable,
         str(ROOT / "miner-control"),
@@ -164,10 +181,10 @@ def _tool_miner_control(loaded, fleet_mod, gpu_mod, poll_mod, reconcile_mod, arg
         command.append(binary)
     try:
         completed = subprocess.run(
-            command, capture_output=True, text=True, timeout=DEFAULT_TIMEOUT, check=False,
+            command, capture_output=True, text=True, timeout=timeout, check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise ToolError(f"miner-control timed out after {DEFAULT_TIMEOUT}s") from exc
+        raise ToolError(f"miner-control timed out after {timeout:g}s") from exc
     except OSError as exc:
         raise ToolError(f"cannot run miner-control: {exc}") from exc
     output = (completed.stdout or "").strip()
@@ -191,6 +208,8 @@ def call_tool(name: str, arguments: dict | None) -> dict:
         return _tool_config_get(loaded)
     if name == "config_example":
         return _tool_config_example(loaded)
+    if name == "state_machines":
+        return _tool_state_machines(loaded)
     runtime = _load_runtime()
     if name == "fleet_status":
         return _tool_fleet_status(*runtime)

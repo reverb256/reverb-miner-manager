@@ -36,8 +36,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-TIMEOUT_SECONDS = 3
-SSH_TIMEOUT_SECONDS = 25
 HOST_NAME = socket.gethostname().split(".")[0]
 
 
@@ -58,9 +56,14 @@ def is_local(name, config):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fleet import (  # noqa: E402
-    FLEET, SSH_OPTIONS, AI_WORKLOADS, switch_siblings, K8S, TELEMETRY, PATHS, DEFAULTS,
+    FLEET, SSH_OPTIONS, SSH_BASIC_OPTIONS, AI_WORKLOADS, switch_siblings, K8S,
+    TELEMETRY, PATHS, DEFAULTS, STATE_MACHINES, TIMEOUTS,
 )
 import gpu  # noqa: E402
+import state as state_mod  # noqa: E402
+
+TIMEOUT_SECONDS = float(TIMEOUTS.get("http_seconds") or 3)
+SSH_TIMEOUT_SECONDS = float(TIMEOUTS.get("ssh_seconds") or 25)
 
 
 _KEY_CFG = K8S.get("miner_api_key") or {}
@@ -227,7 +230,7 @@ def normalize_cpu_summary(summary):
     return normalized
 
 
-API_TIMEOUT_SECONDS = 8
+API_TIMEOUT_SECONDS = float(TIMEOUTS.get("api_seconds") or 8)
 
 
 def api_request(config, method, path, body=None):
@@ -1084,17 +1087,11 @@ def query_kryptex_rig(config):
     xmrig = None
     power = 0.0
     utilization = None
-    # SSH options without ControlMaster: win-b's multi-command script
-    # (SRB + xmrig + nvidia-smi over one ssh session) breaks when run through
-    # a multiplexed ControlMaster connection from the shared fleet options.
-    _kryptex_ssh_opts = [
-        "-o", "BatchMode=yes",
-        "-o", "ConnectTimeout=6",
-        "-o", "ServerAliveInterval=5",
-    ]
+    # SSH options without ControlMaster: the legacy multi-command script can
+    # break when run through a multiplexed ControlMaster connection.
     try:
         completed = subprocess.run(
-            ["ssh", *_kryptex_ssh_opts, target, script],
+            ["ssh", *SSH_BASIC_OPTIONS, target, script],
             capture_output=True,
             text=True,
             timeout=SSH_TIMEOUT_SECONDS,
@@ -1285,7 +1282,7 @@ def kubectl_bin():
 # node placement) or the BROKER_AUDIT_URL env override. No node/IP is hardcoded.
 # Returns a list of audit entries (newest first), or [] on any failure.
 BROKER_AUDIT_URL = os.environ.get("BROKER_AUDIT_URL", "")
-BROKER_URL_CACHE_SECONDS = 30.0
+BROKER_URL_CACHE_SECONDS = float(TIMEOUTS.get("poll_broker_cache_seconds") or 30.0)
 _BROKER_URL_CACHE = {"url": None, "ts": 0.0}
 
 
@@ -1393,7 +1390,7 @@ AUDIT_TERMINAL_EVENTS = ("release", "force-release", "resume", "hold-expired")
 # real one, then showed both rows for the same pause (gamma, 2026-11-28).
 # 120 s is four watchdog sweeps: long enough for the producer, short enough
 # that a genuinely missing terminal is still visible as inferred.
-AUDIT_RESUME_GRACE_SECONDS = 120.0
+AUDIT_RESUME_GRACE_SECONDS = float(TIMEOUTS.get("audit_resume_grace_seconds") or 120.0)
 _AUDIT_LABELS = {
     "pause": "paused for inference",
     "hold": "held",
@@ -1703,13 +1700,12 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     )
     if paused:
         online = False
-        state = "paused"
-    elif online:
-        state = "mining"
-    elif reachable:
-        state = "offline"
-    else:
-        state = "unknown"
+    state = state_mod.observe(STATE_MACHINES, "miner", {
+        "paused": paused,
+        "online": online,
+        "reachable": reachable,
+        "default": True,
+    })
 
     # One peakminer instance drives one GPU, so the first entry is the one
     # this unit owns. Fall back to the summary's own totals when a build
@@ -1866,16 +1862,17 @@ def build_ai_rows(deploy_state, workloads=None):
         deploy = entry.get("deploy", workload_id)
         k8s_state = deploy_state.get(deploy) if isinstance(deploy_state, dict) else None
         if k8s_state is None:
-            desired, ready, state = None, None, "unknown"
+            desired, ready = None, None
+            state = state_mod.observe(STATE_MACHINES, "workload", {"default": True})
         else:
             desired = k8s_state.get("spec")
             ready = k8s_state.get("ready")
-            if desired == 0:
-                state = "paused"
-            elif (ready or 0) > 0:
-                state = "active"
-            else:
-                state = "inactive"
+            state = state_mod.observe(STATE_MACHINES, "workload", {
+                "paused": desired == 0,
+                "ready": (ready or 0) > 0,
+                "pending": desired is not None,
+                "default": True,
+            })
         counts[state] = counts.get(state, 0) + 1
         # vLLM profile label: read HQ_PROFILE/MODE env from the live
         # Deployment spec when the poller fetched it (deploy_state env

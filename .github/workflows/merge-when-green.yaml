@@ -1,8 +1,10 @@
 # merge-when-green — AI auto-merge for reverb-miner-manager.
 #
-# Why a workflow and not branch protection: the repo is private on the free
-# plan, so the branch-protection and rulesets APIs return 403. This gate is the
-# ONLY guard on main. Copied from reverb256/homelab-ops (2026-11-09); only the header values
+# Why a workflow and not branch protection: branch protection/rulesets are not
+# configured for this repo, so this gate is the ONLY guard on master. Runs on
+# GitHub-hosted ubuntu-latest because the repo is public; self-hosted runners
+# stay disabled for public repos (fork PRs must not reach homelab hardware).
+# Copied from reverb256/homelab-ops (2026-11-09); only the header values
 # (workflows list, runner, required checks, main CI) differ.
 #
 # THE GATE: AI auto-merge — checks must be green, no human approval required.
@@ -92,7 +94,7 @@ jobs:
        github.event.check_suite.head_repository.full_name == github.repository) ||
       (github.event_name == 'pull_request_review' &&
        github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: arc-omarchy-miners
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       # The ARC runner image ships curl and jq but not gh. Pinned, no sudo.

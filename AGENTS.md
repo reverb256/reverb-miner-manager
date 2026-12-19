@@ -56,9 +56,9 @@ configuration-driven; the repo ships no homelab inventory.
 
 - Tests are hermetic Python stdlib `unittest` cases in `tests/`; they must use
   `tests/fixtures/config.json` and never read a real user config or network.
-- CI runs on the repo's self-hosted runner (the repo runner). Do not run
-  full suites, Helm builds, or C# builds on an interactive workstation; run them
-  in CI or on a build host over SSH.
+- CI runs on GitHub-hosted `ubuntu-latest`; this repo is public, so never attach
+  a self-hosted runner to it. Do not run full suites, Helm builds, or C# builds
+  on an interactive workstation; run them in CI or on a build host over SSH.
 - `./run-gates.sh` is the self-contained local gate for CI/build hosts.
 - The Windows project targets `net10.0-windows` WPF. A Windows/.NET build host
   is required to compile/package it; static checks and JSON validation can run

@@ -59,13 +59,20 @@ Panel {
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
+  readonly property color accent: Commons.Color.accent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+
+  function alpha(color, amount) {
+    return Qt.rgba(color.r, color.g, color.b, amount)
+  }
 
   readonly property int tempWarnC: Number(setting("tempWarnC", 70))
   readonly property int tempAlarmC: Number(setting("tempAlarmC", 80))
 
-  readonly property string minerGlyph: ""
+  readonly property string minerGlyph: root.hostWidget && root.hostWidget.minerGlyph
+    ? String(root.hostWidget.minerGlyph)
+    : "\u{F08B7}"
 
   readonly property bool alarming: {
     if (!root.fleet) return false
@@ -246,6 +253,15 @@ Panel {
     if (root.holdCount > 0) text += "  ·  " + root.holdCount + " held"
     if (root.downCount > 0) text += "  ·  " + root.downCount + " down"
     return text
+  }
+
+  readonly property var statusChips: {
+    if (!root.fleet || !root.fleet.initialized) return []
+    var out = [{ text: root.okCount + " ok", tone: "accent" }]
+    if (root.pausedCount > 0) out.push({ text: root.pausedCount + " paused", tone: "paused" })
+    if (root.holdCount > 0) out.push({ text: root.holdCount + " held", tone: "urgent" })
+    if (root.downCount > 0) out.push({ text: root.downCount + " down", tone: "urgent" })
+    return out
   }
 
   readonly property string pollAgeText: {
@@ -580,6 +596,70 @@ Panel {
           width: parent.width
           spacing: Style.spacing.md
 
+        // ---- Panel header: same brand rail as the desktop card ---------
+        Item {
+          width: parent.width
+          implicitHeight: Math.max(panelBrand.implicitHeight, panelRefresh.implicitHeight)
+
+          Row {
+            id: panelBrand
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(10)
+
+            BorderSurface {
+              width: Style.space(32)
+              height: width
+              radius: Style.cornerRadius + Style.space(4)
+              color: root.alpha(root.accent, 0.16)
+              borderSpec: Border.flat(root.alpha(root.accent, 0.30), 1)
+
+              Text {
+                anchors.centerIn: parent
+                text: root.minerGlyph
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.iconLarge
+                textFormat: Text.PlainText
+              }
+            }
+
+            Text {
+              height: Style.space(32)
+              verticalAlignment: Text.AlignVCenter
+              text: "GPU FLEET"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              font.bold: true
+              font.letterSpacing: 0.9
+              textFormat: Text.PlainText
+            }
+          }
+
+          Button {
+            id: panelRefresh
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Refresh"
+            iconText: "\u{F0450}"
+            iconSpinning: !!root.fleet && root.fleet.refreshing
+            iconSize: Style.font.iconSmall
+            bordered: false
+            enabled: !!root.fleet && !root.fleet.refreshing
+            opacity: root.fleet && root.fleet.refreshing ? 0.8 : (enabled ? 1 : 0.5)
+            foreground: root.accent
+            accent: root.accent
+            background: root.alpha(root.accent, 0.10)
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            horizontalPadding: Style.space(9)
+            verticalPadding: Style.space(4)
+            tooltipText: "Refresh fleet"
+            onClicked: if (root.fleet) root.fleet.refresh()
+          }
+        }
+
         // ---- Is the fleet fine, and is this reading current -----------
         SummaryStrip {
           width: parent.width
@@ -587,6 +667,7 @@ Panel {
             ? Format.formatHashrate(root.fleet.totalHashrate)
             : "—"
           countsText: root.countsText
+          chips: root.statusChips
           powerText: root.powerText
           ageText: root.pollAgeText
           countsAlarming: root.downCount > 0 || root.holdCount > 0
@@ -631,25 +712,56 @@ Panel {
         // no miner drives (the two Navi cards on forge, sentry's). Unreliable
         // sensors are excluded upstream (Model.js gpuIssues). These are the
         // lines that must be read first, so they sit directly under the strip.
-        Column {
-          id: alertColumn
+        BorderSurface {
           visible: root.gpuAlerts.length > 0
           width: parent.width
-          spacing: Style.space(2)
+          radius: Style.cornerRadius + Style.space(4)
+          color: root.alpha(root.urgent, 0.08)
+          borderSpec: Border.flat(root.alpha(root.urgent, 0.25), 1)
+          implicitHeight: alertColumn.implicitHeight + Style.space(16)
 
-          Repeater {
-            model: root.gpuAlerts
+          Column {
+            id: alertColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(10)
+            spacing: Style.space(3)
 
-            Text {
-              required property var modelData
+            Repeater {
+              model: root.gpuAlerts
 
-              width: alertColumn.width
-              text: "!  " + String(modelData)
-              color: root.urgent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
+              Item {
+                required property var modelData
+
+                width: alertColumn.width
+                implicitHeight: alertText.implicitHeight
+
+                Rectangle {
+                  id: alertDot
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Style.space(5)
+                  height: width
+                  radius: width / 2
+                  color: root.urgent
+                }
+
+                Text {
+                  id: alertText
+                  anchors.left: alertDot.right
+                  anchors.leftMargin: Style.space(7)
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: String(modelData)
+                  color: root.urgent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                }
+              }
             }
           }
         }

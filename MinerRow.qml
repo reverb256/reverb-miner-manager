@@ -17,10 +17,10 @@ import "util/format.js" as Format
 // panel now pairs them (Model.matchGpu) and renders this one row.
 //
 // Fixed geometry: two text lines and a meter whose width does not move, so the
-// numbers sit in the same column on every row and every poll. Colour is the
-// theme's single signal colour (urgent) and is spent only on anomalies: a card
-// not mining, a card above its temperature alarm, a hashrate under three
-// quarters of its model's expected peak. Nominal readings stay dim.
+// numbers sit in the same column on every row and every poll. The theme's
+// accent marks active state; urgent is spent only on anomalies: a card not
+// mining, above its temperature alarm, or under three quarters of its model's
+// expected peak. Nominal readings stay quiet.
 //
 // Every colour comes from the theme. The previous version hardcoded a grey
 // surface and green/orange/red status colours, which fought every theme that
@@ -29,11 +29,12 @@ import "util/format.js" as Format
 // THE ROW SPEC. This file, AiRow.qml and components/WorkloadRow.qml are one
 // visual language, and these are its numbers — change one, change all three:
 //
-//   surface    alpha(foreground, live ? 0.05 : 0.02), Style.cornerRadius,
-//              a border only when the row is FLAGGED (heat, an unreachable
-//              host, a hold nobody owns, an unhealthy workload)
+//   surface    radius Style.cornerRadius + Style.space(3),
+//              alpha(foreground, live ? 0.045 : 0.022), a border only when
+//              the row is FLAGGED (heat, unreachable host, unowned hold)
 //   inset      Style.space(10) left and right, Style.spacing.lg top and bottom
-//   state      one one-word pill, Style.space(58) wide, caption, on the LEFT
+//   state      one one-word pill, Style.space(58) wide, caption, on the LEFT;
+//              accent for active, dim for paused, urgent for down/held
 //   identity   bodySmall bold; readings and detail caption, dim
 //   rhythm     Style.space(2) between a row's own lines, Style.spacing.md
 //              between rows in a section
@@ -52,6 +53,7 @@ Item {
   property var gpu: null
   property color foreground: Commons.Color.foreground
   property color urgent: Commons.Color.urgent
+  readonly property color accent: Commons.Color.accent
   property string fontFamily: Style.font.family
   property int tempWarnC: 70
   property int tempAlarmC: 80
@@ -135,7 +137,7 @@ Item {
   // mining and is not paused — or a host we cannot reach — is the failure.
   // A hold opened by another actor (borrow-art, game watch) is NOT a user
   // choice: it uses the urgent colour so a stranded hold stands out.
-  readonly property color stateColor: root.online ? root.foreground : (root.paused ? (root.pausedBy !== "" ? root.urgent : root.dim) : root.urgent)
+  readonly property color stateColor: root.online ? root.accent : (root.paused ? (root.pausedBy !== "" ? root.urgent : root.dim) : root.urgent)
   readonly property bool stateFlagged: !root.online && !root.paused
 
   // The pill already owns the state word. Repeating it in the meter column
@@ -301,14 +303,14 @@ Item {
 
   BorderSurface {
     anchors.fill: parent
-    radius: Style.cornerRadius
+    radius: Style.cornerRadius + Style.space(3)
     // Offline rows recede rather than disappear: a stopped miner is still a
     // fact about the fleet.
-    color: root.alpha(root.foreground, root.online ? 0.05 : 0.02)
+    color: root.alpha(root.foreground, root.online ? 0.045 : 0.022)
     // Heat and a hold owned by another actor are the two states that ask for
     // a decision. Everything else stays quiet, including a user's own pause.
     borderSpec: root.tempAlarming || (root.pausedBy !== "" && !root.online)
-      ? Border.flat(root.alpha(root.urgent, 0.35), 1)
+      ? Border.flat(root.alpha(root.urgent, 0.32), 1)
       : Border.none()
   }
 
@@ -337,10 +339,10 @@ Item {
         // column must not shift sideways when a miner pauses or drops.
         implicitWidth: Style.space(58)
         implicitHeight: statePillText.implicitHeight + Style.space(4)
-        radius: Style.cornerRadius
-        color: root.alpha(root.foreground, root.online ? 0.08 : 0.03)
+        radius: height / 2
+        color: root.alpha(root.stateColor, root.online ? 0.12 : (root.paused ? 0.08 : 0.12))
         borderSpec: root.stateFlagged
-          ? Border.flat(root.alpha(root.urgent, 0.4), 1)
+          ? Border.flat(root.alpha(root.urgent, 0.35), 1)
           : Border.none()
 
         Text {
@@ -422,13 +424,15 @@ Item {
           BorderSurface {
             id: box
             anchors.fill: parent
-            radius: Style.cornerRadius > 0 ? Math.round(root.controlBoxSize * 0.28) : 0
+            radius: Style.cornerRadius + Style.space(2)
             color: control.checked
-              ? Style.selectedFillFor(root.foreground, Commons.Color.accent)
-              : Style.normalFillFor(root.foreground, Commons.Color.accent)
+              ? root.alpha(root.accent, controlMouse.containsMouse ? 0.28 : 0.20)
+              : root.alpha(root.foreground, controlMouse.containsMouse ? 0.10 : 0.035)
             borderSpec: root.stopConfirm
-              ? Border.flat(root.alpha(root.urgent, 0.5), 1)
-              : Border.controlSpec(control.checked ? "selected" : "normal", root.foreground, Commons.Color.accent)
+              ? Border.flat(root.alpha(root.urgent, 0.75), 1)
+              : control.checked
+                ? Border.flat(root.alpha(root.accent, 0.62), 1)
+                : Border.flat(root.alpha(root.foreground, 0.22), 1)
             opacity: root.busy ? 0.55 : 1
 
             Behavior on color { ColorAnimation { duration: Style.duration(120) } }
@@ -438,17 +442,19 @@ Item {
               // The pending mark keeps the box honest while the helper runs:
               // the tick appears only once the poller confirms the new state.
               // "!" is the armed-to-stop state — a second click commits.
-              text: root.busy ? "…" : (root.stopConfirm ? "!" : (control.checked ? "\u{F012C}" : ""))
-              color: root.stopConfirm
-                ? root.urgent
-                : (control.checked ? Style.selectedStateColor(root.foreground, Commons.Color.accent) : root.dim)
+              text: root.busy ? "…" : (root.stopConfirm ? "!" : (control.checked ? "\u{F012C}" : "\u{F040A}"))
+              color: root.busy ? root.dim
+                : (root.stopConfirm ? root.urgent
+                  : (control.checked ? root.foreground : root.alpha(root.foreground, 0.62)))
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
+              font.bold: true
               textFormat: Text.PlainText
             }
           }
 
           MouseArea {
+            id: controlMouse
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
@@ -470,15 +476,17 @@ Item {
           BorderSurface {
             id: forceBox
             anchors.fill: parent
-            radius: Style.cornerRadius > 0 ? Math.round(root.controlBoxSize * 0.28) : 0
-            color: root.urgent
-            borderSpec: Border.flat(root.alpha(root.urgent, 0.6), 1)
+            radius: Style.cornerRadius + Style.space(2)
+            color: root.alpha(root.urgent, forceMouse.containsMouse ? 0.24 : 0.14)
+            borderSpec: Border.flat(root.alpha(root.urgent, 0.55), 1)
             opacity: root.busy ? 0.55 : 1
+
+            Behavior on color { ColorAnimation { duration: Style.duration(120) } }
 
             Text {
               anchors.centerIn: parent
               text: "\u{F0E47}"
-              color: root.foreground
+              color: root.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
               textFormat: Text.PlainText
@@ -514,17 +522,19 @@ Item {
           BorderSurface {
             id: evictBox
             anchors.fill: parent
-            radius: Style.cornerRadius > 0 ? Math.round(root.controlBoxSize * 0.28) : 0
-            color: Style.normalFillFor(root.foreground, Commons.Color.accent)
-            borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+            radius: Style.cornerRadius + Style.space(2)
+            color: root.alpha(root.foreground, evictMouse.containsMouse ? 0.11 : 0.035)
+            borderSpec: Border.flat(root.alpha(root.foreground, 0.22), 1)
             opacity: root.busy ? 0.55 : 1
+
+            Behavior on color { ColorAnimation { duration: Style.duration(120) } }
 
             Text {
               anchors.centerIn: parent
               text: "RAM"
-              color: root.dim
+              color: evictMouse.containsMouse ? root.foreground : root.dim
               font.family: root.fontFamily
-              font.pixelSize: Math.max(7, Math.round(root.controlBoxSize * 0.34))
+              font.pixelSize: Math.max(8, Math.round(Style.font.caption * 0.9))
               font.bold: true
               textFormat: Text.PlainText
             }
@@ -569,7 +579,7 @@ Item {
           width: Math.round(parent.width * 0.44)
           height: Math.max(Style.space(4), Math.round(Style.spacing.controlHeight * 0.14))
           radius: height / 2
-          color: Style.selectedFillFor(root.foreground, Commons.Color.accent)
+          color: root.alpha(root.foreground, 0.12)
         }
 
         Rectangle {
@@ -580,7 +590,7 @@ Item {
           // No baseline for the model (or no reading) -> an empty track, never
           // a full one: a full bar would read as "at expected".
           width: track.width * Math.max(0, root.facts.ratio)
-          color: root.lowHashrate ? root.urgent : root.foreground
+          color: root.lowHashrate ? root.urgent : root.accent
 
           Behavior on width {
             NumberAnimation { duration: 160; easing.type: Easing.OutCubic }

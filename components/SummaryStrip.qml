@@ -5,11 +5,11 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// The strip under the hero: the one line that answers "is the fleet fine right
-// now" — total hashrate, the miner counts, and how old the newest poll is.
-// Three fixed columns, so the numbers never shift sideways between polls.
-// Colour is reserved for the two readings that ask for a decision: a miner
-// that is not mining, and a poll that has gone stale.
+// The fleet hero card: the one place that answers "is the fleet fine right
+// now" — big total hashrate, the power draw and poll age as quiet stat
+// columns, and status chips for miner counts. This is the same hero used by
+// DesktopCard.qml; the panel list uses the same glass surface and tones so
+// the wallpaper card and the drop-down panel read as one system.
 Item {
   id: root
 
@@ -19,63 +19,90 @@ Item {
   property string ageText: ""
   property bool countsAlarming: false
   property bool ageAlarming: false
+  property var chips: []
   property color foreground: Commons.Color.foreground
   property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
 
   readonly property color dim: Qt.darker(foreground, 1.55)
+  readonly property color accent: Commons.Color.accent
+  readonly property color muted: Commons.Color.muted
+  // Compatibility fallback for callers that only pass countsText.
+  readonly property var fallbackChips: countsText !== ""
+    ? [{ text: countsText, tone: countsAlarming ? "urgent" : "accent" }]
+    : []
+  readonly property var shownChips: chips && chips.length > 0 ? chips : fallbackChips
 
-  readonly property var cells: [
-    { value: root.totalText, label: "FLEET", alarming: false },
-    { value: root.countsText, label: "MINERS", alarming: root.countsAlarming },
-    { value: root.powerText, label: "POWER", alarming: false },
-    { value: root.ageText, label: "POLL", alarming: root.ageAlarming },
-  ]
+  function alpha(color, amount) {
+    return Qt.rgba(color.r, color.g, color.b, amount)
+  }
 
   implicitHeight: surface.implicitHeight
 
   BorderSurface {
     id: surface
     anchors.fill: parent
-    radius: Style.cornerRadius
-    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
-    borderSpec: Border.none()
-    implicitHeight: grid.implicitHeight + Style.spacing.lg * 2
+    radius: Style.cornerRadius + Style.space(6)
+    color: root.alpha(root.foreground, 0.045)
+    borderSpec: Border.flat(root.alpha(root.foreground, 0.07), 1)
+    implicitHeight: heroColumn.implicitHeight + Style.space(22)
   }
 
-  Row {
-    id: grid
-
-    readonly property real cellWidth: Math.max(0, (width - spacing * 3) / 4)
-
+  Column {
+    id: heroColumn
     anchors.left: parent.left
     anchors.right: parent.right
-    anchors.verticalCenter: parent.verticalCenter
-    anchors.leftMargin: Style.space(10)
-    anchors.rightMargin: Style.space(10)
-    spacing: Style.spacing.md
+    anchors.top: parent.top
+    anchors.topMargin: Style.space(11)
+    anchors.leftMargin: Style.space(13)
+    anchors.rightMargin: Style.space(13)
+    spacing: Style.space(9)
 
-    Repeater {
-      model: root.cells
+    Item {
+      width: parent.width
+      implicitHeight: Math.max(hashColumn.implicitHeight, statsRow.implicitHeight)
 
-      Item {
-        required property var modelData
+      Column {
+        id: hashColumn
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(1)
 
-        // Not parent.width: a Repeater delegate's parent is null while it is
-        // being created, and the model array is rebuilt on every poll.
-        width: grid.cellWidth
-        implicitHeight: cell.implicitHeight
+        Text {
+          text: root.totalText !== "" ? root.totalText : "—"
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.display
+          font.bold: true
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          text: "FLEET HASHRATE"
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+          font.letterSpacing: 1.25
+          textFormat: Text.PlainText
+        }
+      }
+
+      Row {
+        id: statsRow
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(16)
 
         Column {
-          id: cell
-          anchors.left: parent.left
-          anchors.right: parent.right
+          width: Style.space(78)
           spacing: Style.space(1)
 
           Text {
             width: parent.width
-            text: String(modelData.value || "")
-            color: modelData.alarming ? root.urgent : root.foreground
+            horizontalAlignment: Text.AlignRight
+            text: root.powerText !== "" ? root.powerText : "—"
+            color: root.powerText !== "" && root.powerText !== "idle" ? root.foreground : root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             font.bold: true
@@ -85,16 +112,121 @@ Item {
 
           Text {
             width: parent.width
-            text: String(modelData.label || "")
+            horizontalAlignment: Text.AlignRight
+            text: "POWER"
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             font.bold: true
-            font.letterSpacing: 1.2
-            elide: Text.ElideRight
+            font.letterSpacing: 1.15
             textFormat: Text.PlainText
           }
         }
+
+        Column {
+          width: Style.space(78)
+          spacing: Style.space(1)
+
+          Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignRight
+            text: root.ageText !== "" ? root.ageText : "—"
+            color: root.ageAlarming ? root.urgent : root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignRight
+            text: "POLL"
+            color: root.ageAlarming ? root.urgent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            font.letterSpacing: 1.15
+            textFormat: Text.PlainText
+          }
+        }
+      }
+    }
+
+    Item {
+      width: parent.width
+      implicitHeight: Style.space(20)
+
+      Flow {
+        id: chipsFlow
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(6)
+
+        Repeater {
+          model: root.shownChips
+
+          BorderSurface {
+            id: chip
+            required property var modelData
+
+            readonly property color tone: modelData.tone === "accent"
+              ? root.accent
+              : (modelData.tone === "paused" ? root.muted : root.urgent)
+            readonly property color labelColor: modelData.tone === "paused"
+              ? root.dim
+              : (modelData.tone === "urgent" ? root.urgent : root.foreground)
+
+            width: chipContent.implicitWidth + Style.space(16)
+            height: Style.space(20)
+            radius: height / 2
+            color: root.alpha(tone, 0.12)
+            borderSpec: Border.none()
+
+            Row {
+              id: chipContent
+              anchors.centerIn: parent
+              spacing: Style.space(5)
+
+              Item {
+                width: Style.space(5)
+                height: Style.space(20)
+
+                Rectangle {
+                  anchors.centerIn: parent
+                  width: Style.space(5)
+                  height: width
+                  radius: width / 2
+                  color: chip.tone
+                }
+              }
+
+              Text {
+                height: Style.space(20)
+                verticalAlignment: Text.AlignVCenter
+                text: String(chip.modelData.text || "")
+                color: chip.labelColor
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                textFormat: Text.PlainText
+              }
+            }
+          }
+        }
+      }
+
+      Text {
+        visible: root.shownChips.length === 0
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        text: "waiting for first poll"
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        textFormat: Text.PlainText
       }
     }
   }

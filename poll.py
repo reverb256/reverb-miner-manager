@@ -23,6 +23,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import ssl
@@ -358,7 +359,10 @@ def query_host_over_ssh(config):
     no matter what the firewall says — the summary has to be fetched on the host
     itself. One connection per host keeps sshd's MaxStartups from throttling us.
 
-    Returns {port: summary-or-None}, or {} when the host cannot be reached.
+    Linux hosts use the cluster miner API key (MINER_API_KEY or the configured
+    k8s Secret) with `X-API-Key`. The script goes over ssh stdin so the key is
+    never part of the ssh or remote-shell command line. Returns
+    {port: summary-or-None}, or {} when the host cannot be reached.
     """
     ports = [miner["port"] for miner in config["miners"]]
     if not ports or not shutil.which("ssh"):
@@ -374,16 +378,20 @@ def query_host_over_ssh(config):
             windows_summary_command(config, miner) for miner in config["miners"]
         )
     else:
+        key = MINER_API_KEY or _k8s_miner_api_key()
+        headers = f" -H {shlex.quote('X-API-Key: ' + key)}" if key else ""
         script = "; ".join(
             f'printf "MINER %s %s\\n" {port} '
-            f'"$(curl -s --max-time 3 http://127.0.0.1:{port}{api_path} | tr -d "\\n\")"'
+            f'"$(curl -s --max-time 3{headers} http://127.0.0.1:{port}{api_path} | tr -d "\\n\")"'
             for port in ports
         )
 
     target = config.get("ssh") or f"{config['user']}@{config['ip']}"
     try:
         completed = subprocess.run(
-            ["ssh", *SSH_OPTIONS, "-o", "ControlMaster=no", "-o", "ControlPath=none", target, script],
+            ["ssh", *SSH_OPTIONS, "-o", "ControlMaster=no", "-o", "ControlPath=none",
+             target, script if is_windows else "sh -s"],
+            input=None if is_windows else script,
             capture_output=True,
             text=True,
             timeout=SSH_TIMEOUT_SECONDS,

@@ -114,6 +114,36 @@ class LocalMinerAuth(unittest.TestCase):
             self.assertEqual(self.poll.query_miner("127.0.0.1", 21554), {"gpus": []})
         self.assertEqual(seen[0].get("x-api-key"), "from-secret")
 
+    def test_linux_ssh_probe_sends_api_key_over_stdin(self):
+        completed = mock.Mock(
+            returncode=0,
+            stdout='MINER 21551 {"hashrate": 5e13, "gpus": [{"id": 0, "hashrate": 5e13}]}\n',
+        )
+        config = {"ssh": "nexus", "user": "operator", "miners": [{"port": 21551}]}
+        with mock.patch.object(self.poll.shutil, "which", return_value="/usr/bin/ssh"), \
+                mock.patch.object(self.poll, "_k8s_miner_api_key", return_value="from-secret"), \
+                mock.patch.object(self.poll.subprocess, "run", return_value=completed) as run:
+            result = self.poll.query_host_over_ssh(config)
+        self.assertEqual(result[21551]["hashrate"], 5e13)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[-1], "sh -s")
+        self.assertNotIn("from-secret", " ".join(argv))
+        script = run.call_args.kwargs["input"]
+        self.assertIn("X-API-Key: from-secret", script)
+        self.assertIn("http://127.0.0.1:21551/summary", script)
+
+    def test_linux_ssh_probe_without_key_omits_header(self):
+        completed = mock.Mock(
+            returncode=0,
+            stdout='MINER 21551 {"hashrate": 1, "gpus": []}\n',
+        )
+        config = {"ssh": "nexus", "user": "operator", "miners": [{"port": 21551}]}
+        with mock.patch.object(self.poll.shutil, "which", return_value="/usr/bin/ssh"), \
+                mock.patch.object(self.poll, "_k8s_miner_api_key", return_value=""), \
+                mock.patch.object(self.poll.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(self.poll.query_host_over_ssh(config)[21551]["hashrate"], 1)
+        self.assertNotIn("X-API-Key", run.call_args.kwargs["input"])
+
     def test_query_miner_falls_back_to_unauthenticated(self):
         seen = []
 

@@ -102,6 +102,10 @@ def _run(argv, timeout):
         )
     except FileNotFoundError:
         return 127, "", f"{argv[0]}: command not found"
+    except subprocess.TimeoutExpired:
+        # One slow ssh/kubectl call must become a failed row, not an uncaught
+        # exception that blanks the whole AI fleet payload.
+        return 124, "", f"{argv[0]}: timeout after {timeout}s"
     return completed.returncode, completed.stdout, completed.stderr
 
 

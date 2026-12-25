@@ -9,8 +9,10 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "config.json"
@@ -108,6 +110,46 @@ class Collector(unittest.TestCase):
         self.assertFalse(payload["router"]["ok"])
         self.assertEqual(payload["lanes"], [])
         self.assertIn("router", payload)
+
+
+class TimeoutHandling(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_ai_fleet()
+
+    def test_run_timeout_returns_error_tuple(self):
+        with mock.patch.object(
+            self.mod.subprocess, "run",
+            side_effect=subprocess.TimeoutExpired(["ssh", "host", "true"], 5),
+        ):
+            code, out, err = self.mod._run(["ssh", "host", "true"], 5)
+        self.assertEqual(code, 124)
+        self.assertEqual(out, "")
+        self.assertIn("timeout", err.lower())
+
+    def test_remote_gpu_timeout_is_a_failed_row_not_a_crash(self):
+        with mock.patch.object(
+            self.mod.subprocess, "run",
+            side_effect=subprocess.TimeoutExpired(["ssh", "alpha", "nvidia-smi"], 5),
+        ):
+            result = self.mod.collect_gpus({"alpha": {"local": False, "ssh": "alpha"}})
+        self.assertFalse(result["ok"])
+        self.assertEqual(len(result["hosts"]), 1)
+        self.assertEqual(result["hosts"][0]["host"], "alpha")
+        self.assertFalse(result["hosts"][0]["ok"])
+        self.assertIn("timeout", result["hosts"][0]["error"].lower())
+
+    def test_collect_ai_fleet_survives_unreachable_gpu_host(self):
+        with mock.patch.object(
+            self.mod.subprocess, "run",
+            side_effect=subprocess.TimeoutExpired(["ssh", "alpha", "nvidia-smi"], 5),
+        ):
+            payload = self.mod.collect_ai_fleet({
+                "routerUrls": [], "namespaces": [], "modelDirs": [],
+                "hosts": {"alpha": {"local": False, "ssh": "alpha"}},
+            })
+        self.assertTrue(payload["initialized"])
+        self.assertFalse(payload["gpus"]["ok"])
+        self.assertEqual(payload["gpus"]["hosts"][0]["host"], "alpha")
 
 
 class McpSurface(unittest.TestCase):

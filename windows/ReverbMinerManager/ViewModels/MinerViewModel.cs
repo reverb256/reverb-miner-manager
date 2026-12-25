@@ -284,7 +284,8 @@ namespace ReverbMinerManager.ViewModels
                 ? await _nssmService.GetGpuServiceStatusAsync()
                 : await _nssmService.GetCpuServiceStatusAsync();
             _serviceStatus = status;
-            _isRunning = status.Status == "Running" || status.Status == "Paused";
+            _isRunning = status.Status == "Running" || status.Status == "Paused"
+                || (_data.Hashrate?.Min1 ?? 0) > 0;
 
             OnPropertyChanged(nameof(Data));
             OnPropertyChanged(nameof(ApiResult));

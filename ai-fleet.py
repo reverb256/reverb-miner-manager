@@ -96,9 +96,12 @@ def _get_text(url, timeout=HTTP_SECONDS):
 
 
 def _run(argv, timeout):
-    completed = subprocess.run(
-        argv, capture_output=True, timeout=timeout, text=True, errors="replace"
-    )
+    try:
+        completed = subprocess.run(
+            argv, capture_output=True, timeout=timeout, text=True, errors="replace"
+        )
+    except FileNotFoundError:
+        return 127, "", f"{argv[0]}: command not found"
     return completed.returncode, completed.stdout, completed.stderr
 
 

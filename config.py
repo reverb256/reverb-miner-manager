@@ -104,6 +104,7 @@ DEFAULT_CONFIG = {
     "fleet": {},
     "gpu": {},
     "ai_workloads": {},
+    "ai_fleet": {},
     "k8s": {
         "namespace": "",
         "namespaces": [],
@@ -346,6 +347,18 @@ def _normalize_gpu(gpu: dict, errors: list[str]) -> None:
                 errors.append(f"{path}.workloads[{index}].name: required")
 
 
+def _normalize_ai_fleet(ai: dict, errors: list[str]) -> None:
+    """ai_fleet is optional data: router URLs, namespaces, model directories.
+
+    Everything is a list of strings; an empty section means the AI fleet
+    collectors degrade on their own. The GPU host list is reused from fleet,
+    so nothing private is duplicated here."""
+    for key in ("routerUrls", "namespaces", "modelDirs"):
+        value = ai.get(key, [])
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            errors.append(f"ai_fleet.{key}: must be a list of strings")
+
+
 def _normalize_ai(workloads: dict, namespace: str, errors: list[str]) -> None:
     for workload_id, entry in workloads.items():
         path = f"ai_workloads.{workload_id}"
@@ -371,8 +384,8 @@ def validate_config(config: dict) -> list[str]:
     if version != VERSION:
         errors.append(f"version: expected {VERSION}, got {version!r}")
     for section in ("defaults", "processes", "ssh", "timeouts", "cache", "contract", "swap",
-                    "fleet", "gpu", "ai_workloads", "k8s", "telemetry", "paths", "revenue",
-                    "mcp", "state_machines"):
+                    "fleet", "gpu", "ai_workloads", "ai_fleet", "k8s", "telemetry", "paths",
+                    "revenue", "mcp", "state_machines"):
         if not isinstance(config.get(section), dict):
             errors.append(f"{section}: must be an object")
     if errors:
@@ -443,6 +456,7 @@ def validate_config(config: dict) -> list[str]:
     state_mod.validate_state_machines(config["state_machines"], errors)
     _normalize_fleet(config["fleet"], errors)
     _normalize_gpu(config["gpu"], errors)
+    _normalize_ai_fleet(config["ai_fleet"], errors)
     k8s = config["k8s"]
     namespace = str(k8s.get("namespace") or "")
     _normalize_ai(config["ai_workloads"], namespace, errors)

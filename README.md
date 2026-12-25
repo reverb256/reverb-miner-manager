@@ -12,11 +12,12 @@ existing installs and pins keep working.
 ## What's here
 
 - **Omarchy plugin** (repo root): `manifest.json`, `BarWidget.qml`, `Panel.qml`,
-  `poll.py`, `gpu.py`, `miner-control`, `ai-control`, `reconcile.py`,
+  `poll.py`, `gpu.py`, `miner-control`, `ai-control`, `ai-fleet.py`, `reconcile.py`,
   `swap.py`, `reverb-miner-swap`, `prl-revenue`, `xmr-revenue`.
 - **Config tooling**: `reverb-miner-config` and `config.example.json`.
 - **MCP**: `reverb-miner-mcp` (Python stdio + optional HTTP JSON-RPC server) and
-  `mcp.example.json` for MCP clients.
+  `mcp.example.json` for MCP clients. AI fleet state is exposed read-only as
+  `ai_fleet_status` (router health, per-lane concurrency, in-flight seats).
 - **Windows manager**: `windows/ReverbMinerManager/` (WPF, .NET 10, win-x64).
 
 ## Quick start

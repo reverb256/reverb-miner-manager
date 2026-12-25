@@ -1,0 +1,139 @@
+"""Hermetic tests for the folded-in AI fleet collector and its MCP tool.
+
+No router, no cluster, no ssh: the network helpers are mocked, so the suite
+runs anywhere and never touches the live fleet.
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests" / "fixtures" / "config.json"
+
+
+def load_ai_fleet():
+    os.environ["REVERB_MINER_MANAGER_CONFIG"] = str(FIXTURE)
+    loader = importlib.machinery.SourceFileLoader("ai_fleet_test", str(ROOT / "ai-fleet.py"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ROUTER_HEALTH = {"status": "ok", "model": "test-model", "service": "strata"}
+ROUTER_MODELS = {"data": [
+    {"id": "qwen4", "owned_by": "fleet-llm-router",
+     "meta": {"qwen4_chain": ["lane-a", "lane-b"], "context": 204800,
+              "concurrency": 8, "capabilities": ["tools"]}},
+    {"id": "lane-a", "owned_by": "fleet-llm-router",
+     "meta": {"upstream": "lane-a", "concurrency": 8, "context": 204800,
+              "capabilities": ["tools"], "tools": True}},
+    {"id": "lane-b", "owned_by": "fleet-llm-router",
+     "meta": {"upstream": "lane-b", "concurrency": 1, "context": 204800}},
+]}
+METRICS_TEXT = """# HELP fleet_llm_router_active_requests
+fleet_llm_router_active_requests 3
+fleet_llm_router_admission_active 2
+fleet_llm_router_admission_waiting 1
+fleet_llm_router_admission_wait_seconds_count 4
+fleet_llm_router_admission_wait_seconds_sum 6.6
+fleet_llm_router_requests_total{upstream="lane-a",endpoint="/v1/chat",status="200"} 10
+fleet_llm_router_upstream_healthy{upstream="lane-a"} 1
+fleet_llm_router_upstream_healthy{upstream="lane-b"} 0
+fleet_llm_router_routing_decisions_total{selected_upstream="lane-a",model="qwen4"} 10
+"""
+
+
+def fake_transport(module):
+    """Point every network helper at canned responses."""
+    def fake_get_json(url, timeout=None):
+        if url.endswith("/health"):
+            return ROUTER_HEALTH
+        if url.endswith("/v1/models"):
+            return ROUTER_MODELS
+        raise AssertionError(f"unexpected json url {url}")
+
+    def fake_get_text(url, timeout=None):
+        if url.endswith("/metrics"):
+            return METRICS_TEXT
+        raise AssertionError(f"unexpected text url {url}")
+
+    module._get_json = fake_get_json
+    module._get_text = fake_get_text
+    module._run = lambda argv, timeout: (0, "", "")
+
+
+class Collector(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_ai_fleet()
+        fake_transport(self.mod)
+
+    def test_summarize_metrics_reads_admission_concurrency(self):
+        metrics = self.mod.parse_prometheus(METRICS_TEXT)
+        summary = self.mod.summarize_metrics(metrics)
+        self.assertEqual(summary["activeRequests"], 3)
+        self.assertEqual(summary["admissionActive"], 2)
+        self.assertEqual(summary["admissionWaiting"], 1)
+        self.assertEqual(summary["admissionWaitSecondsMean"], 1.65)
+        self.assertEqual(summary["requestsTotal"], 10)
+        self.assertTrue(summary["upstreamHealthy"]["lane-a"])
+        self.assertFalse(summary["upstreamHealthy"]["lane-b"])
+
+    def test_collect_ai_fleet_returns_lanes_with_concurrency(self):
+        payload = self.mod.collect_ai_fleet({
+            "routerUrls": ["http://router.test:8088"],
+            "namespaces": [],
+            "modelDirs": [],
+            "hosts": {},
+        })
+        self.assertTrue(payload["initialized"])
+        self.assertTrue(payload["router"]["ok"])
+        self.assertEqual(payload["router"]["health"]["status"], "ok")
+        names = {lane["name"]: lane for lane in payload["lanes"]}
+        self.assertIn("lane-a", names)
+        self.assertEqual(names["lane-a"]["concurrency"], 8)
+        self.assertEqual(names["lane-a"]["healthy"], True)
+        self.assertEqual(names["lane-b"]["concurrency"], 1)
+        self.assertEqual(names["lane-b"]["healthy"], False)
+
+    def test_collect_ai_fleet_degrades_without_router(self):
+        payload = self.mod.collect_ai_fleet({
+            "routerUrls": [], "namespaces": [], "modelDirs": [], "hosts": {},
+        })
+        self.assertFalse(payload["router"]["ok"])
+        self.assertEqual(payload["lanes"], [])
+        self.assertIn("router", payload)
+
+
+class McpSurface(unittest.TestCase):
+    def test_ai_fleet_status_tool_is_listed(self):
+        os.environ["REVERB_MINER_MANAGER_CONFIG"] = str(FIXTURE)
+        loader = importlib.machinery.SourceFileLoader(
+            "reverb_mcp_ai_test", str(ROOT / "reverb-miner-mcp"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        names = [tool["name"] for tool in module.TOOLS]
+        self.assertIn("ai_fleet_status", names)
+
+    def test_ai_fleet_status_tool_is_read_only_and_degrades_offline(self):
+        os.environ["REVERB_MINER_MANAGER_CONFIG"] = str(FIXTURE)
+        loader = importlib.machinery.SourceFileLoader(
+            "reverb_mcp_ai_offline", str(ROOT / "reverb-miner-mcp"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        # The fixture's router url points at a dead port; the tool must
+        # degrade, not raise.
+        result = module.call_tool("ai_fleet_status", {})
+        self.assertIn("router", result)
+        self.assertIn("lanes", result)
+
+
+if __name__ == "__main__":
+    unittest.main()

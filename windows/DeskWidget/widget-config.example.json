@@ -1,0 +1,13 @@
+{
+  "pollSeconds": 10,
+  "corner": "BottomRight",
+  "opacity": 0.92,
+  "clickThrough": true,
+  "routerUrl": "",
+  "inferencePorts": [],
+  "inferenceHosts": [],
+  "gpuApiPath": "/summary",
+  "fleet": [
+    { "name": "local-gpu", "host": "localhost", "port": 4069, "gpu": "GPU", "apiToken": "", "local": true }
+  ]
+}

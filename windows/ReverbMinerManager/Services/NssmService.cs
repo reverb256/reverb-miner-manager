@@ -65,6 +65,11 @@ namespace ReverbMinerManager.Services
 
         private async Task<ServiceStatus> GetServiceStatusAsync(string serviceName)
         {
+            // An empty service name means no miner service is configured for
+            // this role. Without this guard `sc query` (no args) lists every
+            // service, finds a RUNNING one, and the card falsely shows Running.
+            if (string.IsNullOrWhiteSpace(serviceName))
+                return new ServiceStatus { Exists = false, Status = "NotConfigured" };
             try
             {
                 // Check if service exists via sc query

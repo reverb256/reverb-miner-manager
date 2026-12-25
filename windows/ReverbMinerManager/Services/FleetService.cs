@@ -74,10 +74,15 @@ namespace ReverbMinerManager.Services
                 try
                 {
                     using var request = new HttpRequestMessage(HttpMethod.Get, host.ApiUrl);
-                    if (!string.IsNullOrWhiteSpace(host.ApiToken))
+                    // Fleet rows that ship a blank per-host token fall back to the
+                    // global GPU token (peakminer wants X-API-Key; Bearer kept for xmrig).
+                    var token = !string.IsNullOrWhiteSpace(host.ApiToken)
+                        ? host.ApiToken
+                        : AppSettings.Current.GpuApiToken;
+                    if (!string.IsNullOrWhiteSpace(token))
                     {
-                        request.Headers.TryAddWithoutValidation("X-API-Key", host.ApiToken);
-                        request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + host.ApiToken);
+                        request.Headers.TryAddWithoutValidation("X-API-Key", token);
+                        request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
                     }
                     using var response = await _httpClient.SendAsync(request);
                     if (response.IsSuccessStatusCode)

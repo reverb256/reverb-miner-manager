@@ -675,5 +675,98 @@ Item {
   function formatPower(value) { return Format.formatPower(value) }
   function formatAgo(timestamp) { return Format.formatAgo(timestamp) }
 
-  Component.onCompleted: refresh()
+  // ------------------------------------------------------------------ ai fleet
+  // The AI inference fleet, folded in from the ai-infra plugin: router health,
+  // per-lane concurrency, in-flight seats, and GPU host readings. One process,
+  // one poll, one card — the ai-infra bar widget and desktop card are gone.
+  // Everything the collector needs comes from config (ai_fleet + fleet + k8s).
+
+  property var aiFleet: ({})
+  property bool aiFleetInitialized: false
+  property string aiFleetError: ""
+  property int aiFleetUpdatedAt: 0
+  property bool aiFleetPollInFlight: false
+
+  readonly property var aiRouter: aiFleet.router || ({})
+  readonly property var aiLanes: aiFleet.lanes || []
+  readonly property var aiMetrics: aiRouter.metrics || ({})
+  readonly property int aiActiveRequests: Number(aiMetrics.activeRequests || 0)
+  readonly property int aiAdmissionActive: Number(aiMetrics.admissionActive || 0)
+  readonly property int aiAdmissionWaiting: Number(aiMetrics.admissionWaiting || 0)
+  readonly property int aiLanesOnline: {
+    var n = 0
+    for (var i = 0; i < aiLanes.length; i++) if (aiLanes[i].healthy === true) n++
+    return n
+  }
+
+  function refreshAiFleet() {
+    root.aiFleetPollInFlight = true
+    aiFleetWatchdog.restart()
+    aiFleetProcess.running = true
+  }
+
+  function applyAiFleet(text) {
+    root.aiFleetPollInFlight = false
+    aiFleetWatchdog.stop()
+    root.aiFleetInitialized = true
+    root.aiFleetError = ""
+    try {
+      var parsed = JSON.parse(String(text))
+      root.aiFleet = parsed
+      root.aiFleetUpdatedAt = Date.now()
+      if (parsed.error) {
+        root.aiFleetError = String(parsed.error)
+        console.warn("miners: ai fleet collector failed:", root.aiFleetError)
+      }
+    } catch (error) {
+      root.aiFleetError = "ai fleet: " + error
+      console.warn("miners: ai fleet parse failed:", root.aiFleetError)
+    }
+  }
+
+  Process {
+    id: aiFleetProcess
+    running: false
+    command: ["python3", pluginDir + "/ai-fleet.py"]
+    stdout: StdioCollector { id: aiFleetStdout; waitForEnd: true }
+    stderr: StdioCollector { id: aiFleetStderr; waitForEnd: true }
+
+    onExited: function(exitCode) {
+      root.aiFleetPollInFlight = false
+      aiFleetWatchdog.stop()
+      if (exitCode === 0) {
+        root.applyAiFleet(aiFleetStdout.text)
+        return
+      }
+      root.aiFleetInitialized = true
+      var detail = String(aiFleetStderr.text || "").replace(/\s+/g, " ").trim()
+      root.aiFleetError = detail !== "" ? detail : "ai-fleet exited with code " + exitCode
+      console.warn("miners: ai fleet fetch failed:", root.aiFleetError)
+    }
+  }
+
+  // Watchdog: the collector can hang on an unreachable host; never leave the
+  // in-flight flag stuck.
+  Timer {
+    id: aiFleetWatchdog
+    interval: 120000
+    repeat: false
+    onTriggered: root.aiFleetPollInFlight = false
+  }
+
+  Timer {
+    id: aiFleetTimer
+    interval: 30000
+    running: true
+    repeat: true
+    onTriggered: {
+      if (root.aiFleetPollInFlight) return
+      root.refreshAiFleet()
+    }
+  }
+
+  Component.onCompleted: {
+    refresh()
+    refreshAiFleet()
+  }
 }

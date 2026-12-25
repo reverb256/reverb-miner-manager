@@ -27,8 +27,14 @@
           "unit": "peakminer-1000",
           "label": "GPU 1000",
           "powerLimit": 100,
-          "baseline": {"min": 10, "max": 20},
-          "k8s": {"ns": "mining", "deploy": "peakminer-1000"}
+          "baseline": {
+            "min": 10,
+            "max": 20
+          },
+          "k8s": {
+            "ns": "mining",
+            "deploy": "peakminer-1000"
+          }
         }
       ]
     },
@@ -43,8 +49,14 @@
           "unit": "peakminer-beta-2000",
           "label": "GPU 2000",
           "powerLimit": 120,
-          "baseline": {"min": 10, "max": 20},
-          "k8s": {"ns": "mining", "deploy": "peakminer-beta-2000"}
+          "baseline": {
+            "min": 10,
+            "max": 20
+          },
+          "k8s": {
+            "ns": "mining",
+            "deploy": "peakminer-beta-2000"
+          }
         }
       ]
     },
@@ -61,7 +73,10 @@
           "unit": "miner-svc",
           "label": "Legacy",
           "powerLimit": 80,
-          "baseline": {"min": 1, "max": 2}
+          "baseline": {
+            "min": 1,
+            "max": 2
+          }
         }
       ]
     }
@@ -74,8 +89,18 @@
       "cpuPower": true,
       "models": [],
       "workloads": [
-        {"type": "llama_swap", "name": "llama-alpha", "port": 21590, "kind": "llm"},
-        {"type": "vllm", "name": "vllm-alpha", "port": 8000, "kind": "llm"}
+        {
+          "type": "llama_swap",
+          "name": "llama-alpha",
+          "port": 21590,
+          "kind": "llm"
+        },
+        {
+          "type": "vllm",
+          "name": "vllm-alpha",
+          "port": 8000,
+          "kind": "llm"
+        }
       ]
     },
     "beta": {
@@ -95,7 +120,10 @@
       "gpu": "RTX 1000",
       "label": "Llama Alpha",
       "kind": "llm",
-      "probe": {"host": "alpha", "name": "llama-alpha"}
+      "probe": {
+        "host": "alpha",
+        "name": "llama-alpha"
+      }
     },
     "vllm-alpha-1000": {
       "deploy": "vllm-alpha-1000",
@@ -104,7 +132,10 @@
       "gpu": "RTX 1000",
       "label": "vLLM Alpha",
       "kind": "llm",
-      "probe": {"host": "alpha", "name": "vllm-alpha"}
+      "probe": {
+        "host": "alpha",
+        "name": "vllm-alpha"
+      }
     },
     "variant-a": {
       "deploy": "variant-a",
@@ -125,11 +156,26 @@
       "switchGroup": "ab"
     }
   },
+  "ai_fleet": {
+    "routerUrls": [
+      "http://127.0.0.1:1/unused"
+    ],
+    "namespaces": [],
+    "modelDirs": []
+  },
   "k8s": {
     "namespace": "mining",
-    "namespaces": ["mining", "inference"],
-    "gpu_namespaces": ["mining", "inference"],
-    "env_deployments": ["vllm-alpha-1000"],
+    "namespaces": [
+      "mining",
+      "inference"
+    ],
+    "gpu_namespaces": [
+      "mining",
+      "inference"
+    ],
+    "env_deployments": [
+      "vllm-alpha-1000"
+    ],
     "workload_name_regex": "^(llama-|vllm-|variant-|peakminer-)",
     "ai_workload_regex": "^(llama-|vllm-|variant-)",
     "kubeconfig": "~/.kube/config",
@@ -154,7 +200,11 @@
     "query_url": "",
     "fresh_seconds": 240,
     "verify_tls": false,
-    "metrics": ["miner_up", "miner_hashrate_hs", "miner_power_watts"]
+    "metrics": [
+      "miner_up",
+      "miner_hashrate_hs",
+      "miner_power_watts"
+    ]
   },
   "paths": {
     "cache_dir": "",
@@ -168,6 +218,9 @@
   "mcp": {
     "enabled": true,
     "allow_control": false,
-    "http": {"host": "127.0.0.1", "port": 8765}
+    "http": {
+      "host": "127.0.0.1",
+      "port": 8765
+    }
   }
 }

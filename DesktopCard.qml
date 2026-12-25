@@ -136,6 +136,28 @@ Item {
     return parts.join("  ·  ")
   }
 
+  // Router + lane concurrency line: the folded-in ai-infra data. Empty until
+  // the first ai-fleet poll lands; never shows a stale number as current.
+  readonly property string aiFleetText: {
+    var f = root.fleet ? root.fleet.aiFleet : null
+    if (!f || !f.router) return ""
+    var r = f.router
+    var parts = [r.ok === true ? "ok" : "down"]
+    var lanes = f.lanes || []
+    var healthy = 0
+    var conc = []
+    for (var i = 0; i < lanes.length; i++) {
+      if (lanes[i].healthy === true) healthy++
+      if (lanes[i].concurrency) conc.push(String(lanes[i].name) + " c" + lanes[i].concurrency)
+    }
+    parts.push(healthy + "/" + lanes.length + " lanes")
+    var m = r.metrics || {}
+    parts.push("in flight " + Number(m.activeRequests || 0))
+    if (Number(m.admissionWaiting || 0) > 0) parts.push("waiting " + Number(m.admissionWaiting))
+    if (conc.length > 0) parts.push(conc.slice(0, 2).join(", "))
+    return parts.join("  ·  ")
+  }
+
   readonly property var rows: {
     var out = []
     if (!root.fleet) return out
@@ -595,6 +617,62 @@ Item {
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               text: root.aiSummaryText
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+            }
+          }
+        }
+
+        // ---- AI router summary ---------------------------------------------
+        BorderSurface {
+          visible: root.aiFleetText !== ""
+          width: parent.width
+          implicitHeight: routerRow.implicitHeight + Style.space(14)
+          radius: Style.cornerRadius + Style.space(4)
+          color: root.alpha(root.foreground, 0.032)
+          borderSpec: Border.none()
+
+          Item {
+            id: routerRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(10)
+            implicitHeight: Math.max(routerTag.implicitHeight, routerText.implicitHeight)
+
+            BorderSurface {
+              id: routerTag
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              width: routerTagLabel.implicitWidth + Style.space(10)
+              height: routerTagLabel.implicitHeight + Style.space(4)
+              radius: Style.cornerRadius
+              color: root.alpha(root.accent, 0.16)
+              borderSpec: Border.none()
+
+              Text {
+                id: routerTagLabel
+                anchors.centerIn: parent
+                text: "ROUTER"
+                color: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                textFormat: Text.PlainText
+              }
+            }
+
+            Text {
+              id: routerText
+              anchors.left: routerTag.right
+              anchors.leftMargin: Style.space(8)
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.aiFleetText
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption

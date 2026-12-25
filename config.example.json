@@ -474,6 +474,11 @@
     }
   },
   "ai_workloads": {},
+  "ai_fleet": {
+    "routerUrls": [],
+    "namespaces": [],
+    "modelDirs": []
+  },
   "k8s": {
     "namespace": "",
     "namespaces": [],

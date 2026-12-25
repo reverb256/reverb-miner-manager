@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.reverb256.miners",
   "name": "Reverb Miner Manager",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "author": "reverb256",
   "license": "MIT",
-  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings; LLM, image/audio and transcode workloads; k3s GPU pods; on-disk model inventory. All hosts, miners, namespaces and endpoints come from one JSON config. Read-only by default; control needs an explicit click plus confirmation.",
+  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings; LLM, image/audio and transcode workloads; k3s GPU pods; on-disk model inventory; AI inference fleet \u2014 router health, per-lane concurrency, in-flight seats and admission waits. All hosts, miners, namespaces and endpoints come from one JSON config. Read-only by default; control needs an explicit click plus confirmation.",
   "homepage": "https://github.com/reverb256/reverb-miner-manager",
   "repository": "https://github.com/reverb256/reverb-miner-manager",
   "keywords": [
@@ -21,7 +21,9 @@
     "llm",
     "vram",
     "mcp",
-    "omarchy"
+    "omarchy",
+    "ai-inference",
+    "router"
   ],
   "kinds": [
     "bar-widget"

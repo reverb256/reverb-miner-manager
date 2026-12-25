@@ -133,6 +133,14 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "ai_fleet_status",
+        "description": (
+            "Read the AI inference fleet: router health, per-lane concurrency, "
+            "in-flight seats, admission waits, and GPU host readings (read-only)."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "reconcile",
         "description": "Compare configured AI workloads with live Deployments and static drift.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -243,6 +251,27 @@ def _tool_gpu_status(loaded, fleet_mod, gpu_mod, poll_mod, reconcile_mod):
     return gpu_mod.collect()
 
 
+def _tool_ai_fleet_status(loaded, *_):
+    """Read-only AI fleet state: router health, lane concurrency, seats, GPUs."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ai_fleet", ROOT / "ai-fleet.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    section = loaded.get("ai_fleet") or {}
+    hosts = {}
+    for name, spec_ in (loaded.get("fleet") or {}).items():
+        if isinstance(spec_, dict):
+            hosts[name] = {"local": bool(spec_.get("local")),
+                           "ssh": str(spec_.get("ssh") or name)}
+    return mod.collect_ai_fleet({
+        "routerUrls": [str(u).rstrip("/") for u in (section.get("routerUrls") or [])
+                       if str(u).strip()],
+        "namespaces": [str(n) for n in (section.get("namespaces") or []) if str(n).strip()],
+        "modelDirs": [str(d) for d in (section.get("modelDirs") or []) if str(d).strip()],
+        "hosts": hosts,
+    })
+
+
 def _tool_reconcile(loaded, fleet_mod, gpu_mod, poll_mod, reconcile_mod):
     return reconcile_mod.reconcile()
 
@@ -328,6 +357,8 @@ def call_tool(name: str, arguments: dict | None) -> dict:
         return _tool_fleet_status(*runtime)
     if name == "gpu_status":
         return _tool_gpu_status(*runtime)
+    if name == "ai_fleet_status":
+        return _tool_ai_fleet_status(loaded)
     if name == "reconcile":
         return _tool_reconcile(*runtime)
     if name == "miner_control":

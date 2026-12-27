@@ -251,7 +251,7 @@ Item {
     readonly property real maxCardHeight: Math.max(240, height - Style.space(64))
     readonly property int statColumnWidth: Style.space(78)
 
-    BorderSurface {
+    Rectangle {
       id: card
 
       width: Style.space(480)
@@ -267,7 +267,8 @@ Item {
         GradientStop { position: 0.42; color: root.alpha(Commons.Color.menu.background, 0.95) }
         GradientStop { position: 1.0; color: root.alpha(Qt.darker(Commons.Color.menu.background, 1.06), 0.96) }
       }
-      borderSpec: Border.flat(root.alpha(root.foreground, 0.14), Math.max(1, Style.normalBorderWidth))
+      border.color: root.alpha(root.foreground, 0.14)
+      border.width: Math.max(1, Style.normalBorderWidth)
       clip: true
 
       // A quiet top light: theme accent fading out toward both corners.

@@ -161,7 +161,9 @@
       "http://127.0.0.1:1/unused"
     ],
     "namespaces": [],
-    "modelDirs": []
+    "modelDirs": [],
+    "routerTokenFile": "",
+    "sourceNamespaces": []
   },
   "k8s": {
     "namespace": "mining",

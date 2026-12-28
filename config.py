@@ -104,7 +104,13 @@ DEFAULT_CONFIG = {
     "fleet": {},
     "gpu": {},
     "ai_workloads": {},
-    "ai_fleet": {},
+    "ai_fleet": {
+        "routerUrls": [],
+        "namespaces": [],
+        "modelDirs": [],
+        "routerTokenFile": "",
+        "sourceNamespaces": [],
+    },
     "k8s": {
         "namespace": "",
         "namespaces": [],
@@ -351,12 +357,18 @@ def _normalize_ai_fleet(ai: dict, errors: list[str]) -> None:
     """ai_fleet is optional data: router URLs, namespaces, model directories.
 
     Everything is a list of strings; an empty section means the AI fleet
-    collectors degrade on their own. The GPU host list is reused from fleet,
-    so nothing private is duplicated here."""
-    for key in ("routerUrls", "namespaces", "modelDirs"):
+    collectors degrade on their own. The optional router token file unlocks
+    authenticated `/metrics` and `/inspect`; source namespaces scope the
+    pod-IP lookup used to attribute inference request origins (use "*" for
+    every namespace). The GPU host list is reused from fleet, so nothing
+    private is duplicated here."""
+    for key in ("routerUrls", "namespaces", "modelDirs", "sourceNamespaces"):
         value = ai.get(key, [])
         if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
             errors.append(f"ai_fleet.{key}: must be a list of strings")
+    token_file = ai.get("routerTokenFile", "")
+    if not isinstance(token_file, str):
+        errors.append("ai_fleet.routerTokenFile: must be a string")
 
 
 def _normalize_ai(workloads: dict, namespace: str, errors: list[str]) -> None:

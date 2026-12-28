@@ -690,6 +690,16 @@ Item {
   readonly property var aiRouter: aiFleet.router || ({})
   readonly property var aiLanes: aiFleet.lanes || []
   readonly property var aiMetrics: aiRouter.metrics || ({})
+  readonly property var aiOrigins: {
+    var origins = aiFleet.origins || ({})
+    return Array.isArray(origins.entries) ? origins.entries : []
+  }
+  readonly property string aiOriginSummary: {
+    var origins = aiFleet.origins || ({})
+    if (origins.ok !== true) return ""
+    var n = root.aiOrigins.length
+    return n + " source" + (n === 1 ? "" : "s")
+  }
   readonly property int aiActiveRequests: Number(aiMetrics.activeRequests || 0)
   readonly property int aiAdmissionActive: Number(aiMetrics.admissionActive || 0)
   readonly property int aiAdmissionWaiting: Number(aiMetrics.admissionWaiting || 0)

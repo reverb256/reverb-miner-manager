@@ -28,6 +28,7 @@ Item {
   // failure — the same vocabulary the miner rows use for a user pause.
   property bool stateDimmed: false
   property string detailText: ""
+  property string tooltipText: ""
   property color foreground: Commons.Color.foreground
   property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
@@ -144,5 +145,20 @@ Item {
         textFormat: Text.PlainText
       }
     }
+  }
+
+  // Optional hover explanation (inference origin rows use this for the full
+  // caller/tool/status detail; other workload rows leave it empty).
+  MouseArea {
+    id: hover
+    anchors.fill: parent
+    hoverEnabled: true
+    acceptedButtons: Qt.NoButton
+  }
+
+  PanelToolTip {
+    visible: hover.containsMouse && root.tooltipText !== ""
+    fontFamily: root.fontFamily
+    text: root.tooltipText
   }
 }

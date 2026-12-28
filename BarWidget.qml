@@ -166,6 +166,17 @@ BarWidget {
         run += "  ·  " + fleetData.inferenceTokensIn + " tok in / " + fleetData.inferenceTokensOut + " out"
       lines.push("Inference  " + run)
     }
+    if (fleetData.aiOrigins && fleetData.aiOrigins.length > 0) {
+      var sourceBits = []
+      var sourceList = fleetData.aiOrigins
+      for (var si = 0; si < sourceList.length && si < 3; si++) {
+        var source = sourceList[si] || ({})
+        sourceBits.push(String(source.label || source.clientIp || "")
+          + " (" + Number(source.requests || 0) + ")")
+      }
+      if (sourceList.length > 3) sourceBits.push("+" + (sourceList.length - 3))
+      lines.push("Inference sources  " + sourceBits.join("  ·  "))
+    }
     for (var hp = 0; hp < fleetData.hostPowers.length; hp++) {
       var hostPower = fleetData.hostPowers[hp]
       var powerParts = []

@@ -52,8 +52,10 @@ fleet_llm_router_routing_decisions_total{selected_upstream="lane-a",model="qwen4
 """
 
 
-def fake_transport(module, seen=None):
+def fake_transport(module, seen=None, inspect_entries=None):
     """Point every network helper at canned responses."""
+    inspect_entries = [] if inspect_entries is None else inspect_entries
+
     def record(url, token):
         if seen is not None:
             seen.append((url, token))
@@ -64,6 +66,9 @@ def fake_transport(module, seen=None):
             return ROUTER_HEALTH
         if url.endswith("/v1/models"):
             return ROUTER_MODELS
+        if url.split("?", 1)[0].endswith("/inspect"):
+            return {"router": "fleet-llm-router", "count": len(inspect_entries),
+                    "entries": inspect_entries}
         raise AssertionError(f"unexpected json url {url}")
 
     def fake_get_text(url, timeout=None, token=""):
@@ -149,7 +154,13 @@ class Collector(unittest.TestCase):
             any(url.endswith("/metrics") for url, _ in calls),
             "without a token the plugin must not call authenticated /metrics",
         )
+        self.assertFalse(
+            any(url.split("?", 1)[0].endswith("/inspect") for url, _ in calls),
+            "without a token the plugin must not call authenticated /inspect",
+        )
         self.assertIn("token", payload["router"]["metricsError"])
+        self.assertFalse(payload["origins"]["ok"])
+        self.assertIn("token", payload["origins"]["error"])
         self.assertTrue(all(token == "" for _, token in calls))
 
     def test_collect_ai_fleet_degrades_without_router(self):
@@ -158,7 +169,118 @@ class Collector(unittest.TestCase):
         })
         self.assertFalse(payload["router"]["ok"])
         self.assertEqual(payload["lanes"], [])
+        self.assertFalse(payload["origins"]["ok"])
+        self.assertEqual(payload["origins"]["entries"], [])
         self.assertIn("router", payload)
+
+    def test_inspect_metadata_is_sanitized_and_never_emits_prompts(self):
+        entries = [{
+            "timestamp": "2026-01-02T03:04:05Z",
+            "ts": 1767323045.0,
+            "request_id": "req-1",
+            "client_ip": "192.0.2.77",
+            "path": "/v1/chat/completions",
+            "model": "demo-model",
+            "messages": 3,
+            "tools": ["read_file", "terminal"],
+            "upstream": "demo-lane",
+            "status": 200,
+            "duration_ms": 1234.5,
+            "user_preview": "SECRET USER PROMPT",
+            "body_preview": "SECRET BODY PAYLOAD",
+            "authorization": "Bearer SECRET TOKEN",
+        }]
+        fake_transport(self.mod, self.calls, inspect_entries=entries)
+        payload = self.mod.collect_ai_fleet({
+            "routerUrls": ["http://router.test:8088"],
+            "namespaces": [], "modelDirs": [], "hosts": {},
+            "sourceNamespaces": [],
+        })
+        self.assertTrue(payload["router"]["inspect"]["ok"])
+        origin = payload["origins"]
+        self.assertTrue(origin["ok"])
+        self.assertEqual(origin["requestCount"], 1)
+        request = origin["requests"][0]
+        self.assertEqual(request["sourceKind"], "ip")
+        self.assertEqual(request["sourceLabel"], "192.0.2.77")
+        self.assertEqual(request["model"], "demo-model")
+        self.assertEqual(request["status"], 200)
+        self.assertEqual(request["durationMs"], 1234.5)
+        self.assertNotIn("user_preview", request)
+        self.assertNotIn("body_preview", request)
+        serialized = json.dumps(payload)
+        self.assertNotIn("SECRET", serialized)
+        self.assertNotIn("unit-test-token", serialized)
+
+    def test_origins_resolve_pod_node_host_local_and_raw_ip(self):
+        entries = [
+            {"timestamp": "2026-01-02T03:04:05Z", "ts": 1767323045.0,
+             "client_ip": "192.0.2.50", "model": "m1", "upstream": "lane-a",
+             "status": 200, "duration_ms": 500, "tools": ["write_file", "terminal"]},
+            {"timestamp": "2026-01-02T03:04:06Z", "ts": 1767323046.0,
+             "client_ip": "192.0.2.50", "model": "m2", "upstream": "lane-a",
+             "status": 503, "duration_ms": 10, "tools": ["terminal"]},
+            {"timestamp": "2026-01-02T03:04:07Z", "ts": 1767323047.0,
+             "client_ip": "192.0.2.10", "model": "m1", "upstream": "lane-a",
+             "status": 200, "duration_ms": 100, "tools": ["read_file"]},
+            {"timestamp": "2026-01-02T03:04:08Z", "ts": 1767323048.0,
+             "client_ip": "192.0.2.20", "model": "m1", "upstream": "lane-a",
+             "status": 200, "duration_ms": 100},
+            {"timestamp": "2026-01-02T03:04:09Z", "ts": 1767323049.0,
+             "client_ip": "127.0.0.1", "model": "m1", "upstream": "lane-a",
+             "status": 200, "duration_ms": 100},
+            {"timestamp": "2026-01-02T03:04:10Z", "ts": 1767323050.0,
+             "client_ip": "198.51.100.99", "model": "m1", "upstream": "lane-a",
+             "status": None, "duration_ms": None},
+        ]
+        origins = self.mod.collect_origins(
+            {"hosts": {"alpha": {"local": True, "ip": "127.0.0.1"},
+                       "beta": {"local": False, "ip": "192.0.2.20"}}},
+            {"pods": [{"name": "hostnet-agent", "namespace": "kube-system",
+                       "node": "alpha", "ip": "192.0.2.10", "hostNetwork": True}],
+             "nodes": [{"name": "alpha", "hostname": "alpha",
+                        "internalIP": "192.0.2.10"}]},
+            {"pods": [{"name": "worker-1", "namespace": "agents", "node": "alpha",
+                       "ip": "192.0.2.50", "hostNetwork": False}]},
+            {"inspect": {"ok": True, "error": "", "entries": entries}},
+        )
+        by_kind = {row["kind"]: row for row in origins["entries"]}
+        self.assertEqual(by_kind["pod"]["label"], "agents/worker-1")
+        self.assertEqual(by_kind["pod"]["node"], "alpha")
+        self.assertEqual(by_kind["pod"]["requests"], 2)
+        self.assertEqual((by_kind["pod"]["successes"], by_kind["pod"]["failures"]),
+                         (1, 1))
+        self.assertEqual(by_kind["pod"]["models"], ["m1", "m2"])
+        self.assertEqual(by_kind["pod"]["tools"], ["terminal", "write_file"])
+        # The host-network pod shares the node IP; it must not mask node attribution.
+        self.assertEqual(by_kind["node"]["label"], "alpha")
+        self.assertEqual(by_kind["node"]["clientIp"], "192.0.2.10")
+        self.assertEqual(by_kind["host"]["label"], "beta")
+        self.assertEqual(by_kind["local"]["label"], "alpha")
+        self.assertEqual(by_kind["ip"]["label"], "198.51.100.99")
+        self.assertEqual(origins["requestCount"], 6)
+
+    def test_collect_origin_pods_wildcard_and_failure(self):
+        calls = []
+
+        def fake_run(argv, timeout):
+            calls.append(argv)
+            return (0, json.dumps({"items": [{
+                "metadata": {"name": "agent-1", "namespace": "agents"},
+                "spec": {"nodeName": "alpha", "hostNetwork": False},
+                "status": {"podIP": "192.0.2.50", "phase": "Running"},
+            }]}), "")
+
+        with mock.patch.object(self.mod, "_run", side_effect=fake_run):
+            result = self.mod.collect_origin_pods(["*"])
+        self.assertTrue(result["ok"])
+        self.assertIn("-A", calls[0])
+        self.assertEqual(result["pods"][0]["name"], "agent-1")
+        self.assertFalse(result["pods"][0]["hostNetwork"])
+        with mock.patch.object(self.mod, "_run", return_value=(1, "", "boom")):
+            failed = self.mod.collect_origin_pods(["agents"])
+        self.assertFalse(failed["ok"])
+        self.assertIn("boom", failed["error"])
 
 
 class RouterTokenConfig(unittest.TestCase):
@@ -231,6 +353,22 @@ class McpSurface(unittest.TestCase):
         result = module.call_tool("ai_fleet_status", {})
         self.assertIn("router", result)
         self.assertIn("lanes", result)
+        self.assertIn("origins", result)
+
+
+class OriginUiWiring(unittest.TestCase):
+    def test_panel_surfaces_inference_sources_and_origin_tooltip(self):
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        main = (ROOT / "Main.qml").read_text(encoding="utf-8")
+        desktop = (ROOT / "DesktopCard.qml").read_text(encoding="utf-8")
+        bar = (ROOT / "BarWidget.qml").read_text(encoding="utf-8")
+        row = (ROOT / "components" / "WorkloadRow.qml").read_text(encoding="utf-8")
+        self.assertIn('label: "Inference sources"', panel)
+        self.assertIn("root.inferenceOriginHost(modelData)", panel)
+        self.assertIn("aiOrigins", main)
+        self.assertIn("f.origins", desktop)
+        self.assertIn("Inference sources", bar)
+        self.assertIn("tooltipText", row)
 
 
 if __name__ == "__main__":

@@ -17,7 +17,8 @@ existing installs and pins keep working.
 - **Config tooling**: `reverb-miner-config` and `config.example.json`.
 - **MCP**: `reverb-miner-mcp` (Python stdio + optional HTTP JSON-RPC server) and
   `mcp.example.json` for MCP clients. AI fleet state is exposed read-only as
-  `ai_fleet_status` (router health, per-lane concurrency, in-flight seats).
+  `ai_fleet_status` (router health, per-lane concurrency, in-flight seats,
+  and recent inference request origins).
 - **Windows manager**: `windows/ReverbMinerManager/` (WPF, .NET 10, win-x64).
 
 ## Quick start
@@ -66,6 +67,7 @@ Top-level config sections:
 | `fleet` | Hosts, SSH/IP/local flags, miners (port, unit, label, power limit, baseline alert band, optional `k8s.ns`/`k8s.deploy`, optional `pauseMode`) |
 | `gpu` | GPU host probes, CPU power flag, model/workload definitions, optional `cpuPower` |
 | `ai_workloads` | Managed deployments, namespace, host/GPU labels, optional probe and `switchGroup` |
+| `ai_fleet` | Router URLs, optional `routerTokenFile` for authenticated `/metrics` + `/inspect`, AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
 | `k8s` | Namespaces, kubeconfig, endpoints file, optional Secret lookup, broker URL/namespace/service/port/actor/prefix |
 | `telemetry` | Optional VictoriaMetrics/telemetry query URL, freshness window, metric names, TLS verify |
 | `paths` | Optional cache directory and audit log path |
@@ -87,6 +89,24 @@ Each workload probe can override the base URL with `baseUrl` or
 `metricsRegex`. `state_machines.<name>.observe` maps named boolean signals to a
 state in key order, with `default` as the fallback. `state_machines.miner.actions`
 also gates which control actions the MCP server accepts.
+
+### Inference request origins
+
+`ai-fleet.py` reads recent request metadata from the router's `/inspect` endpoint
+when `ai_fleet.routerTokenFile` points to a bearer token file with operator
+access. The panel's collapsed **Inference sources** section resolves each
+request's `client_ip` against non-host-network pod IPs, Kubernetes node internal
+IPs, configured `fleet` host `ip` values, and loopback to label the caller
+(namespace/pod, node, host, local, or raw IP). Each origin carries call counts,
+models, upstream lanes, tool names, last status, and duration; the tooltip
+holds the full detail.
+
+`ai_fleet.sourceNamespaces` scopes the pod lookup: list the namespaces to query,
+or use `["*"]` for all namespaces; leaving it empty reuses `ai_fleet.namespaces`.
+The collector strips prompt/body previews at ingestion — only allowlisted
+metadata is emitted to QML and MCP, never user content or the bearer token.
+When no token is configured, `/metrics` and `/inspect` are skipped and the panel
+reports the origins as unavailable rather than sending repeated 401 requests.
 
 ### Pause modes
 
@@ -145,6 +165,8 @@ Tools:
 - `swap_status`, `swap_plan`, `swap_receipt` (read-only card/roll helpers)
 - `swap_action` — applies a swap ledger action; requires `mcp.allow_control: true`
 - `fleet_status` (`poll.py` data), `gpu_status` (`gpu.py` data), `reconcile`
+- `ai_fleet_status` — router health, lanes, recent inference request origins
+  (pod/node/host/IP, models, tools, status, duration; no prompt previews)
 - `miner_control` — `status`/`holds` are read-only; control actions require
   `mcp.allow_control: true` in the config and must be allowed by the configured
   `state_machines.miner.actions`.
@@ -182,8 +204,8 @@ Locally on a build host:
 ```
 
 The suite needs no cluster, SSH, network, or third-party packages and checks
-config loading, validation, redaction, broker behavior, inference stats, MCP
-stdio/protocol safety, and QML wiring.
+config loading, validation, redaction, broker behavior, inference stats,
+inference request-origin attribution, MCP stdio/protocol safety, and QML wiring.
 
 ## Principles
 

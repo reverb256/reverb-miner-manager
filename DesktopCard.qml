@@ -155,6 +155,9 @@ Item {
     parts.push("in flight " + Number(m.activeRequests || 0))
     if (Number(m.admissionWaiting || 0) > 0) parts.push("waiting " + Number(m.admissionWaiting))
     if (conc.length > 0) parts.push(conc.slice(0, 2).join(", "))
+    var origins = f.origins && Array.isArray(f.origins.entries) ? f.origins.entries : []
+    if (f.origins && f.origins.ok === true && origins.length > 0)
+      parts.push(origins.length + " source" + (origins.length === 1 ? "" : "s"))
     return parts.join("  ·  ")
   }
 

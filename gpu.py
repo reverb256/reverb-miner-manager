@@ -3,7 +3,7 @@
 
 Companion to poll.py: this module observes, it never controls. It probes:
 
-  * GPUs      nvidia-smi (Linux and Windows) + amdgpu sysfs readings (Linux)
+  * GPUs      nvidia-smi (Linux and Windows)
               + CPU package power (RAPL/powercap) where cpuPower is enabled
   * workloads LLM endpoints (llama.cpp / llama-swap / LM Studio / ollama),
               ComfyUI /queue, voice-models /health, the yue2 deployment, and
@@ -68,12 +68,6 @@ NVIDIA_FIELDS = [
 APP_MARKERS = [tuple(item) for item in (PROCESSES.get("markers") or [])]
 APP_SKIP = list(PROCESSES.get("skip") or [])
 
-# PCI id -> a short name for the amdgpu cards (product_name is empty on these
-# builds; both the RX 5600 and 5700 families report 1002:731f).
-AMD_PCI_NAMES = {
-    "1002:731f": "AMD Radeon RX 5600/5700 (Navi 10)",
-    "1002:73ff": "AMD Radeon RX 6600 (Navi 23)",
-}
 
 
 def is_local(name, config):
@@ -615,7 +609,7 @@ def parse_amd(lines, host, config):
         fan = round((pwm or 0) / 255.0 * 100.0) if (pwm or 0) > 0 else None
         gpus.append({
             "index": len(gpus),
-            "name": AMD_PCI_NAMES.get((pci or "").lower(), "AMD GPU"),
+            "name": "AMD GPU",
             "uuid": card,
             "util": busy,
             "vramUsed": vram_used,

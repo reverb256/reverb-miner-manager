@@ -116,7 +116,7 @@ function baselineText(row) {
 // skipped for temp entirely.
 
 function gpuShortName(name) {
-  return String(name || "").replace(/^NVIDIA GeForce /, "").replace(/^AMD Radeon /, "")
+  return String(name || "").replace(/^NVIDIA GeForce /, "")
 }
 
 function gpuIssues(gpus, warnC, alarmC) {
@@ -219,7 +219,7 @@ function normalizeName(value) {
   return String(value || "")
     .replace(/^NVIDIA GeForce /, "")
     .replace(/^NVIDIA /, "")
-    .replace(/^AMD Radeon /, "")
+    
     .replace(/[^a-zA-Z0-9 ]/g, " ")
     .replace(/\s+/g, " ")
     .trim()

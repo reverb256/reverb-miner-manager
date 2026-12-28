@@ -19,7 +19,8 @@ and request prompt/body previews are never emitted.
 Overrides, all optional:
   $AI_FLEET_ROUTER_URL  router base URL override
   $AI_FLEET_CONFIG      JSON config path (default: the miner-manager config)
-  $AI_FLEET_ROUTER_TOKEN_FILE  bearer token file override (config: routerTokenFile)
+  $AI_FLEET_ROUTER_TOKEN_FILE  operator bearer token file override (config: routerTokenFile)
+  $AI_FLEET_CLIENT_TOKEN_FILE  client bearer token file override (config: clientTokenFile)
 """
 from __future__ import annotations
 
@@ -84,6 +85,7 @@ def _config():
         "namespaces": [str(n) for n in (section.get("namespaces") or []) if str(n).strip()],
         "modelDirs": [str(d) for d in (section.get("modelDirs") or []) if str(d).strip()],
         "routerTokenFile": str(section.get("routerTokenFile") or "").strip(),
+        "clientTokenFile": str(section.get("clientTokenFile") or "").strip(),
         "sourceNamespaces": [str(n) for n in (section.get("sourceNamespaces") or []) if str(n).strip()],
         "hosts": hosts,
     }, path, ""
@@ -98,6 +100,21 @@ def _router_token(config):
     endpoints.
     """
     path = os.environ.get("AI_FLEET_ROUTER_TOKEN_FILE") or (config or {}).get("routerTokenFile") or ""
+    if not path:
+        return ""
+    try:
+        return Path(path).expanduser().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _client_token(config):
+    """Read the client token used for router /v1/models requests.
+
+    Separate from the operator token: the router requires a client token for
+    data routes and an operator token for /metrics and /inspect.
+    """
+    path = os.environ.get("AI_FLEET_CLIENT_TOKEN_FILE") or (config or {}).get("clientTokenFile") or ""
     if not path:
         return ""
     try:
@@ -341,7 +358,7 @@ def sanitize_inspection_entry(entry):
     }
 
 
-def collect_router(urls, token=""):
+def collect_router(urls, token="", client_token=""):
     tried = []
     for base in urls:
         base = base.rstrip("/")
@@ -350,14 +367,14 @@ def collect_router(urls, token=""):
                       "ok": False, "count": 0, "activeCount": 0, "error": "",
                       "entries": [], "active": []}}
         try:
-            result["health"] = _get_json(base + "/healthz", token=token)
+            result["health"] = _get_json(base + "/healthz")
             result["ok"] = True
         except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
             tried.append(f"{base}: {exc}")
             result["error"] = str(exc)
             continue
         try:
-            listing = _get_json(base + "/v1/models", token=token)
+            listing = _get_json(base + "/v1/models", token=client_token)
             result["models"] = listing.get("data", []) if isinstance(listing, dict) else []
         except Exception as exc:  # models are nice-to-have
             result["modelsError"] = str(exc)
@@ -989,9 +1006,10 @@ def collect_models(directories):
 def collect_ai_fleet(config):
     """Collect one AI fleet snapshot from a config dict.
 
-    config shape: {routerUrls, routerTokenFile, namespaces, sourceNamespaces,
-    modelDirs, hosts}. This is the single entry point used by both main()
-    (standalone poll) and the MCP tool (in-process, config already loaded)."""
+    config shape: {routerUrls, routerTokenFile, clientTokenFile, namespaces,
+    sourceNamespaces, modelDirs, hosts}. This is the single entry point used by
+    both main() (standalone poll) and the MCP tool (in-process, config already
+    loaded)."""
     router_urls = config.get("routerUrls") or (
         [os.environ["AI_FLEET_ROUTER_URL"].rstrip("/")]
         if os.environ.get("AI_FLEET_ROUTER_URL") else [])
@@ -999,7 +1017,7 @@ def collect_ai_fleet(config):
     hosts = config.get("hosts") or {}
     model_dirs = config.get("modelDirs") or []
 
-    router = collect_router(router_urls, _router_token(config))
+    router = collect_router(router_urls, _router_token(config), _client_token(config))
     router_lanes = lanes_from(router)
     k8s = collect_k8s(namespaces)
     source_namespaces = config.get("sourceNamespaces") or []

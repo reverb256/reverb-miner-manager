@@ -91,7 +91,9 @@ class Collector(unittest.TestCase):
         os.close(fd)
         Path(self._token_path).write_text("unit-test-token", encoding="utf-8")
         self._old_token_env = os.environ.get("AI_FLEET_ROUTER_TOKEN_FILE")
+        self._old_client_token_env = os.environ.get("AI_FLEET_CLIENT_TOKEN_FILE")
         os.environ["AI_FLEET_ROUTER_TOKEN_FILE"] = self._token_path
+        os.environ["AI_FLEET_CLIENT_TOKEN_FILE"] = self._token_path
         self.calls = []
         fake_transport(self.mod, self.calls)
 
@@ -100,6 +102,10 @@ class Collector(unittest.TestCase):
             os.environ.pop("AI_FLEET_ROUTER_TOKEN_FILE", None)
         else:
             os.environ["AI_FLEET_ROUTER_TOKEN_FILE"] = self._old_token_env
+        if self._old_client_token_env is None:
+            os.environ.pop("AI_FLEET_CLIENT_TOKEN_FILE", None)
+        else:
+            os.environ["AI_FLEET_CLIENT_TOKEN_FILE"] = self._old_client_token_env
         Path(self._token_path).unlink(missing_ok=True)
 
     def test_summarize_metrics_reads_admission_concurrency(self):
@@ -130,9 +136,10 @@ class Collector(unittest.TestCase):
         self.assertEqual(names["lane-b"]["concurrency"], 1)
         self.assertEqual(names["lane-b"]["healthy"], False)
         self.assertTrue(any(url.endswith("/healthz") for url, _ in self.calls))
+        self.assertTrue(any(url.endswith("/healthz") and token == "" for url, token in self.calls))
         self.assertTrue(
-            all(token == "unit-test-token" for _, token in self.calls),
-            "every router request must carry the configured token",
+            all(token == "unit-test-token" for url, token in self.calls if not url.endswith("/healthz")),
+            "data/operator router requests must carry their configured token",
         )
         self.assertEqual(
             self.mod._router_headers("unit-test-token")["Authorization"],
@@ -143,6 +150,7 @@ class Collector(unittest.TestCase):
     def test_router_skips_metrics_and_uses_healthz_without_token(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("AI_FLEET_ROUTER_TOKEN_FILE", None)
+            os.environ.pop("AI_FLEET_CLIENT_TOKEN_FILE", None)
             calls = []
             fake_transport(self.mod, calls)
             payload = self.mod.collect_ai_fleet({
@@ -164,6 +172,35 @@ class Collector(unittest.TestCase):
         self.assertFalse(payload["origins"]["ok"])
         self.assertIn("token", payload["origins"]["error"])
         self.assertTrue(all(token == "" for _, token in calls))
+
+    def test_client_and_operator_tokens_are_split(self):
+        fd, client_path = tempfile.mkstemp(prefix="ai-fleet-client-token-")
+        os.close(fd)
+        try:
+            Path(client_path).write_text("client-token", encoding="utf-8")
+            os.environ["AI_FLEET_CLIENT_TOKEN_FILE"] = client_path
+            os.environ["AI_FLEET_ROUTER_TOKEN_FILE"] = self._token_path
+            calls = []
+            fake_transport(self.mod, calls)
+            payload = self.mod.collect_ai_fleet({
+                "routerUrls": ["http://router.test:8088"],
+                "namespaces": [], "modelDirs": [], "hosts": {},
+            })
+            self.assertTrue(payload["router"]["ok"])
+            self.assertEqual(
+                [token for url, token in calls if url.endswith("/v1/models")],
+                ["client-token"],
+            )
+            self.assertEqual(
+                [token for url, token in calls if url.endswith("/metrics")],
+                ["unit-test-token"],
+            )
+            self.assertEqual(
+                [token for url, token in calls if url.split("?", 1)[0].endswith("/inspect")],
+                ["unit-test-token"],
+            )
+        finally:
+            Path(client_path).unlink(missing_ok=True)
 
     def test_collect_ai_fleet_degrades_without_router(self):
         payload = self.mod.collect_ai_fleet({
@@ -348,6 +385,8 @@ class RouterTokenConfig(unittest.TestCase):
         mod = load_ai_fleet()
         self.assertEqual(mod._router_token({"routerTokenFile": ""}), "")
         self.assertEqual(mod._router_token({"routerTokenFile": "/nonexistent/token"}), "")
+        self.assertEqual(mod._client_token({"clientTokenFile": ""}), "")
+        self.assertEqual(mod._client_token({"clientTokenFile": "/nonexistent/token"}), "")
 
 
 class TimeoutHandling(unittest.TestCase):

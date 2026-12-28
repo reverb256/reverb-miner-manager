@@ -67,7 +67,7 @@ Top-level config sections:
 | `fleet` | Hosts, SSH/IP/local flags, miners (port, unit, label, power limit, baseline alert band, optional `k8s.ns`/`k8s.deploy`, optional `pauseMode`) |
 | `gpu` | GPU host probes, CPU power flag, model/workload definitions, optional `cpuPower` |
 | `ai_workloads` | Managed deployments, namespace, host/GPU labels, optional probe and `switchGroup` |
-| `ai_fleet` | Router URLs, optional `routerTokenFile` for authenticated `/metrics` + `/inspect`, AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
+| `ai_fleet` | Router URLs, optional `clientTokenFile` for authenticated `/v1/models`, optional `routerTokenFile` (operator) for `/metrics` + `/inspect`, AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
 | `k8s` | Namespaces, kubeconfig, endpoints file, optional Secret lookup, broker URL/namespace/service/port/actor/prefix |
 | `telemetry` | Optional VictoriaMetrics/telemetry query URL, freshness window, metric names, TLS verify |
 | `paths` | Optional cache directory and audit log path |
@@ -93,8 +93,9 @@ also gates which control actions the MCP server accepts.
 ### Inference request origins
 
 `ai-fleet.py` reads recent and in-flight request metadata from the router's
-`/inspect` endpoint when `ai_fleet.routerTokenFile` points to a bearer token file
-with operator access. The panel's collapsed **Inference sources** section
+`/inspect` endpoint when `ai_fleet.routerTokenFile` points to an operator bearer
+token file; `/v1/models` uses `ai_fleet.clientTokenFile` (a client-scoped token).
+The panel's collapsed **Inference sources** section
 resolves each request's `client_ip` against non-host-network pod IPs, Kubernetes
 node internal IPs, configured `fleet` host `ip` values, and loopback to label
 the caller (namespace/pod, node, host, local, or raw IP). Each completed origin

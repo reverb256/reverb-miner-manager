@@ -376,11 +376,15 @@ Panel {
     var data = root.inferenceOriginsData
     return data && Array.isArray(data.entries) ? data.entries : []
   }
+  readonly property var inferenceActiveOrigins: {
+    var data = root.inferenceOriginsData
+    return data && Array.isArray(data.active) ? data.active : []
+  }
   readonly property bool inferenceSourcesVisible: {
     var f = root.fleet ? root.fleet.aiFleet : null
     if (!f || !f.origins) return false
     if (f.router && f.router.ok === true) return true
-    return root.inferenceSources.length > 0
+    return root.inferenceSources.length > 0 || root.inferenceActiveOrigins.length > 0
   }
   readonly property bool inferenceSourcesError: {
     var data = root.inferenceOriginsData
@@ -394,8 +398,16 @@ Panel {
         ? "  ·  " + String(data.error) : "")
     var n = root.inferenceSources.length
     var calls = Number(data.requestCount || 0)
-    return n + " source" + (n === 1 ? "" : "s")
-      + "  ·  " + calls + " recent call" + (calls === 1 ? "" : "s")
+    var bits = []
+    var activeCalls = Number(data.activeRequestCount || 0)
+    if (activeCalls > 0) {
+      var top = root.inferenceActiveOrigins.length > 0 ? root.inferenceActiveOrigins[0] : null
+      var topLabel = top ? String(top.label || top.clientIp || "") : ""
+      bits.push(activeCalls + " in flight" + (topLabel !== "" ? " (" + topLabel + ")" : ""))
+    }
+    bits.push(n + " source" + (n === 1 ? "" : "s"))
+    bits.push(calls + " recent call" + (calls === 1 ? "" : "s"))
+    return bits.join("  ·  ")
   }
 
   function twoDigit(value) {
@@ -471,6 +483,45 @@ Panel {
     var when = root.inferenceClock(entry)
     if (when !== "") last.push(when)
     if (last.length > 0) lines.push("last: " + last.join("  ·  "))
+    return lines.join("\n")
+  }
+
+  function inferenceActiveHost(entry) {
+    if (!entry) return ""
+    var parts = [Number(entry.activeCount || entry.requests || 0) + " in flight"]
+    var phase = String(entry.phase || "")
+    if (phase !== "") parts.push(phase)
+    var elapsed = entry.elapsedMs
+    if (elapsed !== null && elapsed !== undefined)
+      parts.push("elapsed " + (Number(elapsed) / 1000).toFixed(1) + "s")
+    var upstream = String(entry.lastUpstream || "")
+    if (upstream !== "") parts.push("→ " + upstream)
+    return parts.join("  ·  ")
+  }
+
+  function inferenceActiveOriginTooltip(entry) {
+    if (!entry) return ""
+    var lines = []
+    var where = [String(entry.kind || "ip"), String(entry.clientIp || "")]
+    if (String(entry.namespace || "") !== "") where.push(String(entry.namespace))
+    if (String(entry.pod || "") !== "") where.push(String(entry.pod))
+    if (String(entry.node || "") !== "") where.push("node " + String(entry.node))
+    lines.push(where.join("  ·  "))
+    var state = [Number(entry.activeCount || entry.requests || 0) + " in flight"]
+    var phase = String(entry.phase || "")
+    if (phase !== "") state.push(phase)
+    var elapsed = entry.elapsedMs
+    if (elapsed !== null && elapsed !== undefined)
+      state.push((Number(elapsed) / 1000).toFixed(1) + "s")
+    if (entry.lastStatus !== null && entry.lastStatus !== undefined)
+      state.push("status " + Number(entry.lastStatus))
+    lines.push(state.join("  ·  "))
+    if (Array.isArray(entry.models) && entry.models.length > 0)
+      lines.push("models: " + entry.models.join(", "))
+    if (Array.isArray(entry.upstreams) && entry.upstreams.length > 0)
+      lines.push("upstreams: " + entry.upstreams.join(", "))
+    if (Array.isArray(entry.tools) && entry.tools.length > 0)
+      lines.push("tools: " + entry.tools.join(", "))
     return lines.join("\n")
   }
 
@@ -1179,6 +1230,39 @@ Panel {
             textFormat: Text.PlainText
           }
 
+          Text {
+            visible: root.inferenceActiveOrigins.length > 0
+            width: parent.width
+            leftPadding: Style.space(10)
+            rightPadding: Style.space(10)
+            text: "In flight right now"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.weight: Font.Medium
+            textFormat: Text.PlainText
+          }
+
+          Repeater {
+            model: root.inferenceActiveOrigins
+
+            WorkloadRow {
+              required property var modelData
+
+              width: inferenceSourcesColumn.width
+              name: String(modelData.label || modelData.clientIp || "")
+              hostText: root.inferenceActiveHost(modelData)
+              stateText: String(modelData.phase || "in flight")
+              stateHealthy: true
+              stateDimmed: false
+              detailText: root.inferenceOriginDetail(modelData)
+              tooltipText: root.inferenceActiveOriginTooltip(modelData)
+              foreground: root.foreground
+              urgent: root.urgent
+              fontFamily: root.fontFamily
+            }
+          }
+
           Repeater {
             model: root.inferenceSources
 
@@ -1200,7 +1284,9 @@ Panel {
           }
 
           Text {
-            visible: root.inferenceSources.length === 0 && !root.inferenceSourcesError
+            visible: root.inferenceSources.length === 0
+              && root.inferenceActiveOrigins.length === 0
+              && !root.inferenceSourcesError
             width: parent.width
             leftPadding: Style.space(10)
             rightPadding: Style.space(10)

@@ -166,6 +166,22 @@ BarWidget {
         run += "  ·  " + fleetData.inferenceTokensIn + " tok in / " + fleetData.inferenceTokensOut + " out"
       lines.push("Inference  " + run)
     }
+    if (fleetData.aiActiveOrigins && fleetData.aiActiveOrigins.length > 0) {
+      var activeBits = []
+      var activeList = fleetData.aiActiveOrigins
+      for (var ai = 0; ai < activeList.length && ai < 3; ai++) {
+        var active = activeList[ai] || ({})
+        var activeBit = String(active.label || active.clientIp || "")
+        var phase = String(active.phase || "")
+        if (phase !== "") activeBit += " " + phase
+        var elapsed = active.elapsedMs
+        if (elapsed !== null && elapsed !== undefined)
+          activeBit += " " + (Number(elapsed) / 1000).toFixed(1) + "s"
+        activeBits.push(activeBit)
+      }
+      if (activeList.length > 3) activeBits.push("+" + (activeList.length - 3))
+      lines.push("In flight  " + activeBits.join("  ·  "))
+    }
     if (fleetData.aiOrigins && fleetData.aiOrigins.length > 0) {
       var sourceBits = []
       var sourceList = fleetData.aiOrigins

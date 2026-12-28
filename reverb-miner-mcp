@@ -136,9 +136,10 @@ TOOLS = [
         "name": "ai_fleet_status",
         "description": (
             "Read the AI inference fleet: router health, per-lane concurrency, "
-            "in-flight seats, admission waits, recent inference request origins "
-            "(pod/node/host/IP plus models, tools, status and duration), and GPU "
-            "host readings (read-only). Prompt previews are never emitted."
+            "in-flight seats, admission waits, recent and in-flight inference "
+            "request origins (pod/node/host/IP plus models, tools, status, "
+            "duration, phase and elapsed), and GPU host readings (read-only). "
+            "Prompt previews are never emitted."
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },

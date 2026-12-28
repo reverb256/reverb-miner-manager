@@ -304,6 +304,9 @@ def sanitize_inspection_entry(entry):
     duration = _number_or_none(entry.get("duration_ms"))
     if duration is None:
         duration = _number_or_none(entry.get("durationMs"))
+    elapsed = _number_or_none(entry.get("elapsed_ms"))
+    if elapsed is None:
+        elapsed = _number_or_none(entry.get("elapsedMs"))
     status = _number_or_none(entry.get("status"))
     epoch_ms = int(ts * 1000) if ts is not None else 0
 
@@ -332,6 +335,9 @@ def sanitize_inspection_entry(entry):
         "status": int(status) if status is not None else None,
         "durationMs": round(duration, 1) if duration is not None else None,
         "outcome": str(entry.get("outcome") or ""),
+        "inProgress": bool(pick("in_progress", "inProgress")),
+        "phase": str(entry.get("phase") or ""),
+        "elapsedMs": round(elapsed, 1) if elapsed is not None else None,
     }
 
 
@@ -341,7 +347,8 @@ def collect_router(urls, token=""):
         base = base.rstrip("/")
         result = {"url": base, "ok": False, "error": "", "health": None,
                   "models": [], "metrics": {}, "inspect": {
-                      "ok": False, "count": 0, "error": "", "entries": []}}
+                      "ok": False, "count": 0, "activeCount": 0, "error": "",
+                      "entries": [], "active": []}}
         try:
             result["health"] = _get_json(base + "/healthz", token=token)
             result["ok"] = True
@@ -366,38 +373,50 @@ def collect_router(urls, token=""):
             try:
                 payload = _get_json(base + "/inspect?n=50", token=token)
                 raw = payload.get("entries") if isinstance(payload, dict) else []
+                raw_active = payload.get("active") if isinstance(payload, dict) else []
                 entries = []
                 for item in raw if isinstance(raw, list) else []:
                     clean = sanitize_inspection_entry(item)
                     if clean is not None:
                         entries.append(clean)
+                active = []
+                for item in raw_active if isinstance(raw_active, list) else []:
+                    clean = sanitize_inspection_entry(item)
+                    if clean is not None:
+                        active.append(clean)
                 result["inspect"] = {
                     "ok": True,
                     "count": len(entries),
+                    "activeCount": len(active),
                     "error": "",
                     "entries": entries,
+                    "active": active,
                 }
             except Exception as exc:
                 result["inspect"] = {
                     "ok": False,
                     "count": 0,
+                    "activeCount": 0,
                     "error": str(exc),
                     "entries": [],
+                    "active": [],
                 }
         else:
             result["inspect"] = {
                 "ok": False,
                 "count": 0,
+                "activeCount": 0,
                 "error": "no router token configured; /inspect skipped",
                 "entries": [],
+                "active": [],
             }
         return result
     return {"url": urls[0] if urls else "", "ok": False,
             "error": "; ".join(tried) or "no router url configured",
             "health": None, "models": [], "metrics": {},
-            "inspect": {"ok": False, "count": 0,
+            "inspect": {"ok": False, "count": 0, "activeCount": 0,
                         "error": "; ".join(tried) or "no router url configured",
-                        "entries": []}}
+                        "entries": [], "active": []}}
 
 
 def lanes_from(router):
@@ -722,21 +741,10 @@ def _origin_for_ip(ip, index):
     }
 
 
-def collect_origins(config, k8s, source_pods, router):
-    """Group recent `/inspect` request metadata by where it came from."""
-    inspect = router.get("inspect") if isinstance(router, dict) else None
-    if not isinstance(inspect, dict):
-        inspect = {
-            "ok": False,
-            "count": 0,
-            "error": str((router or {}).get("error") or "router inspect unavailable"),
-            "entries": [],
-        }
-    raw_entries = inspect.get("entries") if isinstance(inspect.get("entries"), list) else []
-    index = _origin_index(k8s or {}, source_pods or {}, (config or {}).get("hosts") or {})
+def _origin_requests(raw_entries, index):
+    """Sanitize inspection rows and attach the resolved source identity."""
     requests = []
-    groups = {}
-    for raw in raw_entries:
+    for raw in raw_entries if isinstance(raw_entries, list) else []:
         req = sanitize_inspection_entry(raw)
         if req is None:
             continue
@@ -749,18 +757,29 @@ def collect_origins(config, k8s, source_pods, router):
         req["sourcePod"] = source.get("pod", "")
         req["sourceHost"] = source.get("host", "")
         requests.append(req)
-        group = groups.setdefault(source["key"], {
-            "key": source["key"],
-            "label": source["label"],
-            "kind": source["kind"],
-            "clientIp": source["clientIp"],
-            "namespace": source.get("namespace", ""),
-            "pod": source.get("pod", ""),
-            "node": source.get("node", ""),
-            "host": source.get("host", ""),
+    return requests
+
+
+def _aggregate_origin_requests(requests, active=False):
+    groups = {}
+    for req in requests:
+        group = groups.setdefault(req["sourceKey"], {
+            "key": req["sourceKey"],
+            "label": req["sourceLabel"],
+            "kind": req["sourceKind"],
+            "clientIp": req.get("clientIp", ""),
+            "namespace": req.get("sourceNamespace", ""),
+            "pod": req.get("sourcePod", ""),
+            "node": req.get("sourceNode", ""),
+            "host": req.get("sourceHost", ""),
             "requests": 0,
             "successes": 0,
             "failures": 0,
+            "activeCount": 0,
+            "inProgress": False,
+            "phase": "",
+            "elapsedMs": None,
+            "startedEpochMs": 0,
             "lastEpochMs": 0,
             "lastTimestamp": "",
             "lastStatus": None,
@@ -773,11 +792,25 @@ def collect_origins(config, k8s, source_pods, router):
             "tools": set(),
         })
         group["requests"] += 1
-        status = req.get("status")
-        if isinstance(status, int) and 200 <= status < 400:
-            group["successes"] += 1
-        elif status is not None:
-            group["failures"] += 1
+        if active:
+            group["activeCount"] += 1
+            if req.get("inProgress"):
+                group["inProgress"] = True
+            phase = str(req.get("phase") or "")
+            if phase:
+                group["phase"] = phase
+            elapsed = req.get("elapsedMs")
+            if elapsed is not None:
+                group["elapsedMs"] = max(float(group.get("elapsedMs") or 0), float(elapsed))
+            started = int(req.get("epochMs") or 0)
+            if started and (not group["startedEpochMs"] or started < group["startedEpochMs"]):
+                group["startedEpochMs"] = started
+        else:
+            status = req.get("status")
+            if isinstance(status, int) and 200 <= status < 400:
+                group["successes"] += 1
+            elif status is not None:
+                group["failures"] += 1
         if req.get("model"):
             group["models"].add(str(req["model"]))
         if req.get("upstream"):
@@ -801,6 +834,28 @@ def collect_origins(config, k8s, source_pods, router):
         entries.append(group)
     entries.sort(key=lambda row: (int(row.get("lastEpochMs") or 0),
                                   int(row.get("requests") or 0)), reverse=True)
+    return entries
+
+
+def collect_origins(config, k8s, source_pods, router):
+    """Group recent `/inspect` metadata and live in-flight calls by source."""
+    inspect = router.get("inspect") if isinstance(router, dict) else None
+    if not isinstance(inspect, dict):
+        inspect = {
+            "ok": False,
+            "count": 0,
+            "activeCount": 0,
+            "error": str((router or {}).get("error") or "router inspect unavailable"),
+            "entries": [],
+            "active": [],
+        }
+    raw_entries = inspect.get("entries") if isinstance(inspect.get("entries"), list) else []
+    raw_active = inspect.get("active") if isinstance(inspect.get("active"), list) else []
+    index = _origin_index(k8s or {}, source_pods or {}, (config or {}).get("hosts") or {})
+    requests = _origin_requests(raw_entries, index)
+    active_requests = _origin_requests(raw_active, index)
+    entries = _aggregate_origin_requests(requests)
+    active_entries = _aggregate_origin_requests(active_requests, active=True)
     return {
         "ok": bool(inspect.get("ok")),
         "error": str(inspect.get("error") or ""),
@@ -808,6 +863,9 @@ def collect_origins(config, k8s, source_pods, router):
         "requestCount": len(requests),
         "entries": entries,
         "requests": requests,
+        "activeRequestCount": len(active_requests),
+        "active": active_entries,
+        "activeRequests": active_requests,
     }
 
 

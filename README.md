@@ -18,7 +18,7 @@ existing installs and pins keep working.
 - **MCP**: `reverb-miner-mcp` (Python stdio + optional HTTP JSON-RPC server) and
   `mcp.example.json` for MCP clients. AI fleet state is exposed read-only as
   `ai_fleet_status` (router health, per-lane concurrency, in-flight seats,
-  and recent inference request origins).
+  and recent/in-flight inference request origins).
 - **Windows manager**: `windows/ReverbMinerManager/` (WPF, .NET 10, win-x64).
 
 ## Quick start
@@ -92,14 +92,18 @@ also gates which control actions the MCP server accepts.
 
 ### Inference request origins
 
-`ai-fleet.py` reads recent request metadata from the router's `/inspect` endpoint
-when `ai_fleet.routerTokenFile` points to a bearer token file with operator
-access. The panel's collapsed **Inference sources** section resolves each
-request's `client_ip` against non-host-network pod IPs, Kubernetes node internal
-IPs, configured `fleet` host `ip` values, and loopback to label the caller
-(namespace/pod, node, host, local, or raw IP). Each origin carries call counts,
-models, upstream lanes, tool names, last status, and duration; the tooltip
-holds the full detail.
+`ai-fleet.py` reads recent and in-flight request metadata from the router's
+`/inspect` endpoint when `ai_fleet.routerTokenFile` points to a bearer token file
+with operator access. The panel's collapsed **Inference sources** section
+resolves each request's `client_ip` against non-host-network pod IPs, Kubernetes
+node internal IPs, configured `fleet` host `ip` values, and loopback to label
+the caller (namespace/pod, node, host, local, or raw IP). Each completed origin
+carries call counts, models, upstream lanes, tool names, last status, and
+duration; the tooltip holds the full detail. When `/inspect` exposes live
+`active` entries, the expanded section shows an **In flight right now** list
+with active request count, phase, elapsed time, model, upstream lane, and tools,
+and the collapsed summary names the active caller. The desktop card and bar
+tooltip also surface the active source.
 
 `ai_fleet.sourceNamespaces` scopes the pod lookup: list the namespaces to query,
 or use `["*"]` for all namespaces; leaving it empty reuses `ai_fleet.namespaces`.
@@ -165,8 +169,9 @@ Tools:
 - `swap_status`, `swap_plan`, `swap_receipt` (read-only card/roll helpers)
 - `swap_action` — applies a swap ledger action; requires `mcp.allow_control: true`
 - `fleet_status` (`poll.py` data), `gpu_status` (`gpu.py` data), `reconcile`
-- `ai_fleet_status` — router health, lanes, recent inference request origins
-  (pod/node/host/IP, models, tools, status, duration; no prompt previews)
+- `ai_fleet_status` — router health, lanes, recent and in-flight inference
+  request origins (pod/node/host/IP, models, tools, status, duration, phase,
+  elapsed; no prompt previews)
 - `miner_control` — `status`/`holds` are read-only; control actions require
   `mcp.allow_control: true` in the config and must be allowed by the configured
   `state_machines.miner.actions`.

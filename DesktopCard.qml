@@ -158,6 +158,12 @@ Item {
     var origins = f.origins && Array.isArray(f.origins.entries) ? f.origins.entries : []
     if (f.origins && f.origins.ok === true && origins.length > 0)
       parts.push(origins.length + " source" + (origins.length === 1 ? "" : "s"))
+    var activeOrigins = f.origins && Array.isArray(f.origins.active) ? f.origins.active : []
+    if (f.origins && f.origins.ok === true && activeOrigins.length > 0) {
+      var topActive = activeOrigins[0] || ({})
+      var activeText = String(topActive.label || topActive.clientIp || "")
+      if (activeText !== "") parts.push("active " + activeText)
+    }
     return parts.join("  ·  ")
   }
 

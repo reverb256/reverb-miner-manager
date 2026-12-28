@@ -52,9 +52,10 @@ fleet_llm_router_routing_decisions_total{selected_upstream="lane-a",model="qwen4
 """
 
 
-def fake_transport(module, seen=None, inspect_entries=None):
+def fake_transport(module, seen=None, inspect_entries=None, inspect_active=None):
     """Point every network helper at canned responses."""
     inspect_entries = [] if inspect_entries is None else inspect_entries
+    inspect_active = [] if inspect_active is None else inspect_active
 
     def record(url, token):
         if seen is not None:
@@ -68,7 +69,8 @@ def fake_transport(module, seen=None, inspect_entries=None):
             return ROUTER_MODELS
         if url.split("?", 1)[0].endswith("/inspect"):
             return {"router": "fleet-llm-router", "count": len(inspect_entries),
-                    "entries": inspect_entries}
+                    "active_count": len(inspect_active),
+                    "entries": inspect_entries, "active": inspect_active}
         raise AssertionError(f"unexpected json url {url}")
 
     def fake_get_text(url, timeout=None, token=""):
@@ -211,6 +213,64 @@ class Collector(unittest.TestCase):
         serialized = json.dumps(payload)
         self.assertNotIn("SECRET", serialized)
         self.assertNotIn("unit-test-token", serialized)
+
+    def test_live_inflight_origins_resolve_and_stay_sanitized(self):
+        active = [{
+            "timestamp": "2026-01-02T03:04:05Z", "ts": 1767323045.0,
+            "request_id": "live-1", "client_ip": "192.0.2.50",
+            "path": "/v1/chat/completions", "model": "live-model", "messages": 4,
+            "tools": ["terminal"], "upstream": "lane-a", "status": 200,
+            "phase": "streaming", "in_progress": True, "elapsed_ms": 12345.6,
+            "user_preview": "SECRET USER PROMPT",
+            "body_preview": "SECRET BODY PAYLOAD",
+            "authorization": "Bearer SECRET TOKEN",
+        }]
+        fake_transport(self.mod, self.calls, inspect_active=active)
+        with mock.patch.object(self.mod, "collect_origin_pods", return_value={
+                "ok": True, "error": "", "pods": [{
+                    "name": "worker-1", "namespace": "agents", "node": "alpha",
+                    "ip": "192.0.2.50", "hostNetwork": False}]}):
+            payload = self.mod.collect_ai_fleet({
+                "routerUrls": ["http://router.test:8088"],
+                "namespaces": [], "modelDirs": [], "hosts": {},
+                "sourceNamespaces": ["agents"],
+            })
+        self.assertTrue(payload["router"]["inspect"]["ok"])
+        self.assertEqual(payload["router"]["inspect"]["activeCount"], 1)
+        origin = payload["origins"]
+        self.assertEqual(origin["requestCount"], 0)
+        self.assertEqual(origin["activeRequestCount"], 1)
+        self.assertEqual(len(origin["active"]), 1)
+        live = origin["active"][0]
+        self.assertEqual(live["kind"], "pod")
+        self.assertEqual(live["label"], "agents/worker-1")
+        self.assertEqual(live["activeCount"], 1)
+        self.assertTrue(live["inProgress"])
+        self.assertEqual(live["phase"], "streaming")
+        self.assertEqual(live["elapsedMs"], 12345.6)
+        self.assertEqual(live["lastModel"], "live-model")
+        self.assertEqual(live["lastUpstream"], "lane-a")
+        self.assertEqual(live["tools"], ["terminal"])
+        live_req = origin["activeRequests"][0]
+        self.assertEqual(live_req["sourceKind"], "pod")
+        self.assertTrue(live_req["inProgress"])
+        self.assertEqual(live_req["phase"], "streaming")
+        self.assertNotIn("user_preview", live_req)
+        self.assertNotIn("body_preview", live_req)
+        serialized = json.dumps(payload)
+        self.assertNotIn("SECRET", serialized)
+        self.assertNotIn("unit-test-token", serialized)
+
+        completed = self.mod.collect_origins(
+            {"hosts": {}},
+            {"pods": []},
+            {"pods": []},
+            {"inspect": {"ok": True, "error": "", "entries": [], "active": active}},
+        )
+        self.assertEqual(completed["activeRequestCount"], 1)
+        self.assertEqual(completed["entries"], [])
+        self.assertEqual(completed["requests"], [])
+        self.assertEqual(completed["active"][0]["lastStatus"], 200)
 
     def test_origins_resolve_pod_node_host_local_and_raw_ip(self):
         entries = [
@@ -365,9 +425,13 @@ class OriginUiWiring(unittest.TestCase):
         row = (ROOT / "components" / "WorkloadRow.qml").read_text(encoding="utf-8")
         self.assertIn('label: "Inference sources"', panel)
         self.assertIn("root.inferenceOriginHost(modelData)", panel)
+        self.assertIn("root.inferenceActiveOrigins", panel)
+        self.assertIn("In flight", panel)
         self.assertIn("aiOrigins", main)
+        self.assertIn("aiActiveOrigins", main)
         self.assertIn("f.origins", desktop)
         self.assertIn("Inference sources", bar)
+        self.assertIn("In flight", bar)
         self.assertIn("tooltipText", row)
 
 

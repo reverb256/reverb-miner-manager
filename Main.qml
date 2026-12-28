@@ -694,6 +694,11 @@ Item {
     var origins = aiFleet.origins || ({})
     return Array.isArray(origins.entries) ? origins.entries : []
   }
+  readonly property var aiActiveOrigins: {
+    var origins = aiFleet.origins || ({})
+    return Array.isArray(origins.active) ? origins.active : []
+  }
+  readonly property int aiActiveOriginCount: Number((aiFleet.origins || ({})).activeRequestCount || 0)
   readonly property string aiOriginSummary: {
     var origins = aiFleet.origins || ({})
     if (origins.ok !== true) return ""

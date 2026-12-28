@@ -3,15 +3,18 @@
 
 One JSON object on stdout, nothing else. Sources, in order of importance:
 
-  router    ai-fleet-gateway /healthz, /v1/models, /metrics (Prometheus;
-            /metrics only when a router token file is configured)
-  k8s       the AI namespaces' pods and deployments
+  router    ai-fleet-gateway /healthz, /v1/models, /metrics, /inspect
+            (/metrics and /inspect only when a router token file is configured;
+            /inspect is reduced to request metadata — prompt previews are dropped)
+  k8s       the AI namespaces' pods and deployments, plus the IP-to-origin
+            index (pod, node, configured host) for recent inference requests
   gpus      nvidia-smi, locally and over ssh for the rest of the fleet
   models    on-disk model inventory (sizes only, no contents)
 
 Every source degrades on its own: a dead router, a missing kubeconfig or an
 unreachable host produces an entry with `ok: false` and an `error`, never an
-exception that blanks the whole poll. Secrets are never read and never printed.
+exception that blanks the whole poll. The router bearer token is never printed,
+and request prompt/body previews are never emitted.
 
 Overrides, all optional:
   $AI_FLEET_ROUTER_URL  router base URL override
@@ -54,7 +57,7 @@ def _config():
     """Read the ai_fleet section of the miner-manager config.
 
     The GPU host list is reused from the fleet section: each host contributes
-    {local, ssh}. Missing file means empty defaults, bad file is an error
+    {local, ip, ssh}. Missing file means empty defaults, bad file is an error
     string the poll reports rather than a crash."""
     path = os.environ.get(AI_FLEET_ENV) or os.path.expanduser(
         os.environ.get(MINER_MANAGER_CONFIG_ENV) or MINER_MANAGER_CONFIG_PATH
@@ -74,12 +77,14 @@ def _config():
     for name, spec in (data.get("fleet") or {}).items():
         if isinstance(spec, dict):
             hosts[name] = {"local": bool(spec.get("local")),
+                           "ip": str(spec.get("ip") or "").strip(),
                            "ssh": str(spec.get("ssh") or name)}
     return {
         "routerUrls": [str(u).rstrip("/") for u in (section.get("routerUrls") or []) if str(u).strip()],
         "namespaces": [str(n) for n in (section.get("namespaces") or []) if str(n).strip()],
         "modelDirs": [str(d) for d in (section.get("modelDirs") or []) if str(d).strip()],
         "routerTokenFile": str(section.get("routerTokenFile") or "").strip(),
+        "sourceNamespaces": [str(n) for n in (section.get("sourceNamespaces") or []) if str(n).strip()],
         "hosts": hosts,
     }, path, ""
 
@@ -88,8 +93,9 @@ def _router_token(config):
     """Read the optional router bearer token from env override or config file.
 
     Never printed; an absent/unreadable file returns empty so the collector
-    degrades instead of failing. Without a token `/metrics` is skipped so the
-    plugin does not spam 401s at the router's authenticated metrics endpoint.
+    degrades instead of failing. Without a token `/metrics` and `/inspect` are
+    skipped so the plugin does not spam 401s at the router's authenticated
+    endpoints.
     """
     path = os.environ.get("AI_FLEET_ROUTER_TOKEN_FILE") or (config or {}).get("routerTokenFile") or ""
     if not path:
@@ -255,12 +261,87 @@ def summarize_metrics(metrics):
     return summary
 
 
+def _number_or_none(value):
+    """Coerce a JSON number while keeping booleans and junk out of the math."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _int_or_zero(value):
+    number = _number_or_none(value)
+    return int(number) if number is not None else 0
+
+
+def sanitize_inspection_entry(entry):
+    """Keep request METADATA only; prompt and body previews never leave here.
+
+    `/inspect` is richer than the durable access log (it includes
+    user_preview/body_preview). The plugin's contract is observability without
+    content: copy only the allowlisted metadata fields and discard everything
+    that could contain user input or credentials.
+    """
+    if not isinstance(entry, dict):
+        return None
+    tools = []
+    raw_tools = entry.get("tools")
+    if isinstance(raw_tools, list):
+        for item in raw_tools:
+            name = str(item).strip() if item is not None else ""
+            if name and name not in tools:
+                tools.append(name)
+            if len(tools) >= 32:
+                break
+    ts = _number_or_none(entry.get("ts"))
+    if ts is None:
+        epoch_ms_in = _number_or_none(entry.get("epochMs"))
+        ts = epoch_ms_in / 1000.0 if epoch_ms_in is not None else None
+    duration = _number_or_none(entry.get("duration_ms"))
+    if duration is None:
+        duration = _number_or_none(entry.get("durationMs"))
+    status = _number_or_none(entry.get("status"))
+    epoch_ms = int(ts * 1000) if ts is not None else 0
+
+    def pick(raw_key, clean_key):
+        value = entry.get(raw_key)
+        return value if value is not None else entry.get(clean_key)
+
+    return {
+        "timestamp": str(entry.get("timestamp") or ""),
+        "epochMs": epoch_ms,
+        "completedEpochMs": (int((ts + duration / 1000.0) * 1000)
+                             if ts is not None and duration is not None else
+                             (_int_or_zero(entry.get("completedEpochMs")) or epoch_ms)),
+        "requestId": str(pick("request_id", "requestId") or ""),
+        "traceId": str(pick("trace_id", "traceId") or ""),
+        "clientIp": str(pick("client_ip", "clientIp") or ""),
+        "client": str(entry.get("client") or ""),
+        "auth": str(entry.get("auth") or ""),
+        "path": str(entry.get("path") or ""),
+        "model": str(entry.get("model") or ""),
+        "messages": _int_or_zero(entry.get("messages")),
+        "bytesIn": _int_or_zero(pick("bytes_in", "bytesIn")),
+        "stream": bool(entry.get("stream")),
+        "tools": tools,
+        "upstream": str(entry.get("upstream") or ""),
+        "status": int(status) if status is not None else None,
+        "durationMs": round(duration, 1) if duration is not None else None,
+        "outcome": str(entry.get("outcome") or ""),
+    }
+
+
 def collect_router(urls, token=""):
     tried = []
     for base in urls:
         base = base.rstrip("/")
         result = {"url": base, "ok": False, "error": "", "health": None,
-                  "models": [], "metrics": {}}
+                  "models": [], "metrics": {}, "inspect": {
+                      "ok": False, "count": 0, "error": "", "entries": []}}
         try:
             result["health"] = _get_json(base + "/healthz", token=token)
             result["ok"] = True
@@ -281,10 +362,42 @@ def collect_router(urls, token=""):
                 result["metricsError"] = str(exc)
         else:
             result["metricsError"] = "no router token configured; /metrics skipped"
+        if token:
+            try:
+                payload = _get_json(base + "/inspect?n=50", token=token)
+                raw = payload.get("entries") if isinstance(payload, dict) else []
+                entries = []
+                for item in raw if isinstance(raw, list) else []:
+                    clean = sanitize_inspection_entry(item)
+                    if clean is not None:
+                        entries.append(clean)
+                result["inspect"] = {
+                    "ok": True,
+                    "count": len(entries),
+                    "error": "",
+                    "entries": entries,
+                }
+            except Exception as exc:
+                result["inspect"] = {
+                    "ok": False,
+                    "count": 0,
+                    "error": str(exc),
+                    "entries": [],
+                }
+        else:
+            result["inspect"] = {
+                "ok": False,
+                "count": 0,
+                "error": "no router token configured; /inspect skipped",
+                "entries": [],
+            }
         return result
     return {"url": urls[0] if urls else "", "ok": False,
             "error": "; ".join(tried) or "no router url configured",
-            "health": None, "models": [], "metrics": {}}
+            "health": None, "models": [], "metrics": {},
+            "inspect": {"ok": False, "count": 0,
+                        "error": "; ".join(tried) or "no router url configured",
+                        "entries": []}}
 
 
 def lanes_from(router):
@@ -413,6 +526,8 @@ def collect_k8s(namespaces):
                 "namespace": meta.get("namespace", ""),
                 "node": item.get("spec", {}).get("nodeName", ""),
                 "phase": status.get("phase", ""),
+                "ip": status.get("podIP", ""),
+                "hostNetwork": bool(item.get("spec", {}).get("hostNetwork")),
                 "ready": conditions.get("Ready") == "True",
                 "restarts": sum(int(c.get("restartCount") or 0) for c in status.get("containerStatuses", []) or []),
                 "image": containers[0].get("image", "") if containers else "",
@@ -450,8 +565,12 @@ def collect_k8s(namespaces):
             for item in json.loads(stdout).get("items", []):
                 conditions = {c.get("type"): c.get("status")
                               for c in item.get("status", {}).get("conditions", [])}
+                addresses = {a.get("type"): a.get("address", "")
+                             for a in item.get("status", {}).get("addresses", [])}
                 result["nodes"].append({
                     "name": item.get("metadata", {}).get("name", ""),
+                    "internalIP": addresses.get("InternalIP", ""),
+                    "hostname": addresses.get("Hostname", ""),
                     "ready": conditions.get("Ready") == "True",
                     "roles": [label.split("/", 1)[1] for label
                               in (item.get("metadata", {}).get("labels", {}) or {})
@@ -462,6 +581,234 @@ def collect_k8s(namespaces):
 
     result["ok"] = True
     return result
+
+
+def collect_origin_pods(namespaces):
+    """Pod IP -> pod identity lookup for inference request origins.
+
+    "*" in the configured list asks for every namespace (`kubectl get pods
+    -A`); otherwise only the named namespaces are queried. One failed lookup
+    degrades to an error string; origins still map nodes/hosts and raw IPs."""
+    result = {"ok": False, "error": "", "pods": []}
+    namespaces = [str(n).strip() for n in (namespaces or []) if str(n).strip()]
+    if not namespaces:
+        result["error"] = "no source namespaces configured"
+        return result
+    argv = ["kubectl"]
+    if "*" in namespaces:
+        argv += ["get", "pods", "-A", "-o", "json"]
+    else:
+        argv += sum((["-n", ns] for ns in namespaces), []) + ["get", "pods", "-o", "json"]
+    try:
+        code, stdout, stderr = _run(argv, KUBECTL_SECONDS)
+        if code != 0:
+            result["error"] = (stderr or stdout).strip()[:200]
+            return result
+        payload = json.loads(stdout)
+        for item in payload.get("items", []):
+            meta = item.get("metadata", {})
+            status = item.get("status", {})
+            spec = item.get("spec", {})
+            result["pods"].append({
+                "name": meta.get("name", ""),
+                "namespace": meta.get("namespace", ""),
+                "node": spec.get("nodeName", ""),
+                "ip": status.get("podIP", ""),
+                "hostNetwork": bool(spec.get("hostNetwork")),
+                "phase": status.get("phase", ""),
+            })
+    except (subprocess.TimeoutExpired, OSError, ValueError, AttributeError) as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        return result
+    result["ok"] = True
+    return result
+
+
+def _origin_index(k8s, source_pods, hosts):
+    """Build IP -> origin lookup from pods, node addresses, then configured hosts.
+
+    Host-network pods share the node IP, so they are excluded from the pod map:
+    a request from that IP is a request from the node (e.g. a local agent), not
+    from an arbitrary cilium/kube-proxy pod that happens to listen there."""
+    pods = {}
+    for row in (k8s.get("pods") or []) + (source_pods.get("pods") or []):
+        if not isinstance(row, dict) or row.get("hostNetwork"):
+            continue
+        ip = str(row.get("ip") or "").strip()
+        if not ip:
+            continue
+        namespace = str(row.get("namespace") or "")
+        name = str(row.get("name") or "")
+        pods[ip] = {
+            "key": f"pod:{namespace}/{name}",
+            "label": f"{namespace}/{name}" if namespace else name,
+            "kind": "pod",
+            "clientIp": ip,
+            "namespace": namespace,
+            "pod": name,
+            "node": str(row.get("node") or ""),
+            "host": "",
+        }
+    nodes = {}
+    for row in k8s.get("nodes") or []:
+        if not isinstance(row, dict):
+            continue
+        ip = str(row.get("internalIP") or "").strip()
+        if not ip:
+            continue
+        hostname = str(row.get("hostname") or row.get("name") or "").strip()
+        nodes[ip] = {
+            "key": "node:" + hostname,
+            "label": hostname or ip,
+            "kind": "node",
+            "clientIp": ip,
+            "namespace": "",
+            "pod": "",
+            "node": hostname,
+            "host": hostname,
+        }
+    hosts_by_ip = {}
+    local_host = ""
+    for name, spec in (hosts or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        if spec.get("local"):
+            local_host = str(name)
+        ip = str(spec.get("ip") or "").strip()
+        if ip:
+            hosts_by_ip[ip] = {
+                "key": "host:" + str(name),
+                "label": str(name),
+                "kind": "host",
+                "clientIp": ip,
+                "namespace": "",
+                "pod": "",
+                "node": str(name),
+                "host": str(name),
+            }
+    return pods, nodes, hosts_by_ip, local_host
+
+
+def _origin_for_ip(ip, index):
+    pods, nodes, hosts_by_ip, local_host = index
+    ip = str(ip or "").strip()
+    if ip in pods:
+        return pods[ip]
+    if ip in nodes:
+        return nodes[ip]
+    if ip in ("127.0.0.1", "::1", "localhost") or ip.startswith("127."):
+        label = local_host or "local"
+        return {
+            "key": "local:" + label,
+            "label": label,
+            "kind": "local",
+            "clientIp": ip,
+            "namespace": "",
+            "pod": "",
+            "node": label if local_host else "",
+            "host": label if local_host else "",
+        }
+    if ip in hosts_by_ip:
+        return hosts_by_ip[ip]
+    return {
+        "key": "ip:" + (ip or "unknown"),
+        "label": ip or "unknown",
+        "kind": "ip",
+        "clientIp": ip,
+        "namespace": "",
+        "pod": "",
+        "node": "",
+        "host": "",
+    }
+
+
+def collect_origins(config, k8s, source_pods, router):
+    """Group recent `/inspect` request metadata by where it came from."""
+    inspect = router.get("inspect") if isinstance(router, dict) else None
+    if not isinstance(inspect, dict):
+        inspect = {
+            "ok": False,
+            "count": 0,
+            "error": str((router or {}).get("error") or "router inspect unavailable"),
+            "entries": [],
+        }
+    raw_entries = inspect.get("entries") if isinstance(inspect.get("entries"), list) else []
+    index = _origin_index(k8s or {}, source_pods or {}, (config or {}).get("hosts") or {})
+    requests = []
+    groups = {}
+    for raw in raw_entries:
+        req = sanitize_inspection_entry(raw)
+        if req is None:
+            continue
+        source = _origin_for_ip(req.get("clientIp"), index)
+        req["sourceKey"] = source["key"]
+        req["sourceLabel"] = source["label"]
+        req["sourceKind"] = source["kind"]
+        req["sourceNode"] = source.get("node", "")
+        req["sourceNamespace"] = source.get("namespace", "")
+        req["sourcePod"] = source.get("pod", "")
+        req["sourceHost"] = source.get("host", "")
+        requests.append(req)
+        group = groups.setdefault(source["key"], {
+            "key": source["key"],
+            "label": source["label"],
+            "kind": source["kind"],
+            "clientIp": source["clientIp"],
+            "namespace": source.get("namespace", ""),
+            "pod": source.get("pod", ""),
+            "node": source.get("node", ""),
+            "host": source.get("host", ""),
+            "requests": 0,
+            "successes": 0,
+            "failures": 0,
+            "lastEpochMs": 0,
+            "lastTimestamp": "",
+            "lastStatus": None,
+            "lastModel": "",
+            "lastUpstream": "",
+            "lastDurationMs": None,
+            "lastTools": [],
+            "models": set(),
+            "upstreams": set(),
+            "tools": set(),
+        })
+        group["requests"] += 1
+        status = req.get("status")
+        if isinstance(status, int) and 200 <= status < 400:
+            group["successes"] += 1
+        elif status is not None:
+            group["failures"] += 1
+        if req.get("model"):
+            group["models"].add(str(req["model"]))
+        if req.get("upstream"):
+            group["upstreams"].add(str(req["upstream"]))
+        for tool in req.get("tools") or []:
+            group["tools"].add(str(tool))
+        seen = int(req.get("completedEpochMs") or req.get("epochMs") or 0)
+        if seen >= int(group.get("lastEpochMs") or 0):
+            group["lastEpochMs"] = seen
+            group["lastTimestamp"] = str(req.get("timestamp") or "")
+            group["lastStatus"] = req.get("status")
+            group["lastModel"] = str(req.get("model") or "")
+            group["lastUpstream"] = str(req.get("upstream") or "")
+            group["lastDurationMs"] = req.get("durationMs")
+            group["lastTools"] = list(req.get("tools") or [])
+    entries = []
+    for group in groups.values():
+        group["models"] = sorted(group["models"])
+        group["upstreams"] = sorted(group["upstreams"])
+        group["tools"] = sorted(group["tools"])
+        entries.append(group)
+    entries.sort(key=lambda row: (int(row.get("lastEpochMs") or 0),
+                                  int(row.get("requests") or 0)), reverse=True)
+    return {
+        "ok": bool(inspect.get("ok")),
+        "error": str(inspect.get("error") or ""),
+        "count": len(entries),
+        "requestCount": len(requests),
+        "entries": entries,
+        "requests": requests,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -584,9 +931,9 @@ def collect_models(directories):
 def collect_ai_fleet(config):
     """Collect one AI fleet snapshot from a config dict.
 
-    config shape: {routerUrls, namespaces, modelDirs, hosts}. This is the
-    single entry point used by both main() (standalone poll) and the MCP
-    tool (in-process, config already loaded)."""
+    config shape: {routerUrls, routerTokenFile, namespaces, sourceNamespaces,
+    modelDirs, hosts}. This is the single entry point used by both main()
+    (standalone poll) and the MCP tool (in-process, config already loaded)."""
     router_urls = config.get("routerUrls") or (
         [os.environ["AI_FLEET_ROUTER_URL"].rstrip("/")]
         if os.environ.get("AI_FLEET_ROUTER_URL") else [])
@@ -597,6 +944,13 @@ def collect_ai_fleet(config):
     router = collect_router(router_urls, _router_token(config))
     router_lanes = lanes_from(router)
     k8s = collect_k8s(namespaces)
+    source_namespaces = config.get("sourceNamespaces") or []
+    if source_namespaces and source_namespaces != namespaces:
+        source_pods = collect_origin_pods(source_namespaces)
+    else:
+        source_pods = {"ok": True, "error": "", "pods": k8s.get("pods") or []}
+    origins = collect_origins(config, k8s, source_pods, router)
+    origins["indexError"] = str(source_pods.get("error") or "")
     gpus = collect_gpus(hosts)
     models = collect_models(model_dirs)
 
@@ -606,6 +960,7 @@ def collect_ai_fleet(config):
         "router": router,
         "lanes": router_lanes,
         "discoveryLanes": discovery_from(router, router_lanes),
+        "origins": origins,
         "k8s": k8s,
         "gpus": gpus,
         "models": models,

@@ -136,7 +136,9 @@ TOOLS = [
         "name": "ai_fleet_status",
         "description": (
             "Read the AI inference fleet: router health, per-lane concurrency, "
-            "in-flight seats, admission waits, and GPU host readings (read-only)."
+            "in-flight seats, admission waits, recent inference request origins "
+            "(pod/node/host/IP plus models, tools, status and duration), and GPU "
+            "host readings (read-only). Prompt previews are never emitted."
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },
@@ -262,11 +264,15 @@ def _tool_ai_fleet_status(loaded, *_):
     for name, spec_ in (loaded.get("fleet") or {}).items():
         if isinstance(spec_, dict):
             hosts[name] = {"local": bool(spec_.get("local")),
+                           "ip": str(spec_.get("ip") or "").strip(),
                            "ssh": str(spec_.get("ssh") or name)}
     return mod.collect_ai_fleet({
         "routerUrls": [str(u).rstrip("/") for u in (section.get("routerUrls") or [])
                        if str(u).strip()],
+        "routerTokenFile": str(section.get("routerTokenFile") or "").strip(),
         "namespaces": [str(n) for n in (section.get("namespaces") or []) if str(n).strip()],
+        "sourceNamespaces": [str(n) for n in (section.get("sourceNamespaces") or [])
+                             if str(n).strip()],
         "modelDirs": [str(d) for d in (section.get("modelDirs") or []) if str(d).strip()],
         "hosts": hosts,
     })

@@ -92,6 +92,7 @@ Panel {
   // panel is sized for the collapsed pane, so expanding is a deliberate act.
   property bool workloadsExpanded: false
   property bool aiExpanded: false
+  property bool inferenceSourcesExpanded: false
   property bool revenueExpanded: false
   property bool k8sExpanded: false
   property bool modelsExpanded: false
@@ -359,6 +360,118 @@ Panel {
     if (root.aiCounts.inactive > 0) parts.push(root.aiCounts.inactive + " inactive")
     if (root.aiCounts.unknown > 0) parts.push(root.aiCounts.unknown + " unknown")
     return parts.join("  ·  ")
+  }
+
+  // ---- Inference request origins ------------------------------------------
+  // ai-fleet.py maps recent router /inspect metadata (never prompt text) from
+  // client_ip to the pod, node, configured host, or raw IP that sent it. This
+  // is the attribution the broker's "llama slot generating" pause reason lacks:
+  // the collapsed line stays quiet until there is a router or an origin row,
+  // and the expanded list names who caused the card to pause.
+  readonly property var inferenceOriginsData: {
+    var f = root.fleet ? root.fleet.aiFleet : null
+    return f && f.origins ? f.origins : null
+  }
+  readonly property var inferenceSources: {
+    var data = root.inferenceOriginsData
+    return data && Array.isArray(data.entries) ? data.entries : []
+  }
+  readonly property bool inferenceSourcesVisible: {
+    var f = root.fleet ? root.fleet.aiFleet : null
+    if (!f || !f.origins) return false
+    if (f.router && f.router.ok === true) return true
+    return root.inferenceSources.length > 0
+  }
+  readonly property bool inferenceSourcesError: {
+    var data = root.inferenceOriginsData
+    return !!data && data.ok !== true
+  }
+  readonly property string inferenceSourcesSummary: {
+    var data = root.inferenceOriginsData
+    if (!data) return ""
+    if (data.ok !== true)
+      return "unavailable" + (String(data.error || "") !== ""
+        ? "  ·  " + String(data.error) : "")
+    var n = root.inferenceSources.length
+    var calls = Number(data.requestCount || 0)
+    return n + " source" + (n === 1 ? "" : "s")
+      + "  ·  " + calls + " recent call" + (calls === 1 ? "" : "s")
+  }
+
+  function twoDigit(value) {
+    return value < 10 ? "0" + value : "" + value
+  }
+
+  function inferenceClock(entry) {
+    if (!entry) return ""
+    var raw = String(entry.lastTimestamp || "")
+    var parsed = Date.parse(raw)
+    if (isNaN(parsed)) parsed = Number(entry.lastEpochMs || 0)
+    if (!parsed) return ""
+    var moment = new Date(parsed)
+    if (isNaN(moment.getTime())) return ""
+    return twoDigit(moment.getHours()) + ":" + twoDigit(moment.getMinutes())
+      + ":" + twoDigit(moment.getSeconds())
+  }
+
+  function inferenceOriginHost(entry) {
+    if (!entry) return ""
+    var parts = []
+    if (String(entry.clientIp || "") !== "") parts.push(String(entry.clientIp))
+    var node = String(entry.node || "")
+    if (node !== "" && node !== String(entry.label || "")) parts.push("node " + node)
+    var calls = Number(entry.requests || 0)
+    parts.push(calls + " call" + (calls === 1 ? "" : "s"))
+    var when = root.inferenceClock(entry)
+    if (when !== "") parts.push("last " + when)
+    return parts.join("  ·  ")
+  }
+
+  function inferenceOriginDetail(entry) {
+    if (!entry) return ""
+    var parts = []
+    var model = String(entry.lastModel || "")
+    var upstream = String(entry.lastUpstream || "")
+    if (model !== "") parts.push(model + (upstream !== "" ? " → " + upstream : ""))
+    else if (upstream !== "") parts.push(upstream)
+    var tools = Array.isArray(entry.lastTools) && entry.lastTools.length > 0
+      ? entry.lastTools : (Array.isArray(entry.tools) ? entry.tools : [])
+    if (tools.length > 0) {
+      var shown = []
+      for (var i = 0; i < tools.length && i < 3; i++) shown.push(String(tools[i]))
+      var toolText = shown.join(", ")
+      if (tools.length > 3) toolText += " +" + (tools.length - 3)
+      parts.push(toolText)
+    }
+    return parts.join("  ·  ")
+  }
+
+  function inferenceOriginTooltip(entry) {
+    if (!entry) return ""
+    var lines = []
+    var where = [String(entry.kind || "ip"), String(entry.clientIp || "")]
+    if (String(entry.namespace || "") !== "") where.push(String(entry.namespace))
+    if (String(entry.pod || "") !== "") where.push(String(entry.pod))
+    if (String(entry.node || "") !== "") where.push("node " + String(entry.node))
+    lines.push(where.join("  ·  "))
+    lines.push("requests " + Number(entry.requests || 0)
+      + "  ·  ok " + Number(entry.successes || 0)
+      + "  ·  failed " + Number(entry.failures || 0))
+    if (Array.isArray(entry.models) && entry.models.length > 0)
+      lines.push("models: " + entry.models.join(", "))
+    if (Array.isArray(entry.upstreams) && entry.upstreams.length > 0)
+      lines.push("upstreams: " + entry.upstreams.join(", "))
+    if (Array.isArray(entry.tools) && entry.tools.length > 0)
+      lines.push("tools: " + entry.tools.join(", "))
+    var last = []
+    if (entry.lastStatus !== null && entry.lastStatus !== undefined)
+      last.push("status " + Number(entry.lastStatus))
+    if (entry.lastDurationMs !== null && entry.lastDurationMs !== undefined)
+      last.push((Number(entry.lastDurationMs) / 1000).toFixed(1) + "s")
+    var when = root.inferenceClock(entry)
+    if (when !== "") last.push(when)
+    if (last.length > 0) lines.push("last: " + last.join("  ·  "))
+    return lines.join("\n")
   }
 
   function aiBusy(id) {
@@ -1023,6 +1136,79 @@ Panel {
               onSwitchRequested: if (root.fleet && aiRow.switchTo)
                 root.fleet.aiSwitch(modelData, aiRow.switchTo)
             }
+          }
+        }
+
+        // ---- Inference sources: who is sending the requests that pause GPUs --
+        PanelSeparator {
+          visible: root.inferenceSourcesVisible
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.inferenceSourcesVisible
+          width: parent.width
+          label: "Inference sources"
+          summaryText: root.inferenceSourcesSummary
+          expanded: root.inferenceSourcesExpanded
+          alarming: root.inferenceSourcesError
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.inferenceSourcesExpanded = !root.inferenceSourcesExpanded
+        }
+
+        Column {
+          id: inferenceSourcesColumn
+          visible: root.inferenceSourcesExpanded && root.inferenceSourcesVisible
+          width: parent.width
+          spacing: Style.spacing.md
+
+          Text {
+            visible: root.inferenceSourcesError
+            width: parent.width
+            leftPadding: Style.space(10)
+            rightPadding: Style.space(10)
+            text: root.inferenceOriginsData
+              ? String(root.inferenceOriginsData.error || "router request origins unavailable")
+              : ""
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+          }
+
+          Repeater {
+            model: root.inferenceSources
+
+            WorkloadRow {
+              required property var modelData
+
+              width: inferenceSourcesColumn.width
+              name: String(modelData.label || modelData.clientIp || "")
+              hostText: root.inferenceOriginHost(modelData)
+              stateText: String(modelData.kind || "ip")
+              stateHealthy: Number(modelData.failures || 0) === 0
+              stateDimmed: false
+              detailText: root.inferenceOriginDetail(modelData)
+              tooltipText: root.inferenceOriginTooltip(modelData)
+              foreground: root.foreground
+              urgent: root.urgent
+              fontFamily: root.fontFamily
+            }
+          }
+
+          Text {
+            visible: root.inferenceSources.length === 0 && !root.inferenceSourcesError
+            width: parent.width
+            leftPadding: Style.space(10)
+            rightPadding: Style.space(10)
+            text: "No recent inference calls"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            textFormat: Text.PlainText
           }
         }
 

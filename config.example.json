@@ -477,7 +477,9 @@
   "ai_fleet": {
     "routerUrls": [],
     "namespaces": [],
-    "modelDirs": []
+    "modelDirs": [],
+    "routerTokenFile": "",
+    "sourceNamespaces": []
   },
   "k8s": {
     "namespace": "",

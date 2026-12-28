@@ -220,6 +220,17 @@ class ConfigAndFleet(unittest.TestCase):
         self.assertIn("onEvictRequested", panel)
         self.assertIn('runAction("evict"', main_qml)
 
+    def test_inference_origin_observability_is_wired_into_the_panel(self):
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        main_qml = (ROOT / "Main.qml").read_text(encoding="utf-8")
+        desktop = (ROOT / "DesktopCard.qml").read_text(encoding="utf-8")
+        bar = (ROOT / "BarWidget.qml").read_text(encoding="utf-8")
+        self.assertIn("Inference sources", panel)
+        self.assertIn("inferenceOriginTooltip", panel)
+        self.assertIn("aiOrigins", main_qml)
+        self.assertIn("f.origins", desktop)
+        self.assertIn("Inference sources", bar)
+
 
 class BrokerStatusMerge(unittest.TestCase):
     @classmethod

@@ -479,6 +479,7 @@
     "namespaces": [],
     "modelDirs": [],
     "routerTokenFile": "",
+    "clientTokenFile": "",
     "sourceNamespaces": []
   },
   "k8s": {

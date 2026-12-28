@@ -109,6 +109,7 @@ DEFAULT_CONFIG = {
         "namespaces": [],
         "modelDirs": [],
         "routerTokenFile": "",
+        "clientTokenFile": "",
         "sourceNamespaces": [],
     },
     "k8s": {
@@ -366,9 +367,10 @@ def _normalize_ai_fleet(ai: dict, errors: list[str]) -> None:
         value = ai.get(key, [])
         if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
             errors.append(f"ai_fleet.{key}: must be a list of strings")
-    token_file = ai.get("routerTokenFile", "")
-    if not isinstance(token_file, str):
-        errors.append("ai_fleet.routerTokenFile: must be a string")
+    for key in ("routerTokenFile", "clientTokenFile"):
+        token_file = ai.get(key, "")
+        if not isinstance(token_file, str):
+            errors.append(f"ai_fleet.{key}: must be a string")
 
 
 def _normalize_ai(workloads: dict, namespace: str, errors: list[str]) -> None:

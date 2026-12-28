@@ -3,7 +3,8 @@
 
 One JSON object on stdout, nothing else. Sources, in order of importance:
 
-  router    fleet-llm-router /health, /v1/models, /metrics (Prometheus)
+  router    ai-fleet-gateway /healthz, /v1/models, /metrics (Prometheus;
+            /metrics only when a router token file is configured)
   k8s       the AI namespaces' pods and deployments
   gpus      nvidia-smi, locally and over ssh for the rest of the fleet
   models    on-disk model inventory (sizes only, no contents)
@@ -15,6 +16,7 @@ exception that blanks the whole poll. Secrets are never read and never printed.
 Overrides, all optional:
   $AI_FLEET_ROUTER_URL  router base URL override
   $AI_FLEET_CONFIG      JSON config path (default: the miner-manager config)
+  $AI_FLEET_ROUTER_TOKEN_FILE  bearer token file override (config: routerTokenFile)
 """
 from __future__ import annotations
 
@@ -77,19 +79,43 @@ def _config():
         "routerUrls": [str(u).rstrip("/") for u in (section.get("routerUrls") or []) if str(u).strip()],
         "namespaces": [str(n) for n in (section.get("namespaces") or []) if str(n).strip()],
         "modelDirs": [str(d) for d in (section.get("modelDirs") or []) if str(d).strip()],
+        "routerTokenFile": str(section.get("routerTokenFile") or "").strip(),
         "hosts": hosts,
     }, path, ""
 
 
-def _get_json(url, timeout=HTTP_SECONDS):
-    request = urllib.request.Request(url, headers={"User-Agent": "reverb-miner-manager"})
+def _router_token(config):
+    """Read the optional router bearer token from env override or config file.
+
+    Never printed; an absent/unreadable file returns empty so the collector
+    degrades instead of failing. Without a token `/metrics` is skipped so the
+    plugin does not spam 401s at the router's authenticated metrics endpoint.
+    """
+    path = os.environ.get("AI_FLEET_ROUTER_TOKEN_FILE") or (config or {}).get("routerTokenFile") or ""
+    if not path:
+        return ""
+    try:
+        return Path(path).expanduser().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _router_headers(token=""):
+    headers = {"User-Agent": "reverb-miner-manager"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return headers
+
+
+def _get_json(url, timeout=HTTP_SECONDS, token=""):
+    request = urllib.request.Request(url, headers=_router_headers(token))
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = response.read(4 * 1024 * 1024)
     return json.loads(body.decode("utf-8", "replace"))
 
 
-def _get_text(url, timeout=HTTP_SECONDS):
-    request = urllib.request.Request(url, headers={"User-Agent": "reverb-miner-manager"})
+def _get_text(url, timeout=HTTP_SECONDS, token=""):
+    request = urllib.request.Request(url, headers=_router_headers(token))
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = response.read(4 * 1024 * 1024)
     return body.decode("utf-8", "replace")
@@ -229,28 +255,32 @@ def summarize_metrics(metrics):
     return summary
 
 
-def collect_router(urls):
+def collect_router(urls, token=""):
     tried = []
     for base in urls:
         base = base.rstrip("/")
         result = {"url": base, "ok": False, "error": "", "health": None,
                   "models": [], "metrics": {}}
         try:
-            result["health"] = _get_json(base + "/health")
+            result["health"] = _get_json(base + "/healthz", token=token)
             result["ok"] = True
         except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
             tried.append(f"{base}: {exc}")
             result["error"] = str(exc)
             continue
         try:
-            listing = _get_json(base + "/v1/models")
+            listing = _get_json(base + "/v1/models", token=token)
             result["models"] = listing.get("data", []) if isinstance(listing, dict) else []
         except Exception as exc:  # models are nice-to-have
             result["modelsError"] = str(exc)
-        try:
-            result["metrics"] = summarize_metrics(parse_prometheus(_get_text(base + "/metrics")))
-        except Exception as exc:
-            result["metricsError"] = str(exc)
+        if token:
+            try:
+                result["metrics"] = summarize_metrics(parse_prometheus(
+                    _get_text(base + "/metrics", token=token)))
+            except Exception as exc:
+                result["metricsError"] = str(exc)
+        else:
+            result["metricsError"] = "no router token configured; /metrics skipped"
         return result
     return {"url": urls[0] if urls else "", "ok": False,
             "error": "; ".join(tried) or "no router url configured",
@@ -564,7 +594,7 @@ def collect_ai_fleet(config):
     hosts = config.get("hosts") or {}
     model_dirs = config.get("modelDirs") or []
 
-    router = collect_router(router_urls)
+    router = collect_router(router_urls, _router_token(config))
     router_lanes = lanes_from(router)
     k8s = collect_k8s(namespaces)
     gpus = collect_gpus(hosts)

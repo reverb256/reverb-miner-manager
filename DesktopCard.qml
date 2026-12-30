@@ -227,8 +227,6 @@ Item {
         fallback.push(root.aiGatewayDecodeText() + " tok/s")
         fallback.push(String(root.aiGatewayActiveRequests()) + " in flight")
       }
-      if (root.engineRows.length > 0 && root.engineSummaryText !== "")
-        fallback.push(root.engineSummaryText)
       return fallback.join("  ·  ")
     }
     if (r.ok !== true) return "down"

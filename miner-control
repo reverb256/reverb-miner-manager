@@ -3,7 +3,7 @@
 
 The panel never builds a control command itself: it calls
 
-    miner-control <start|stop|pause|resume|evict|restart|status> <host> <unit>
+    miner-control <start|stop|pause|resume|evict|restart|llm-load|llm-unload|status> <host> <unit>
 
 and this script resolves the host, checks the unit against the fleet
 definition, and runs the ONE allowed control path:
@@ -24,6 +24,15 @@ definition, and runs the ONE allowed control path:
     force-release = POST /force-release {"gpu", "actor", "reason"}
                               (unconditional override: clears ANY hold,
                                including one owned by another actor)
+    llm-unload = POST /preempt {"gpu", "owner": "omarchy-panel:llm",
+                                "residentOnly": true, "ttlSeconds": ...}
+                              (scales the card resident LLM to 0 and leaves the
+                               miner alone; when a panel HOLD is already active
+                               it switches that HOLD to evict mode instead)
+    llm-load = POST /release {"gpu", "owner": "omarchy-panel:llm"}
+                              (restores the card resident LLM; when the miner
+                               is paused by a panel HOLD, restores it and
+                               re-opens a mode="hold" HOLD)
     The broker owns the card: it also evicts / re-admits the resident model
     lane and refuses to resume under another owner's lease. restart is a
     `kubectl rollout restart` (no change to what holds the card); status reads
@@ -58,7 +67,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fleet import FLEET, K8S, PATHS, SSH_OPTIONS, STATE_MACHINES, TIMEOUTS  # noqa: E402
 import state as state_mod  # noqa: E402
 
-ACTIONS = ("start", "stop", "pause", "resume", "evict", "restart", "status", "set", "holds", "force-release")
+ACTIONS = ("start", "stop", "pause", "resume", "evict", "restart", "llm-load", "llm-unload",
+           "status", "set", "holds", "force-release")
 KUBECONFIG = os.path.expanduser(str(K8S.get("kubeconfig") or "~/.kube/config"))
 _BROKER_CFG = K8S.get("broker") or {}
 
@@ -246,6 +256,10 @@ BROKER_SVC = (
 )
 BROKER_ACTOR = str(_BROKER_CFG.get("actor") or "reverb-miner-manager")
 BROKER_PREFIX = str(_BROKER_CFG.get("gpu_prefix") or "")
+LLM_OWNER = BROKER_ACTOR + ":llm"
+# Manual unload stays until the user clicks load; the broker holder still has
+# an expiry, so use a horizon that no session will reach.
+LLM_UNLOAD_TTL = 10 * 365 * 24 * 3600
 BROKER_CACHE_TTL = float(TIMEOUTS.get("broker_cache_seconds") or 600)
 BROKER_CACHE_NAME = "reverb-miner-broker-url"
 
@@ -401,6 +415,105 @@ def broker_force_release(gpu, actor, reason):
     if code == 200:
         return True, payload.get("state", "released"), ""
     return False, "unknown", f"broker force-release {gpu}: HTTP {code} {payload.get('error', '')}".strip()
+
+
+def broker_gpu_entry(k8s):
+    """(gpu entry, gpu id, error) from broker /status, rediscovering once."""
+    deploy = str(k8s.get("deploy") or "")
+    gpu_id = broker_gpu_id(k8s)
+    base = broker_url()
+    code, payload = broker_call(base, "GET", "/status", timeout=8)
+    if code == 0 and not os.environ.get("MINER_BROKER_URL"):
+        base = broker_url(force=True)
+        code, payload = broker_call(base, "GET", "/status", timeout=8)
+    if code != 200:
+        return None, gpu_id, f"broker /status HTTP {code}: {payload.get('error', '')}".strip()
+    for entry in payload.get("gpus") or []:
+        if str(entry.get("gpu") or "") == gpu_id or str(entry.get("miner") or "") == deploy:
+            return entry, str(entry.get("gpu") or gpu_id), ""
+    return None, gpu_id, f"gpu {gpu_id} is not managed by the miner-pause-broker"
+
+
+def broker_llm(k8s, action):
+    """llm-unload / llm-load: drive the card resident model lane only.
+
+    The broker already has a resident-only path for game/VR: POST /preempt
+    with residentOnly scales the resident Deployment to 0 and leaves the miner
+    alone; POST /release restores it. When the card is already held by a panel
+    HOLD, unload switches that HOLD to mode "evict" (the miner stays paused),
+    and load restores through /start plus a fresh mode "hold" HOLD.
+    """
+    entry, gpu, error = broker_gpu_entry(k8s)
+    if entry is None:
+        return False, "unknown", error
+    resident = str(entry.get("resident") or "")
+    if not resident:
+        return False, "unknown", f"gpu {gpu} has no resident LLM lane"
+    evicted = bool(entry.get("resident_evicted"))
+    hold = entry.get("hold") if isinstance(entry.get("hold"), dict) else {}
+    held = bool(hold.get("held"))
+    hold_mode = str(hold.get("mode") or "")
+    paused = bool(entry.get("paused"))
+
+    if action == "llm-unload":
+        if evicted:
+            return True, "unloaded", ""
+        if held and hold_mode != "evict":
+            code, payload = broker_call_cached("POST", "/hold", {
+                "gpu": gpu, "actor": BROKER_ACTOR, "reason": "panel-llm-unload",
+                "mode": "evict"}, timeout=BROKER_HOLD_TIMEOUT)
+            if code == 200:
+                return True, "unloaded", ""
+            return False, "unknown", f"broker llm-unload {gpu}: HTTP {code} {payload.get('error', '')}".strip()
+        code, payload = broker_call_cached("POST", "/preempt", {
+            "gpu": gpu, "owner": LLM_OWNER, "residentOnly": True,
+            "reason": "panel-llm-unload", "ttlSeconds": LLM_UNLOAD_TTL},
+            timeout=BROKER_HOLD_TIMEOUT)
+        if code in (200, 202):
+            status = str(payload.get("status") or "")
+            if status == "card-already-free":
+                return False, "unknown", f"gpu {gpu} is paused for inference; LLM not unloaded"
+            if payload.get("deferred"):
+                return True, "deferred", ""
+            return True, "unloaded", ""
+        if code == 409 and (payload.get("deferred") or payload.get("state") == "deferred"):
+            return True, "deferred", ""
+        return False, "unknown", f"broker llm-unload {gpu}: HTTP {code} {payload.get('error', '')}".strip()
+
+    if action == "llm-load":
+        if not evicted:
+            return True, "loaded", ""
+        if held or paused:
+            if not held:
+                return False, "unknown", f"gpu {gpu} is paused for inference; LLM not restored"
+            code, payload = broker_call_cached("POST", "/start", {
+                "gpu": gpu, "actor": BROKER_ACTOR}, timeout=BROKER_HOLD_TIMEOUT)
+            if code != 200 or payload.get("deferred") or payload.get("state") == "deferred":
+                detail = payload.get("detail") or payload.get("error") or code
+                return False, "unknown", f"broker llm-load {gpu}: start deferred ({detail})"
+            code, payload = broker_call_cached("POST", "/hold", {
+                "gpu": gpu, "actor": BROKER_ACTOR, "reason": "panel-llm-load",
+                "mode": "hold"}, timeout=BROKER_HOLD_TIMEOUT)
+            if code != 200:
+                return False, "unknown", f"broker llm-load {gpu}: HTTP {code} {payload.get('error', '')}".strip()
+            if payload.get("resident_evicted") is True:
+                reason = payload.get("resident_admission") or "vram gate"
+                return False, "unknown", f"LLM admission refused on {gpu}: {reason}"
+            return True, "loaded", ""
+        code, payload = broker_call_cached("POST", "/release", {
+            "gpu": gpu, "owner": LLM_OWNER}, timeout=BROKER_HOLD_TIMEOUT)
+        if code == 200:
+            if payload.get("deferred"):
+                return True, "deferred", ""
+            if payload.get("resident_evicted") is True:
+                reason = payload.get("resident_admission") or "vram gate"
+                return False, "unknown", f"LLM admission refused on {gpu}: {reason}"
+            return True, "loaded", ""
+        if code == 409 and (payload.get("deferred") or payload.get("state") == "deferred"):
+            return True, "deferred", ""
+        return False, "unknown", f"broker llm-load {gpu}: HTTP {code} {payload.get('error', '')}".strip()
+
+    return False, "unknown", f"unsupported LLM action {action!r}"
 
 
 # --- Legacy Windows NSSM control over ssh ------------------------------------
@@ -589,11 +702,12 @@ def nssm_set_application(miner, binary_path):
 def build_command(host, unit, action, miner):
     k8s = miner.get("k8s")
     if k8s:
-        if action in ("start", "stop", "pause", "resume", "evict", "holds", "force-release"):
+        if action in ("start", "stop", "pause", "resume", "evict", "holds", "force-release",
+                      "llm-load", "llm-unload"):
             return None, "broker"
         return build_k8s_command(k8s, action), "k8s"
-    if action == "evict":
-        fail(f"evict is only available for broker-managed k3s miners ({host}/{unit})")
+    if action in ("evict", "llm-load", "llm-unload"):
+        fail(f"{action} is only available for broker-managed k3s miners ({host}/{unit})")
     # Windows NSSM hosts: control via nssm.exe over ssh. The host entry owns
     # the decision (miners are just slots), so check FLEET, not the miner.
     if FLEET.get(host, {}).get("control") == "nssm":
@@ -646,6 +760,12 @@ def main():
             print(json.dumps({"ok": ok, "action": "force-release", "host": args.host,
                               "unit": unit, "gpu": gpu, "mode": mode,
                               "state": state, "error": error}))
+            sys.exit(0 if ok else 1)
+        if args.action in ("llm-load", "llm-unload"):
+            ok, state, error = broker_llm(miner["k8s"], args.action)
+            print(json.dumps({"ok": ok, "action": args.action, "host": args.host,
+                              "unit": unit, "mode": mode, "state": state,
+                              "error": error}))
             sys.exit(0 if ok else 1)
         ok, state, error = broker_control(miner["k8s"], args.action)
         print(json.dumps({"ok": ok, "action": args.action, "host": args.host,

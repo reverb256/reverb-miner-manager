@@ -115,6 +115,112 @@ class BrokerHotPath(unittest.TestCase):
         self.assertEqual(calls[0][3]["reason"], "panel-evict")
         self.assertEqual(calls[0][3]["actor"], "test-panel")
 
+    @staticmethod
+    def _entry(**overrides):
+        entry = {
+            "gpu": "1000",
+            "miner": "peakminer-1000",
+            "resident": "strata-1000",
+            "resident_evicted": False,
+            "paused": False,
+            "hold": {"held": False, "mode": "hold"},
+        }
+        entry.update(overrides)
+        return entry
+
+    def _run_llm(self, action, entry, post=None):
+        calls = []
+
+        def fake_call(base, method, path, body=None, timeout=60):
+            calls.append((method, path, body))
+            if path == "/status":
+                return 200, {"gpus": [entry]}
+            if post is not None:
+                return post(path, body)
+            return 200, {"ok": True, "state": "done"}
+
+        with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
+                mock.patch.object(self.mc, "broker_call", fake_call):
+            ok, state, error = self.mc.broker_llm(
+                {"deploy": "peakminer-1000"}, action
+            )
+        return ok, state, error, calls
+
+    def test_llm_unload_running_uses_resident_only_preempt(self):
+        ok, state, error, calls = self._run_llm(
+            "llm-unload", self._entry(paused=False)
+        )
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "unloaded")
+        self.assertEqual([c[1] for c in calls], ["/status", "/preempt"])
+        body = calls[1][2]
+        self.assertEqual(body["gpu"], "1000")
+        self.assertEqual(body["owner"], "test-panel:llm")
+        self.assertTrue(body["residentOnly"])
+        self.assertGreater(body["ttlSeconds"], 0)
+
+    def test_llm_unload_while_hold_switches_hold_to_evict(self):
+        entry = self._entry(
+            paused=True, hold={"held": True, "mode": "hold"}
+        )
+        ok, state, error, calls = self._run_llm("llm-unload", entry)
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "unloaded")
+        self.assertEqual([c[1] for c in calls], ["/status", "/hold"])
+        body = calls[1][2]
+        self.assertEqual(body["mode"], "evict")
+        self.assertEqual(body["actor"], "test-panel")
+        self.assertEqual(body["reason"], "panel-llm-unload")
+
+    def test_llm_load_running_releases_resident_owner(self):
+        entry = self._entry(resident_evicted=True, paused=False)
+        ok, state, error, calls = self._run_llm("llm-load", entry)
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "loaded")
+        self.assertEqual([c[1] for c in calls], ["/status", "/release"])
+        self.assertEqual(calls[1][2], {"gpu": "1000", "owner": "test-panel:llm"})
+
+    def test_llm_load_while_hold_restores_then_reholds(self):
+        entry = self._entry(
+            resident_evicted=True, paused=True,
+            hold={"held": True, "mode": "evict"},
+        )
+
+        def fake_post(path, body):
+            if path == "/start":
+                return 200, {"state": "resuming"}
+            if path == "/hold":
+                return 200, {"resident_evicted": False}
+            return 500, {"error": "unexpected"}
+
+        ok, state, error, calls = self._run_llm("llm-load", entry, post=fake_post)
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "loaded")
+        self.assertEqual([c[1] for c in calls], ["/status", "/start", "/hold"])
+        self.assertEqual(calls[1][2], {"gpu": "1000", "actor": "test-panel"})
+        self.assertEqual(calls[2][2]["mode"], "hold")
+        self.assertEqual(calls[2][2]["reason"], "panel-llm-load")
+
+    def test_llm_actions_require_a_resident_lane(self):
+        ok, state, error, calls = self._run_llm(
+            "llm-unload", self._entry(resident="")
+        )
+        self.assertFalse(ok)
+        self.assertEqual(state, "unknown")
+        self.assertIn("no resident LLM lane", error)
+        self.assertEqual([c[1] for c in calls], ["/status"])
+
+    def test_llm_unload_does_not_claim_an_already_free_card(self):
+        def fake_post(path, body):
+            return 202, {"status": "card-already-free"}
+
+        ok, state, error, calls = self._run_llm(
+            "llm-unload", self._entry(paused=False), post=fake_post
+        )
+        self.assertFalse(ok)
+        self.assertEqual(state, "unknown")
+        self.assertIn("paused for inference", error)
+
     def test_resume_posts_start_directly(self):
         calls = []
 

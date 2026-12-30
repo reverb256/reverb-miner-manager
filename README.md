@@ -116,11 +116,19 @@ reports the origins as unavailable rather than sending repeated 401 requests.
 ### Pause modes
 
 For broker-managed k3s miners, pause defaults to HOLD: pause the miner and keep
-its resident model. EVICT (`miner-control evict`, or the RAM/EVICT control in the
-row) pauses the miner and also evicts the resident to free RAM/VRAM. On legacy
-Windows NSSM hosts, set `fleet.<host>.pauseMode` or a miner's own `pauseMode` to
-`stop` to map pause/resume to stop/start (useful when `nssm pause` resets the
-host). A miner-level `pauseMode` overrides the host default.
+its resident model. A card whose broker GPU entry declares a resident model lane
+also gets an independent **LLM** load/unload control next to the miner
+pause/resume checkbox: `miner-control llm-unload` uses the broker's
+resident-only preempt path (the same path as game eviction) to scale the LLM to
+0 while the miner keeps running, and `miner-control llm-load` restores it
+through the broker release path. When the miner is already held by a panel HOLD,
+unload switches that HOLD to evict mode and load restores the resident, then
+re-opens a hold-mode HOLD so the miner stays paused. EVICT
+(`miner-control evict`) still pauses the miner and evicts the resident together
+for scripts and MCP. On legacy Windows NSSM hosts, set `fleet.<host>.pauseMode`
+or a miner's own `pauseMode` to `stop` to map pause/resume to stop/start (useful
+when `nssm pause` resets the host). A miner-level `pauseMode` overrides the host
+default.
 
 ### Contract check
 

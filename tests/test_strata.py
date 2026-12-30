@@ -77,7 +77,7 @@ class StrataRows(unittest.TestCase):
 
     def test_up_row_parses_served_identity(self):
         row = self.poll.strata_row(
-            "krash", {"port": 8080, "model": "qwen4", "context": 65536},
+            "strata-host", {"port": 8080, "model": "qwen4", "context": 65536},
             payload=self.payload(),
         )
         self.assertEqual(row["state"], "up")
@@ -91,7 +91,7 @@ class StrataRows(unittest.TestCase):
 
     def test_mismatch_stays_up_and_reports(self):
         row = self.poll.strata_row(
-            "krash", {"port": 8080, "model": "qwen5"},
+            "strata-host", {"port": 8080, "model": "qwen5"},
             payload=self.payload(model="qwen4"),
         )
         self.assertEqual(row["state"], "up")
@@ -99,7 +99,7 @@ class StrataRows(unittest.TestCase):
         self.assertIn("does not match expected", row["error"])
 
     def test_unchecked_expectations_stay_none(self):
-        row = self.poll.strata_row("krash", {"port": 8080}, payload=self.payload())
+        row = self.poll.strata_row("strata-host", {"port": 8080}, payload=self.payload())
         self.assertIsNone(row["modelMatch"])
         self.assertIsNone(row["contextMatch"])
         self.assertEqual(row["error"], "")
@@ -108,22 +108,22 @@ class StrataRows(unittest.TestCase):
         for key in ("context_length", "context", "n_ctx",
                     "max_context_length", "max_context_tokens"):
             payload = {"data": [{"id": "m", "owned_by": "strata", key: 4096}]}
-            row = self.poll.strata_row("krash", {}, payload=payload)
+            row = self.poll.strata_row("strata-host", {}, payload=payload)
             self.assertEqual(row["context"], 4096, key)
 
     def test_auth_and_unreachable_rows(self):
-        auth = self.poll.strata_row("krash", {"port": 8080},
+        auth = self.poll.strata_row("strata-host", {"port": 8080},
                                     error="HTTP 401: key required", status=401)
         self.assertEqual(auth["state"], "down")
         self.assertTrue(auth["auth"])
-        down = self.poll.strata_row("krash", {"port": 8080},
+        down = self.poll.strata_row("strata-host", {"port": 8080},
                                     error="port 8080 unreachable")
         self.assertEqual(down["state"], "down")
         self.assertFalse(down["auth"])
         self.assertIn("port 8080 unreachable", down["error"])
 
     def test_empty_model_list_reports(self):
-        row = self.poll.strata_row("krash", {"port": 8080}, payload={"data": []})
+        row = self.poll.strata_row("strata-host", {"port": 8080}, payload={"data": []})
         self.assertEqual(row["state"], "up")
         self.assertEqual(row["model"], "")
         self.assertIn("no models", row["error"])

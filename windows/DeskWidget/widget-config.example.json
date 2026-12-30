@@ -4,6 +4,8 @@
   "opacity": 0.92,
   "clickThrough": true,
   "routerUrl": "",
+  "routerTokenFile": "",
+  "routerTokenEnv": "",
   "inferencePorts": [],
   "inferenceHosts": [],
   "gpuApiPath": "/summary",

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -43,15 +44,20 @@ namespace DeskWidget.Services
             }
 
             // Fleet router model count. RouterUrl may be a comma-separated
-            // failover list; the first URL that answers wins.
-            if (!string.IsNullOrWhiteSpace(cfg.RouterUrl))
+            // failover list; the first URL that answers wins. Skip the request
+            // when no client token is configured instead of sending 401s.
+            var routerToken = cfg.ResolveRouterToken();
+            if (!string.IsNullOrWhiteSpace(cfg.RouterUrl) && routerToken.Length > 0)
             {
                 foreach (var raw in cfg.RouterUrl.Split(',', StringSplitOptions.RemoveEmptyEntries
                         | StringSplitOptions.TrimEntries))
                 {
                     try
                     {
-                        using var resp = await _http.GetAsync(raw.TrimEnd('/') + "/v1/models", ct);
+                        using var req = new HttpRequestMessage(
+                            HttpMethod.Get, raw.TrimEnd('/') + "/v1/models");
+                        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", routerToken);
+                        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
                         if (!resp.IsSuccessStatusCode) continue;
                         var json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                         using var doc = JsonDocument.Parse(json);

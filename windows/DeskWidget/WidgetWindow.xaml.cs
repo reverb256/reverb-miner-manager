@@ -156,6 +156,8 @@ namespace DeskWidget
             _cfg.InferencePorts = fresh.InferencePorts;
             _cfg.InferenceHosts = fresh.InferenceHosts;
             _cfg.RouterUrl = fresh.RouterUrl;
+            _cfg.RouterTokenFile = fresh.RouterTokenFile;
+            _cfg.RouterTokenEnv = fresh.RouterTokenEnv;
         }
 
         protected override void OnClosed(EventArgs e)

@@ -135,6 +135,16 @@ histogram instead of showing a stale number. The panel's **Inference load**
 section, the desktop card HUD strip, and the bar tooltip and bar text surface
 these figures.
 
+The collector also keeps the gateway's safety and admission facts: safeguard
+verdicts (`flagged`/`not_flagged`), moderation flags by category, admission
+grants, admission wait percentiles per priority, per-endpoint request latency
+(percentiles grouped by endpoint and method), `/healthz` `ready`/`warmed` with
+per-upstream warmth, `/roster` `denyGpus`/`auto`/`tierMap`/`discoveryError`,
+and the `/inspect` `injection_score`. The panel's **Gateway** shelf shows them
+when expanded; the desktop card labels a gateway that is not ready or still
+warming, and the bar tooltip carries the same readiness line. Counters that the
+gateway does not emit (moderation off) stay absent instead of reading as zero.
+
 ### Direct engine metrics
 
 `ai_fleet.engineMetrics` points the collector at inference-engine `/metrics`

@@ -92,6 +92,7 @@ Panel {
   // panel is sized for the collapsed pane, so expanding is a deliberate act.
   property bool workloadsExpanded: false
   property bool aiExpanded: false
+  property bool gatewayExpanded: false
   property bool inferenceLoadExpanded: false
   property bool lanesExpanded: false
   property bool strataExpanded: false
@@ -540,6 +541,112 @@ Panel {
     if (errors > 0) bits.push(errors + " err")
     return bits.join("  ·  ")
   }
+  // ---- Gateway shelf: readiness, safety, admission, latency and policy ----
+  // Everything the router reports once per poll, shown as label/value facts
+  // when the shelf is expanded. Each fact is omitted when the gateway has no
+  // sample rather than shown as zero, so an idle or disabled check never
+  // reads as a healthy one.
+  readonly property var gatewayRouter: root.fleet && root.fleet.aiFleet && root.fleet.aiFleet.router
+    ? root.fleet.aiFleet.router : null
+  readonly property bool gatewayVisible: root.gatewayRouter !== null
+  readonly property var gatewayMetrics: root.gatewayRouter && root.gatewayRouter.metrics
+    ? root.gatewayRouter.metrics : ({})
+  readonly property var gatewayHealth: root.gatewayRouter && root.gatewayRouter.gateway
+    ? root.gatewayRouter.gateway : ({})
+  readonly property string gatewaySummary: {
+    var router = root.gatewayRouter
+    if (!router) return ""
+    var metrics = root.gatewayMetrics
+    var bits = [router.ok === true ? "ok" : "down"]
+    var health = root.gatewayHealth
+    if (router.ok === true && health.ready === false) bits.push("not ready")
+    else if (router.ok === true && health.warmed === false) bits.push("warming")
+    var safeguards = metrics.safeguards || ({})
+    if (Number(safeguards.flagged || 0) > 0)
+      bits.push(Number(safeguards.flagged) + " safeguard flag" + (Number(safeguards.flagged) === 1 ? "" : "s"))
+    var moderation = metrics.moderation || ({})
+    if (Number(moderation.flagged || 0) > 0)
+      bits.push(Number(moderation.flagged) + " moderation flag" + (Number(moderation.flagged) === 1 ? "" : "s"))
+    var grants = Number(metrics.admissionGrants || 0)
+    if (grants > 0) bits.push(grants + " grants")
+    return bits.join("  ·  ")
+  }
+  readonly property var gatewayFacts: {
+    var router = root.gatewayRouter
+    if (!router || router.ok !== true) return []
+    var metrics = root.gatewayMetrics
+    var health = root.gatewayHealth
+    var facts = []
+    var readyBits = []
+    readyBits.push(health.ready === true ? "ready" : (health.ready === false ? "not ready" : "ready unknown"))
+    readyBits.push(health.warmed === true ? "warmed" : (health.warmed === false ? "warming" : "warmth unknown"))
+    if (Number(health.upstreams || 0) > 0)
+      readyBits.push(Number(health.upstreamsHealthy || 0) + "/" + Number(health.upstreams) + " upstreams healthy")
+    if (Number(health.upstreamsWarm || 0) > 0)
+      readyBits.push(Number(health.upstreamsWarm) + " warm")
+    if (String(health.moderation || "") !== "")
+      readyBits.push("moderation " + String(health.moderation))
+    facts.push({ label: "Readiness", value: readyBits.join("  ·  ") })
+    var safeguards = metrics.safeguards || ({})
+    if (Number(safeguards.total || 0) > 0)
+      facts.push({ label: "Safeguards", value: Number(safeguards.flagged || 0) + " flagged  ·  "
+        + Number(safeguards.notFlagged || 0) + " clean  ·  " + Number(safeguards.total) + " checked" })
+    var moderation = metrics.moderation || ({})
+    if (Number(moderation.flagged || 0) > 0) {
+      var cats = []
+      var byCategory = moderation.byCategory || ({})
+      for (var cat in byCategory) cats.push(String(cat) + " " + Number(byCategory[cat]))
+      facts.push({ label: "Moderation", value: Number(moderation.flagged) + " flagged"
+        + (cats.length > 0 ? "  ·  " + cats.join(", ") : "") })
+    }
+    var grants = Number(metrics.admissionGrants || 0)
+    var waitBits = []
+    if (metrics.admissionWaitP50Seconds !== null && metrics.admissionWaitP50Seconds !== undefined)
+      waitBits.push("p50 " + Format.formatSeconds(Number(metrics.admissionWaitP50Seconds)))
+    if (metrics.admissionWaitP95Seconds !== null && metrics.admissionWaitP95Seconds !== undefined)
+      waitBits.push("p95 " + Format.formatSeconds(Number(metrics.admissionWaitP95Seconds)))
+    var byPriority = metrics.admissionWaitByPriority || ({})
+    for (var prio in byPriority) {
+      var prow = byPriority[prio] || ({})
+      if (Number(prow.count || 0) > 0 && prow.p95Seconds !== null && prow.p95Seconds !== undefined)
+        waitBits.push(String(prio) + " p95 " + Format.formatSeconds(Number(prow.p95Seconds)))
+    }
+    if (grants > 0 || waitBits.length > 0)
+      facts.push({ label: "Admission", value: (grants > 0 ? grants + " grants" : "no grants yet")
+        + (waitBits.length > 0 ? "  ·  wait " + waitBits.join("  ·  ") : "") })
+    var latency = metrics.latency || ({})
+    for (var name in latency) {
+      var lr = latency[name] || ({})
+      if (Number(lr.count || 0) <= 0) continue
+      facts.push({ label: "Latency " + String(name),
+        value: "p50 " + Format.formatSeconds(Number(lr.p50Seconds || 0))
+          + "  ·  p95 " + Format.formatSeconds(Number(lr.p95Seconds || 0))
+          + "  ·  " + Number(lr.count) + " calls" })
+    }
+    var statuses = metrics.byStatus || ({})
+    var errors = 0
+    var total = Number(metrics.requestsTotal || 0)
+    for (var code in statuses) {
+      if (Number(code) >= 400) errors += Number(statuses[code] || 0)
+    }
+    if (total > 0)
+      facts.push({ label: "Requests", value: Number(total) + " total"
+        + (errors > 0 ? "  ·  " + Number(errors) + " errors" : "") })
+    var roster = router.roster || ({})
+    var policy = []
+    var deny = Array.isArray(roster.denyGpus) ? roster.denyGpus : []
+    if (deny.length > 0) policy.push("deny GPUs " + deny.join(", "))
+    var autoChain = roster.auto && Array.isArray(roster.auto.chain) ? roster.auto.chain : []
+    if (autoChain.length > 0) {
+      var autoNames = []
+      for (var ai = 0; ai < autoChain.length; ai++) autoNames.push(String(autoChain[ai].name || ""))
+      policy.push("auto " + autoNames.join(" → "))
+    }
+    if (String(roster.discoveryError || "") !== "") policy.push("discovery error " + String(roster.discoveryError))
+    if (policy.length > 0) facts.push({ label: "Policy", value: policy.join("  ·  ") })
+    return facts
+  }
+
   readonly property string inferenceLoadSummary: {
     var data = root.inferenceLoadData
     if (!data) return ""
@@ -1229,6 +1336,87 @@ Panel {
               onToggleRequested: if (root.fleet && modelData) root.fleet.aiToggle(modelData)
               onSwitchRequested: if (root.fleet && aiRow.switchTo)
                 root.fleet.aiSwitch(modelData, aiRow.switchTo)
+            }
+          }
+        }
+
+        // ---- Gateway: readiness, safety, admission and policy shelf --------
+        PanelSeparator {
+          visible: root.gatewayVisible
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.gatewayVisible
+          width: parent.width
+          label: "Gateway"
+          summaryText: root.gatewaySummary
+          expanded: root.gatewayExpanded
+          alarming: root.gatewayRouter !== null && root.gatewayRouter.ok !== true
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.gatewayExpanded = !root.gatewayExpanded
+        }
+
+        Column {
+          id: gatewayColumn
+          visible: root.gatewayVisible && root.gatewayExpanded
+          width: parent.width
+          spacing: Style.space(4)
+
+          Text {
+            visible: root.gatewayRouter !== null && root.gatewayRouter.ok !== true
+            width: parent.width
+            leftPadding: Style.space(10)
+            rightPadding: Style.space(10)
+            text: root.gatewayRouter && root.gatewayRouter.error
+              ? String(root.gatewayRouter.error) : "gateway unavailable"
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+          }
+
+          Repeater {
+            model: root.gatewayFacts
+
+            Item {
+              id: gatewayFact
+              required property var modelData
+
+              width: gatewayColumn.width
+              implicitHeight: Math.max(factLabel.implicitHeight, factValue.implicitHeight)
+
+              Text {
+                id: factLabel
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(10)
+                anchors.top: parent.top
+                width: Math.min(Style.space(150), parent.width * 0.36)
+                text: String(gatewayFact.modelData.label || "")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+              }
+
+              Text {
+                id: factValue
+                anchors.left: factLabel.right
+                anchors.leftMargin: Style.space(8)
+                anchors.right: parent.right
+                anchors.rightMargin: Style.space(10)
+                anchors.top: parent.top
+                text: String(gatewayFact.modelData.value || "")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+              }
             }
           }
         }

@@ -326,7 +326,11 @@ Item {
     var f = root.fleet ? root.fleet.aiFleet : null
     if (!f || !f.router) return ""
     var r = f.router
-    var parts = [r.ok === true ? "ok" : "down"]
+    var gateway = r.gateway || ({})
+    var status = r.ok === true ? "ok" : "down"
+    if (r.ok === true && gateway.ready === false) status = "not ready"
+    else if (r.ok === true && gateway.warmed === false) status = "warming"
+    var parts = [status]
     var lanes = f.lanes || []
     var healthy = 0
     var conc = []

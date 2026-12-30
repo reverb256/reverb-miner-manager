@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 export REVERB_MINER_MANAGER_CONFIG="${REVERB_MINER_MANAGER_CONFIG:-$PWD/tests/fixtures/config.json}"
 export MINERS_NO_CACHE=1
+export AI_FLEET_NO_CACHE=1
 unset OMARCHY_MINERS_HOSTS
 
 echo "== Python syntax =="

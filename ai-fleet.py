@@ -59,7 +59,14 @@ KUBECTL_SECONDS = 8
 # the desktop and never stores prompts, tokens, or response content.
 HISTORY_ENV = "AI_FLEET_HISTORY_FILE"
 HISTORY_MAX_AGE_SECONDS = 1200
-HISTORY_MAX_POINTS = 240
+# 2 s live ticks plus the 30 s full poll produce ~0.5 snapshots/s; 600 points
+# keeps the full 20-minute window the rolling-rate windows can look back over.
+HISTORY_MAX_POINTS = 600
+# Shared cache TTLs: the live tier is tiny and read every 2-5 s by each bar
+# instance; the full poll runs every 30 s. Both coalesce duplicate instances.
+LIVE_CACHE_TTL_SECONDS = 1.5
+FULL_CACHE_TTL_SECONDS = 15.0
+SIBLING_WAIT_SECONDS = 3.0
 NOW_WINDOW_SECONDS = 45
 NOW_MIN_BASELINE_AGE = 15
 NOW_MAX_BASELINE_AGE = 180
@@ -1083,7 +1090,13 @@ def _gateway_summary(health):
     }
 
 
-def collect_router(urls, token="", client_token=""):
+def collect_router(urls, token="", client_token="", live=False):
+    """Collect router facts. `live=True` skips the slow endpoints.
+
+    The live tier needs /healthz and /metrics only; /v1/models, /inspect and
+    /roster feed lanes and origins on the 30 s full poll and are left empty
+    here (never requested) so a fast tick stays at a few milliseconds.
+    """
     tried = []
     for base in urls:
         base = base.rstrip("/")
@@ -1101,11 +1114,12 @@ def collect_router(urls, token="", client_token=""):
             tried.append(f"{base}: {exc}")
             result["error"] = str(exc)
             continue
-        try:
-            listing = _get_json(base + "/v1/models", token=client_token)
-            result["models"] = listing.get("data", []) if isinstance(listing, dict) else []
-        except Exception as exc:  # models are nice-to-have
-            result["modelsError"] = str(exc)
+        if not live:
+            try:
+                listing = _get_json(base + "/v1/models", token=client_token)
+                result["models"] = listing.get("data", []) if isinstance(listing, dict) else []
+            except Exception as exc:  # models are nice-to-have
+                result["modelsError"] = str(exc)
         if token:
             try:
                 raw_metrics = parse_prometheus(_get_text(base + "/metrics", token=token))
@@ -1115,7 +1129,7 @@ def collect_router(urls, token="", client_token=""):
                 result["metricsError"] = str(exc)
         else:
             result["metricsError"] = "no router token configured; /metrics skipped"
-        if token:
+        if token and not live:
             try:
                 payload = _get_json(base + "/inspect?n=50", token=token)
                 raw = payload.get("entries") if isinstance(payload, dict) else []
@@ -1147,6 +1161,15 @@ def collect_router(urls, token="", client_token=""):
                     "entries": [],
                     "active": [],
                 }
+        elif live:
+            result["inspect"] = {
+                "ok": False,
+                "count": 0,
+                "activeCount": 0,
+                "error": "live poll skips /inspect",
+                "entries": [],
+                "active": [],
+            }
         else:
             result["inspect"] = {
                 "ok": False,
@@ -1157,11 +1180,13 @@ def collect_router(urls, token="", client_token=""):
                 "active": [],
             }
         roster = _blank_roster()
-        if token:
+        if token and not live:
             try:
                 roster = _roster_view(_get_json(base + "/roster", token=token))
             except Exception as exc:
                 roster = _blank_roster(str(exc))
+        elif live:
+            roster["error"] = "live poll skips /roster"
         else:
             roster["error"] = "no router token configured; /roster skipped"
         result["roster"] = roster
@@ -2534,12 +2559,138 @@ def collect_ai_fleet(config):
     }
 
 
-def main():
+def collect_live(config):
+    """Fast live tier: router health + /metrics, rolling inference, engines."""
+    router_urls = config.get("routerUrls") or (
+        [os.environ["AI_FLEET_ROUTER_URL"].rstrip("/")]
+        if os.environ.get("AI_FLEET_ROUTER_URL") else [])
+    router = collect_router(router_urls, _router_token(config), _client_token(config), live=True)
+    raw_metrics = router.pop("_rawMetrics", None) if isinstance(router, dict) else None
+    inference = collect_inference(config, router, raw_metrics)
+    engines = collect_engines(config.get("engineMetrics") or [])
+    return {
+        "initialized": True,
+        "live": True,
+        "generatedAt": _now_ms(),
+        "router": router,
+        "inference": inference,
+        "engines": engines,
+    }
+
+
+def _cache_enabled():
+    return (os.environ.get("AI_FLEET_NO_CACHE") != "1"
+            and os.environ.get("MINERS_NO_CACHE") != "1")
+
+
+def _cache_paths(mode, cache_dir=None):
+    override = os.environ.get("AI_FLEET_CACHE_DIR")
+    if override:
+        base = Path(override).expanduser()
+    else:
+        configured = str(cache_dir or "").strip()
+        base = (Path(configured).expanduser() if configured
+                else Path.home() / ".cache" / "reverb-miner-manager")
+    return base / ("ai-fleet-%s.json" % mode), base / ("ai-fleet-%s.lock" % mode)
+
+
+def _cache_text(path, max_age, born_after=None):
+    """Read a fresh, valid cache file; None when missing, stale or corrupt."""
+    try:
+        mtime = path.stat().st_mtime
+        if time.time() - mtime >= max_age:
+            return None
+        if born_after is not None and mtime < born_after:
+            return None
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        json.loads(text)
+    except ValueError:
+        return None
+    return text
+
+
+def _try_lock(path):
+    """Exclusive non-blocking lock; None when another collector holds it."""
+    try:
+        import fcntl
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def _write_cache(path, text):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp.%d" % os.getpid())
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        return
+
+
+def cached_text(mode, compute, cache_dir=None):
+    """Return compute()'s JSON text behind a per-mode shared cache.
+
+    Every bar instance on every monitor polls at the same instant. One runs
+    the collection (holding the mode lock) while the rest wait for its cache;
+    a cache younger than the mode TTL is returned without touching the
+    network. Separate locks per mode keep a 1 s full poll from blocking the
+    live tick.
+    """
+    if not _cache_enabled():
+        return compute()
+    ttl = LIVE_CACHE_TTL_SECONDS if mode == "live" else FULL_CACHE_TTL_SECONDS
+    cache_path, lock_path = _cache_paths(mode, cache_dir)
+    cached = _cache_text(cache_path, ttl)
+    if cached is not None:
+        return cached
+    started = time.time()
+    lock = _try_lock(lock_path)
+    if lock is None:
+        deadline = started + SIBLING_WAIT_SECONDS
+        while time.time() < deadline:
+            time.sleep(0.1)
+            cached = _cache_text(cache_path, ttl, born_after=started)
+            if cached is not None:
+                return cached
+        return compute()
+    try:
+        cached = _cache_text(cache_path, ttl, born_after=started)
+        if cached is not None:
+            return cached
+        text = compute()
+        _write_cache(cache_path, text)
+        return text
+    finally:
+        try:
+            os.close(lock)
+        except OSError:
+            pass
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    live = "--live" in args
     config, config_path, config_error = _config()
-    payload = collect_ai_fleet(config)
-    payload["configPath"] = config_path
-    payload["configError"] = config_error
-    sys.stdout.write(json.dumps(payload, separators=(",", ":")))
+
+    def compute():
+        payload = collect_live(config) if live else collect_ai_fleet(config)
+        payload["configPath"] = config_path
+        payload["configError"] = config_error
+        return json.dumps(payload, separators=(",", ":"))
+
+    text = cached_text("live" if live else "full", compute, config.get("cacheDir"))
+    sys.stdout.write(text)
     sys.stdout.write("\n")
     return 0
 

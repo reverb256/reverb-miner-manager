@@ -737,7 +737,22 @@ Item {
   property int aiFleetUpdatedAt: 0
   property bool aiFleetPollInFlight: false
 
-  readonly property var aiRouter: aiFleet.router || ({})
+  // Live tier: a small fast poll (router /healthz + /metrics, rolling
+  // inference rates, direct engine /metrics) on an adaptive 2 s / 5 s cadence.
+  // The full poll above stays on 30 s for lanes, origins, VM, k8s and GPUs.
+  // ai-fleet.py serves both tiers from a shared cache, so every bar instance
+  // on a multi-monitor desktop shares one collection.
+  property var aiLive: ({})
+  property bool aiLiveInitialized: false
+  property string aiLiveError: ""
+  property real aiLiveUpdatedAt: 0
+  property bool aiLivePollInFlight: false
+
+  readonly property var aiRouter: {
+    var live = root.aiLive ? root.aiLive.router : null
+    if (live && live.ok === true) return live
+    return root.aiFleet.router || ({})
+  }
   readonly property var aiLanes: aiFleet.lanes || []
   readonly property var aiVm: {
     var vm = aiFleet ? aiFleet.vm : null
@@ -748,9 +763,29 @@ Item {
   readonly property string laneSummaryText: Model.laneSummaryText(root.laneRows)
   readonly property var aiMetrics: aiRouter.metrics || ({})
   readonly property var aiInference: {
+    var live = root.aiLive ? root.aiLive.inference : null
+    if (live && live.ok === true) return live
     var inf = aiFleet ? aiFleet.inference : null
     return inf && typeof inf === "object" ? inf : ({})
   }
+  readonly property var aiEngines: {
+    var live = root.aiLive ? root.aiLive.engines : null
+    if (Array.isArray(live) && live.length > 0) return live
+    return root.aiFleet && Array.isArray(root.aiFleet.engines) ? root.aiFleet.engines : []
+  }
+  // Busy means in-flight requests or an engine with running/queued work; the
+  // live timer uses it to pick 2 s (busy) or 5 s (idle).
+  readonly property bool aiBusy: {
+    var active = (root.aiInference || ({})).active || ({})
+    if (Number(active.requests || 0) > 0 || Number(active.admissionActive || 0) > 0) return true
+    var engines = root.aiEngines || []
+    for (var i = 0; i < engines.length; i++) {
+      var live = engines[i] && engines[i].live ? engines[i].live : ({})
+      if (Number(live.running || 0) > 0 || Number(live.queued || 0) > 0) return true
+    }
+    return false
+  }
+  readonly property int aiLiveIntervalMs: root.aiBusy ? 2000 : 5000
   readonly property var aiInferenceSessions: {
     var inf = root.aiInference
     return inf && Array.isArray(inf.sessions) ? inf.sessions : []
@@ -808,6 +843,32 @@ Item {
     }
   }
 
+  function refreshAiFleetLive() {
+    if (aiFleetLiveProcess.running) return
+    root.aiLivePollInFlight = true
+    aiFleetLiveWatchdog.restart()
+    aiFleetLiveProcess.running = true
+  }
+
+  function applyAiFleetLive(text) {
+    root.aiLivePollInFlight = false
+    aiFleetLiveWatchdog.stop()
+    root.aiLiveInitialized = true
+    root.aiLiveError = ""
+    try {
+      var parsed = JSON.parse(String(text))
+      if (parsed && parsed.error) {
+        root.aiLiveError = String(parsed.error)
+        console.warn("miners: ai fleet live collector failed:", root.aiLiveError)
+      }
+      root.aiLive = parsed
+      root.aiLiveUpdatedAt = Date.now()
+    } catch (error) {
+      root.aiLiveError = "ai fleet live: " + error
+      console.warn("miners: ai fleet live parse failed:", root.aiLiveError)
+    }
+  }
+
   Process {
     id: aiFleetProcess
     running: false
@@ -846,6 +907,48 @@ Item {
     onTriggered: {
       if (root.aiFleetPollInFlight) return
       root.refreshAiFleet()
+    }
+  }
+
+  // Fast tier: only the live subset, served from the shared cache. Interval
+  // follows aiBusy so an idle fleet stays at 5 s and active inference at 2 s.
+  Process {
+    id: aiFleetLiveProcess
+    running: false
+    command: ["python3", pluginDir + "/ai-fleet.py", "--live"]
+    stdout: StdioCollector { id: aiFleetLiveStdout; waitForEnd: true }
+    stderr: StdioCollector { id: aiFleetLiveStderr; waitForEnd: true }
+
+    onExited: function(exitCode) {
+      root.aiLivePollInFlight = false
+      aiFleetLiveWatchdog.stop()
+      if (exitCode === 0) {
+        root.applyAiFleetLive(aiFleetLiveStdout.text)
+        return
+      }
+      root.aiLiveInitialized = true
+      var detail = String(aiFleetLiveStderr.text || "").replace(/\s+/g, " ").trim()
+      root.aiLiveError = detail !== "" ? detail : "ai-fleet --live exited with code " + exitCode
+      console.warn("miners: ai fleet live fetch failed:", root.aiLiveError)
+    }
+  }
+
+  Timer {
+    id: aiFleetLiveWatchdog
+    interval: 15000
+    repeat: false
+    onTriggered: root.aiLivePollInFlight = false
+  }
+
+  Timer {
+    id: aiFleetLiveTimer
+    interval: root.aiLiveIntervalMs
+    running: true
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: {
+      if (root.aiLivePollInFlight) return
+      root.refreshAiFleetLive()
     }
   }
 

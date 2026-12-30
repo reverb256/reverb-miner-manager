@@ -145,6 +145,24 @@ when expanded; the desktop card labels a gateway that is not ready or still
 warming, and the bar tooltip carries the same readiness line. Counters that the
 gateway does not emit (moderation off) stay absent instead of reading as zero.
 
+### Live polling and shared cache
+
+`ai-fleet.py --live` is a fast tier that fetches only `/healthz`, `/metrics`
+and the configured engine `/metrics` endpoints; it skips `/v1/models`,
+`/inspect`, `/roster`, VictoriaMetrics, Kubernetes and disk scans. `Main.qml`
+runs it every 2 s while the fleet is busy (in-flight requests or a running
+engine) and every 5 s while idle; the full collector still runs every 30 s for
+lanes, origins, VM stats, pods and GPU data. Both modes go through a shared
+cache with a single-flight lock per mode (`ai-fleet-live.json` and
+`ai-fleet-full.json` under the cache directory; override the directory with
+`$AI_FLEET_CACHE_DIR`, disable with `$AI_FLEET_NO_CACHE=1`), so the bar
+instance on each monitor shares one collection instead of repeating it. Lane
+chips and the engine card are keyed by index so live ticks update values in
+place; the engine sparkline and lane load meters snap or scale on the render
+thread instead of animating layout properties. The panel's **Inference
+engine** shelf expands on click, and clicking the desktop card's gateway
+header opens the panel for the deeper shelves.
+
 ### Direct engine metrics
 
 `ai_fleet.engineMetrics` points the collector at inference-engine `/metrics`

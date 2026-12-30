@@ -137,7 +137,8 @@ namespace DeskWidget.Services
             RouterUrl = (RouterUrl ?? "").Trim();
             RouterTokenFile = (RouterTokenFile ?? "").Trim();
             RouterTokenEnv = (RouterTokenEnv ?? "").Trim();
-            if (Fleet == null || Fleet.Count == 0)
+            if (Fleet == null) Fleet = new List<FleetHost>();
+            if (Fleet.Count == 0)
             {
                 Fleet.Add(new FleetHost
                 {

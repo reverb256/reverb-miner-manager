@@ -181,9 +181,12 @@ health stay visible as `down` instead of disappearing with `/v1/models`, and
 unknown upstreams seen in metrics or inspect become rows at runtime. Lanes are
 for inference only — miners stay in the miner rows, which keep their own `AI
 using GPU`, `mining`, `idle`, `paused`, `held` and `offline` states. The
-desktop card shows inference lanes as activity tiles — decode/prefill rate,
-in-flight seat pips over concurrency, a live pulse and a load spine. The
-panel's **Lanes** section and the bar tooltip surface the same inference lanes.
+desktop card and the panel's **Lanes** section share one `LaneChip` with two
+layouts: busy lanes span the row in a wide activity chip (decode/prefill rate,
+req/min and err/min, seat pips over concurrency, a live pulse and a load
+spine), while idle and down lanes pair up as compact chips (state word,
+activity line, seat pips and a load bar). The bar tooltip surfaces the same
+inference lanes.
 
 ### Miner API key and broker fallback
 

@@ -110,6 +110,34 @@ fleet_llm_router_stream_seconds_sum{model="qwen4-auto",upstream="qwen4-zephyr"} 
 fleet_llm_router_stream_seconds_count{model="qwen4-auto",upstream="qwen4-zephyr"} 2
 fleet_llm_router_upstream_healthy{upstream="qwen4-zephyr"} 1
 """
+GATEWAY_METRICS_TEXT = """fleet_llm_router_safeguards_total{outcome="flagged"} 3
+fleet_llm_router_safeguards_total{outcome="not_flagged"} 197
+fleet_llm_router_moderation_total{category="self_harm",outcome="flagged"} 2
+fleet_llm_router_moderation_total{category="violence",outcome="flagged"} 1
+fleet_llm_router_admission_grants_total 1851
+fleet_llm_router_admission_wait_seconds_bucket{priority="interactive",client="zephyr",le="0.01"} 8
+fleet_llm_router_admission_wait_seconds_bucket{priority="interactive",client="zephyr",le="0.05"} 10
+fleet_llm_router_admission_wait_seconds_bucket{priority="interactive",client="zephyr",le="+Inf"} 10
+fleet_llm_router_admission_wait_seconds_sum{priority="interactive",client="zephyr"} 0.2
+fleet_llm_router_admission_wait_seconds_count{priority="interactive",client="zephyr"} 10
+fleet_llm_router_admission_wait_seconds_bucket{priority="batch",client="crew",le="1"} 2
+fleet_llm_router_admission_wait_seconds_bucket{priority="batch",client="crew",le="5"} 4
+fleet_llm_router_admission_wait_seconds_bucket{priority="batch",client="crew",le="+Inf"} 4
+fleet_llm_router_admission_wait_seconds_sum{priority="batch",client="crew"} 8.0
+fleet_llm_router_admission_wait_seconds_count{priority="batch",client="crew"} 4
+fleet_llm_router_request_duration_seconds_bucket{method="POST",endpoint="/v1/chat/completions",le="1"} 50
+fleet_llm_router_request_duration_seconds_bucket{method="POST",endpoint="/v1/chat/completions",le="10"} 100
+fleet_llm_router_request_duration_seconds_bucket{method="POST",endpoint="/v1/chat/completions",le="+Inf"} 100
+fleet_llm_router_request_duration_seconds_sum{method="POST",endpoint="/v1/chat/completions"} 250
+fleet_llm_router_request_duration_seconds_count{method="POST",endpoint="/v1/chat/completions"} 100
+fleet_llm_router_request_duration_seconds_bucket{method="POST",endpoint="/v1/messages",le="0.1"} 5
+fleet_llm_router_request_duration_seconds_bucket{method="POST",endpoint="/v1/messages",le="0.5"} 10
+fleet_llm_router_request_duration_seconds_bucket{method="POST",endpoint="/v1/messages",le="+Inf"} 10
+fleet_llm_router_request_duration_seconds_sum{method="POST",endpoint="/v1/messages"} 2.0
+fleet_llm_router_request_duration_seconds_count{method="POST",endpoint="/v1/messages"} 10
+fleet_llm_router_requests_total{method="POST",endpoint="/v1/chat/completions",status="200",upstream="qwen4-zephyr",client="zephyr"} 90
+fleet_llm_router_requests_total{method="POST",endpoint="/v1/chat/completions",status="503",upstream="-",client="zephyr"} 10
+"""
 
 
 def fake_transport(module, seen=None, inspect_entries=None, inspect_active=None, metrics_text=None):
@@ -350,6 +378,7 @@ class Collector(unittest.TestCase):
         self.assertEqual(vm["activeRequests"], 2)
         self.assertEqual(vm["waiting"], 1)
         self.assertFalse(vm["stale"])
+        self.assertNotIn("queryErrors", vm)
         lane_a = vm["lanes"]["lane-a"]
         self.assertTrue(lane_a["healthy"])
         self.assertEqual(lane_a["decodeTokS"], 12.5)
@@ -402,6 +431,7 @@ class Collector(unittest.TestCase):
             "upstream": "demo-lane",
             "status": 200,
             "duration_ms": 1234.5,
+            "injection_score": 1.25,
             "user_preview": "SECRET USER PROMPT",
             "body_preview": "SECRET BODY PAYLOAD",
             "authorization": "Bearer SECRET TOKEN",
@@ -422,6 +452,7 @@ class Collector(unittest.TestCase):
         self.assertEqual(request["model"], "demo-model")
         self.assertEqual(request["status"], 200)
         self.assertEqual(request["durationMs"], 1234.5)
+        self.assertEqual(request["injectionScore"], 1.25)
         self.assertNotIn("user_preview", request)
         self.assertNotIn("body_preview", request)
         serialized = json.dumps(payload)
@@ -768,6 +799,82 @@ class InferenceMetrics(unittest.TestCase):
         self.assertIn("no token", out["error"])
 
 
+class GatewaySignals(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_ai_fleet()
+
+    def test_summarize_metrics_reads_safety_admission_and_latency_groups(self):
+        summary = self.mod.summarize_metrics(self.mod.parse_prometheus(GATEWAY_METRICS_TEXT))
+        self.assertEqual(summary["safeguards"],
+                         {"flagged": 3, "notFlagged": 197, "other": 0, "total": 200})
+        self.assertEqual(summary["moderation"]["flagged"], 3)
+        self.assertEqual(summary["moderation"]["total"], 3)
+        self.assertEqual(summary["moderation"]["byCategory"], {"self_harm": 2, "violence": 1})
+        self.assertEqual(summary["admissionGrants"], 1851)
+        interactive = summary["admissionWaitByPriority"]["interactive"]
+        self.assertEqual(interactive["count"], 10)
+        self.assertEqual(interactive["p95Seconds"], 0.04)
+        batch = summary["admissionWaitByPriority"]["batch"]
+        self.assertEqual(batch["count"], 4)
+        self.assertEqual(batch["p95Seconds"], 4.6)
+        chat = summary["latency"]["/v1/chat/completions POST"]
+        self.assertEqual(chat["count"], 100)
+        self.assertEqual(chat["p50Seconds"], 1.0)
+        self.assertEqual(chat["p95Seconds"], 9.1)
+        messages = summary["latency"]["/v1/messages POST"]
+        self.assertEqual(messages["p50Seconds"], 0.1)
+        self.assertEqual(messages["p95Seconds"], 0.46)
+        self.assertEqual(summary["byStatus"]["503"], 10)
+
+    def test_gateway_summary_reads_health_readiness_and_warmth(self):
+        gateway = self.mod._gateway_summary({
+            "ready": True, "warmed": False,
+            "upstreams": [
+                {"name": "a", "healthy": True, "warm": True, "source": "static"},
+                {"name": "b", "healthy": False, "warm": False, "source": "discovered"},
+            ],
+            "discovery": {"error": "dns down"},
+            "controlPlane": {"moderation": "flag"},
+        })
+        self.assertTrue(gateway["ready"])
+        self.assertFalse(gateway["warmed"])
+        self.assertEqual(gateway["upstreams"], 2)
+        self.assertEqual(gateway["upstreamsHealthy"], 1)
+        self.assertEqual(gateway["upstreamsWarm"], 1)
+        self.assertEqual(gateway["discoveryError"], "dns down")
+        self.assertEqual(gateway["moderation"], "flag")
+        self.assertIsNone(self.mod._gateway_summary(None)["ready"])
+
+    def test_router_payload_carries_gateway_summary_and_roster_policy(self):
+        fake_transport(self.mod)
+        payload = self.mod.collect_ai_fleet({
+            "routerUrls": ["http://router.test:8088"], "namespaces": [],
+            "modelDirs": [], "hosts": {},
+        })
+        self.assertTrue(payload["router"]["ok"])
+        self.assertIn("gateway", payload["router"])
+        self.assertIsNone(payload["router"]["gateway"]["ready"])
+        self.assertEqual(payload["router"]["roster"]["auto"], {"aliases": [], "chain": []})
+        self.assertEqual(payload["router"]["roster"]["denyGpus"], [])
+
+    def test_roster_view_keeps_policy_fields(self):
+        view = self.mod._roster_view({
+            "qwen4": {"aliases": ["qwen4"], "chain": [
+                {"name": "lane-a", "healthy": True, "url": "http://a.test", "model": "qwen4"}]},
+            "lanes": [],
+            "auto": {"aliases": ["auto"], "chain": [
+                {"name": "lane-a", "healthy": True, "url": "http://a.test", "model": "qwen4"}]},
+            "tierMap": {"qwen4": 1, "local": "cheap"},
+            "denyGpus": ["gpu-0"],
+            "discoveryError": "discovery down",
+        })
+        self.assertEqual(view["auto"]["aliases"], ["auto"])
+        self.assertEqual(view["auto"]["chain"][0]["name"], "lane-a")
+        self.assertEqual(view["tierMap"], {"qwen4": 1, "local": "cheap"})
+        self.assertEqual(view["denyGpus"], ["gpu-0"])
+        self.assertEqual(view["discoveryError"], "discovery down")
+
+
 class InferenceUiWiring(unittest.TestCase):
     def test_panel_card_and_bar_surface_live_inference_metrics(self):
         panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
@@ -974,6 +1081,12 @@ class LaneAndVmUiWiring(unittest.TestCase):
         mcp = (ROOT / "reverb-miner-mcp").read_text(encoding="utf-8")
         self.assertIn("property var aiVm:", desktop)
         self.assertIn("aiVmVisible", desktop)
+        self.assertIn('label: "Gateway"', panel)
+        self.assertIn("gatewayFacts", panel)
+        self.assertIn("gatewayExpanded", panel)
+        self.assertIn("Gateway  ", bar)
+        self.assertIn("var gateway = r.gateway || ({})", desktop)
+        self.assertIn("var gatewayRouter = fleetData.aiRouter || ({})", bar)
         self.assertIn('label: "Prefill tok/s"', desktop)
         self.assertIn("LaneChip", desktop)
         self.assertIn("root.laneSlots", desktop)
@@ -1070,7 +1183,7 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn("function fleetBaseline(", model)
         self.assertIn("function fleetBaselineText(", model)
         self.assertIn("function fleetBaselineLow(", model)
-        self.assertIn('"version": "2.15.1"', manifest)
+        self.assertIn('"version": "2.15.2"', manifest)
         self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
         self.assertIn('"engineMetrics": [', mcp)
         self.assertIn("engineMetrics", desktop + engine_card + mcp)

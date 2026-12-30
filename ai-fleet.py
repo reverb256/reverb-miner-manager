@@ -259,6 +259,10 @@ def summarize_metrics(metrics):
         "upstreamHealthy": {},
         "routingDecisions": {},
         "latency": {},
+        "safeguards": {"flagged": 0, "notFlagged": 0, "other": 0, "total": 0},
+        "moderation": {"flagged": 0, "total": 0, "byCategory": {}},
+        "admissionGrants": 0,
+        "admissionWaitByPriority": {},
     }
 
     for labels, value in metrics.get("fleet_llm_router_active_requests", []):
@@ -276,6 +280,31 @@ def summarize_metrics(metrics):
                    metrics.get("fleet_llm_router_admission_wait_seconds_sum", []))
     if wait_count:
         summary["admissionWaitSecondsMean"] = round(wait_sum / wait_count, 3)
+    summary["admissionGrants"] = int(round(sum(
+        value for _l, value in metrics.get("fleet_llm_router_admission_grants_total", []))))
+
+    # Safeguard verdicts and gateway-edge moderation flags. Both families are
+    # absent when their router mode is off, so zero counts mean "no sample",
+    # not "checked and clean".
+    safeguards = summary["safeguards"]
+    for labels, value in metrics.get("fleet_llm_router_safeguards_total", []):
+        outcome = str(labels.get("outcome") or "").lower()
+        count = int(round(value))
+        if outcome == "flagged":
+            safeguards["flagged"] += count
+        elif outcome == "not_flagged":
+            safeguards["notFlagged"] += count
+        else:
+            safeguards["other"] += count
+        safeguards["total"] += count
+    moderation = summary["moderation"]
+    for labels, value in metrics.get("fleet_llm_router_moderation_total", []):
+        category = str(labels.get("category") or "-")
+        count = int(round(value))
+        moderation["total"] += count
+        if str(labels.get("outcome") or "flagged").lower() == "flagged":
+            moderation["flagged"] += count
+            moderation["byCategory"][category] = moderation["byCategory"].get(category, 0) + count
 
     for labels, value in metrics.get("fleet_llm_router_requests_total", []):
         upstream = labels.get("upstream") or "-"
@@ -303,43 +332,38 @@ def summarize_metrics(metrics):
         key = f"{model} -> {upstream}"
         summary["routingDecisions"][key] = summary["routingDecisions"].get(key, 0) + int(value)
 
-    # Latency: mean from sum/count, percentiles interpolated from the cumulative
-    # histogram buckets. Bucket edges are the `le` label, in seconds.
-    edges = []
+    # Latency: mean from sum/count, percentiles interpolated from each
+    # endpoint+method's own cumulative histogram buckets. Buckets MUST stay
+    # grouped by (endpoint, method): pooling them mixes fast endpoints into
+    # slow ones and reports the wrong p50/p95 for every row.
+    latency_buckets = {}
     sums = {}
     counts = {}
     for labels, value in metrics.get("fleet_llm_router_request_duration_seconds_bucket", []):
         le = labels.get("le")
-        if le is None:
-            continue
-        if le == "+Inf":
+        if le is None or le == "+Inf":
             continue
         try:
-            edges.append((float(le), value))
+            edge = float(le)
         except ValueError:
             continue
+        key = (labels.get("endpoint") or "-", labels.get("method") or "-")
+        bucket_map = latency_buckets.setdefault(key, {})
+        bucket_map[edge] = bucket_map.get(edge, 0.0) + float(value)
     for labels, value in metrics.get("fleet_llm_router_request_duration_seconds_sum", []):
         key = (labels.get("endpoint") or "-", labels.get("method") or "-")
-        sums[key] = value
+        sums[key] = sums.get(key, 0.0) + float(value)
     for labels, value in metrics.get("fleet_llm_router_request_duration_seconds_count", []):
         key = (labels.get("endpoint") or "-", labels.get("method") or "-")
-        counts[key] = value
+        counts[key] = counts.get(key, 0.0) + float(value)
 
     for key, total in sums.items():
         count = counts.get(key, 0)
-        entry = {"meanSeconds": round(total / count, 3) if count else 0.0, "count": int(count)}
-        # Percentiles are computed over the POST/chat bucket set only; the GET
-        # "other" series has too few samples to be meaningful, so it is skipped.
-        if key[1] == "POST":
-            ordered = sorted(edges)
-            for name, fraction in (("p50", 0.50), ("p95", 0.95)):
-                target = count * fraction
-                hit = None
-                for edge, cumulative in ordered:
-                    if cumulative >= target:
-                        hit = edge
-                        break
-                entry[name + "Seconds"] = hit if hit is not None else 0.0
+        stats = _hist_stats(latency_buckets.get(key, {}), total, count)
+        entry = {"meanSeconds": round(total / count, 3) if count else 0.0,
+                 "count": int(count),
+                 "p50Seconds": stats["p50Seconds"] if stats["p50Seconds"] is not None else 0.0,
+                 "p95Seconds": stats["p95Seconds"] if stats["p95Seconds"] is not None else 0.0}
         summary["latency"]["%s %s" % key] = entry
 
     # Token, TTFT, streaming and queue-wait telemetry. Everything here comes
@@ -430,6 +454,15 @@ def summarize_metrics(metrics):
     summary["admissionWaitP50Seconds"] = wait_stats["p50Seconds"]
     summary["admissionWaitP95Seconds"] = wait_stats["p95Seconds"]
 
+    priority_buckets, priority_sums, priority_counts = _hist_by_label(
+        metrics, "fleet_llm_router_admission_wait_seconds", "priority")
+    for priority in sorted(set(priority_buckets) | set(priority_sums) | set(priority_counts)):
+        stats = _hist_stats(priority_buckets.get(priority, {}),
+                            priority_sums.get(priority, 0.0),
+                            priority_counts.get(priority, 0.0))
+        if stats["count"] > 0:
+            summary["admissionWaitByPriority"][priority] = stats
+
     return summary
 
 
@@ -458,6 +491,31 @@ def _hist_buckets_from_series(metrics, prefix, by_client=False):
         sums[key] = sums.get(key, 0.0) + float(value)
     for labels, value in metrics.get(prefix + "_count", []):
         key = key_for(labels)
+        counts[key] = counts.get(key, 0.0) + float(value)
+    return buckets, sums, counts
+
+
+def _hist_by_label(metrics, prefix, label):
+    """Histogram buckets, sums and counts grouped by one label value."""
+    buckets = {}
+    sums = {}
+    counts = {}
+    for labels, value in metrics.get(prefix + "_bucket", []):
+        le = labels.get("le")
+        if le is None or le == "+Inf":
+            continue
+        try:
+            edge = float(le)
+        except (TypeError, ValueError):
+            continue
+        key = str(labels.get(label) or "-")
+        bucket_map = buckets.setdefault(key, {})
+        bucket_map[edge] = bucket_map.get(edge, 0.0) + float(value)
+    for labels, value in metrics.get(prefix + "_sum", []):
+        key = str(labels.get(label) or "-")
+        sums[key] = sums.get(key, 0.0) + float(value)
+    for labels, value in metrics.get(prefix + "_count", []):
+        key = str(labels.get(label) or "-")
         counts[key] = counts.get(key, 0.0) + float(value)
     return buckets, sums, counts
 
@@ -862,6 +920,9 @@ def sanitize_inspection_entry(entry):
     if elapsed is None:
         elapsed = _number_or_none(entry.get("elapsedMs"))
     status = _number_or_none(entry.get("status"))
+    injection = _number_or_none(entry.get("injection_score"))
+    if injection is None:
+        injection = _number_or_none(entry.get("injectionScore"))
     epoch_ms = int(ts * 1000) if ts is not None else 0
 
     def pick(raw_key, clean_key):
@@ -892,13 +953,20 @@ def sanitize_inspection_entry(entry):
         "inProgress": bool(pick("in_progress", "inProgress")),
         "phase": str(entry.get("phase") or ""),
         "elapsedMs": round(elapsed, 1) if elapsed is not None else None,
+        "injectionScore": round(injection, 3) if injection is not None else None,
     }
+
+
+def _blank_roster(error=""):
+    return {"ok": False, "error": error, "chains": {}, "lanes": [],
+            "auto": {"aliases": [], "chain": []}, "tierMap": {}, "denyGpus": [],
+            "discoveryError": ""}
 
 
 def _roster_view(payload):
     """Reduce /roster to chain + lane availability facts (no URLs secrets)."""
     if not isinstance(payload, dict):
-        return {"ok": False, "error": "roster is not an object", "chains": {}, "lanes": []}
+        return _blank_roster("roster is not an object")
     chains = {}
     for tier in ("qwen4", "local", "realtime", "deepseek"):
         item = payload.get(tier)
@@ -932,7 +1000,33 @@ def _roster_view(payload):
             "source": str(entry.get("source") or ""),
             "routable": bool(entry.get("routable")) if "routable" in entry else True,
         })
-    return {"ok": True, "error": "", "chains": chains, "lanes": lanes}
+    auto_raw = payload.get("auto") if isinstance(payload.get("auto"), dict) else {}
+    auto_chain = []
+    for entry in auto_raw.get("chain") or []:
+        if not isinstance(entry, dict) or not entry.get("name"):
+            continue
+        healthy = entry.get("healthy")
+        auto_chain.append({
+            "name": str(entry.get("name")),
+            "healthy": bool(healthy) if healthy is not None else None,
+            "url": str(entry.get("url") or ""),
+            "model": str(entry.get("model") or ""),
+        })
+    auto = {
+        "aliases": [str(a) for a in (auto_raw.get("aliases") or []) if str(a).strip()],
+        "chain": auto_chain,
+    }
+    tier_map = {}
+    raw_tier_map = payload.get("tierMap")
+    if isinstance(raw_tier_map, dict):
+        for key, value in list(raw_tier_map.items())[:64]:
+            if isinstance(value, (str, int, float, bool)):
+                tier_map[str(key)[:64]] = value
+    deny_gpus = [str(item)[:64] for item in (payload.get("denyGpus") or [])
+                 if str(item).strip()][:64]
+    return {"ok": True, "error": "", "chains": chains, "lanes": lanes,
+            "auto": auto, "tierMap": tier_map, "denyGpus": deny_gpus,
+            "discoveryError": str(payload.get("discoveryError") or "")[:160]}
 
 
 def health_chains(health):
@@ -958,17 +1052,50 @@ def health_chains(health):
     return chains
 
 
+def _gateway_summary(health):
+    """Small readiness summary from /healthz (ready, warmed, warm upstreams)."""
+    empty = {"ready": None, "warmed": None, "upstreams": 0, "upstreamsHealthy": 0,
+             "upstreamsWarm": 0, "discoveryError": "", "moderation": ""}
+    if not isinstance(health, dict):
+        return empty
+    upstreams = health.get("upstreams") if isinstance(health.get("upstreams"), list) else []
+    healthy = 0
+    warm = 0
+    for entry in upstreams:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("healthy") is True:
+            healthy += 1
+        if entry.get("warm") is True:
+            warm += 1
+    control = health.get("controlPlane") if isinstance(health.get("controlPlane"), dict) else {}
+    discovery = health.get("discovery") if isinstance(health.get("discovery"), dict) else {}
+    ready = health.get("ready")
+    warmed = health.get("warmed")
+    return {
+        "ready": bool(ready) if isinstance(ready, bool) else None,
+        "warmed": bool(warmed) if isinstance(warmed, bool) else None,
+        "upstreams": len(upstreams),
+        "upstreamsHealthy": healthy,
+        "upstreamsWarm": warm,
+        "discoveryError": str(discovery.get("error") or ""),
+        "moderation": str(control.get("moderation") or ""),
+    }
+
+
 def collect_router(urls, token="", client_token=""):
     tried = []
     for base in urls:
         base = base.rstrip("/")
         result = {"url": base, "ok": False, "error": "", "health": None,
+                  "gateway": _gateway_summary(None),
                   "models": [], "metrics": {}, "inspect": {
                       "ok": False, "count": 0, "activeCount": 0, "error": "",
                       "entries": [], "active": []},
-                  "roster": {"ok": False, "error": "", "chains": {}, "lanes": []}}
+                  "roster": _blank_roster()}
         try:
             result["health"] = _get_json(base + "/healthz")
+            result["gateway"] = _gateway_summary(result["health"])
             result["ok"] = True
         except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
             tried.append(f"{base}: {exc}")
@@ -1029,22 +1156,22 @@ def collect_router(urls, token="", client_token=""):
                 "entries": [],
                 "active": [],
             }
-        roster = {"ok": False, "error": "", "chains": {}, "lanes": []}
+        roster = _blank_roster()
         if token:
             try:
                 roster = _roster_view(_get_json(base + "/roster", token=token))
             except Exception as exc:
-                roster = {"ok": False, "error": str(exc), "chains": {}, "lanes": []}
+                roster = _blank_roster(str(exc))
         else:
             roster["error"] = "no router token configured; /roster skipped"
         result["roster"] = roster
         return result
     error_text = "; ".join(tried) or "no router url configured"
     return {"url": urls[0] if urls else "", "ok": False, "error": error_text,
-            "health": None, "models": [], "metrics": {},
+            "health": None, "gateway": _gateway_summary(None), "models": [], "metrics": {},
             "inspect": {"ok": False, "count": 0, "activeCount": 0,
                         "error": error_text, "entries": [], "active": []},
-            "roster": {"ok": False, "error": error_text, "chains": {}, "lanes": []}}
+            "roster": _blank_roster(error_text)}
 
 
 def _blank_activity():
@@ -1472,7 +1599,6 @@ def collect_vm(config):
         "activeRequests": None,
         "waiting": None,
         "lanes": {},
-        "queryErrors": {},
     }
     if not query_url:
         result["error"] = "telemetry.query_url is not configured"
@@ -1490,8 +1616,6 @@ def collect_vm(config):
                 raw_results[name] = future.result()
             except Exception as exc:  # noqa: BLE001 - each query degrades on its own
                 errors[name] = str(exc)
-    if errors:
-        result["queryErrors"] = errors
     if not raw_results:
         result["error"] = next(iter(errors.values()), "telemetry query failed")
         return result

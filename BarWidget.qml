@@ -238,6 +238,24 @@ BarWidget {
       lines.push("VM " + String(vm.windowLabel || "5m") + "  " + vmBits.join("  ·  ")
         + (vm.stale === true ? "  ·  stale" : ""))
     }
+    var gatewayRouter = fleetData.aiRouter || ({})
+    var gatewayHealth = gatewayRouter.gateway || ({})
+    if (gatewayRouter.ok === true) {
+      var gatewayBits = [
+        "ready " + (gatewayHealth.ready === true ? "yes" : (gatewayHealth.ready === false ? "no" : "?")),
+        "warmed " + (gatewayHealth.warmed === true ? "yes" : (gatewayHealth.warmed === false ? "no" : "?")),
+      ]
+      var gatewayMetrics = gatewayRouter.metrics || ({})
+      var safeguards = gatewayMetrics.safeguards || ({})
+      if (Number(safeguards.total || 0) > 0)
+        gatewayBits.push("safeguards " + Number(safeguards.flagged || 0) + " flagged / " + Number(safeguards.total))
+      var moderation = gatewayMetrics.moderation || ({})
+      if (Number(moderation.flagged || 0) > 0)
+        gatewayBits.push("moderation " + Number(moderation.flagged) + " flagged")
+      var grants = Number(gatewayMetrics.admissionGrants || 0)
+      if (grants > 0) gatewayBits.push(grants + " admission grants")
+      lines.push("Gateway  " + gatewayBits.join("  ·  "))
+    }
     if (fleetData.laneRows && fleetData.laneRows.length > 0) {
       lines.push("Lanes  " + String(fleetData.laneSummaryText || ""))
       var laneList = fleetData.laneRows

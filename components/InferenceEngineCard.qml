@@ -7,8 +7,9 @@ import qs.Ui
 import "../util/format.js" as Format
 
 // Inference engine card: direct /metrics detail for one configured engine
-// (Tundra-compatible JSON). The compact card shows the live decode rate, a
-// rolling decode history, slot occupancy and per-slot rates, plus one row of
+// (Tundra-compatible JSON). The compact card shows the live decode aggregate
+// across active slots (or the prefill rate while reading a prompt), a rolling
+// decode history, slot occupancy and per-slot rates, plus one row of
 // Requests, Reuse, GPU and VRAM. Hover shows the rest of the allowlisted
 // payload (product, hardware, engine config, cache, every slot, recent
 // requests). Motion is limited to the live pulse and value transitions; all
@@ -39,9 +40,31 @@ Item {
   readonly property real load: root.parallel > 0 ? Math.max(0, Math.min(1, root.running / root.parallel)) : 0
   readonly property real tokSNow: Number(root.live.tokS || 0)
   readonly property real tokSMean: Number(root.live.tokSMean || 0)
-  readonly property real tokSPrimary: root.tokSNow > 0 ? root.tokSNow : root.tokSMean
-  readonly property bool active: root.ok && (root.running > 0 || root.tokSNow > 0
-    || root.stateKey === "generating" || root.stateKey === "reading")
+  readonly property real prefillMean: {
+    var v = root.num(root.live.prefillTokSMean)
+    return v !== null && v > 0 ? v : 0
+  }
+  // Tundra leaves live.tok_s and live.tok_s_mean null while the newest
+  // request reads its prompt, even when older slots still decode. Sum the
+  // decoding slots so the hero stays live across that phase.
+  readonly property real slotTokS: {
+    var total = 0
+    for (var i = 0; i < root.slots.length; i++) {
+      var s = root.slots[i]
+      if (String(s.state || "") !== "decoding") continue
+      var rate = root.num(s.tokS)
+      if (rate !== null && rate > 0) total += rate
+    }
+    return total
+  }
+  readonly property real decodeNow: root.tokSNow > 0 ? root.tokSNow : root.slotTokS
+  readonly property bool prefillHero: root.ok && root.decodeNow <= 0 && root.prefillMean > 0
+  readonly property string decodeSource: root.tokSNow > 0 ? "sum of active slots"
+    : (root.slotTokS > 0 ? "decoding slot sum" : "")
+  readonly property real tokSPrimary: root.decodeNow > 0 ? root.decodeNow
+    : (root.prefillHero ? root.prefillMean : root.tokSMean)
+  readonly property bool active: root.ok && (root.running > 0 || root.decodeNow > 0
+    || root.prefillMean > 0 || root.stateKey === "generating" || root.stateKey === "reading")
   readonly property string toneKey: !root.ok ? "urgent" : (root.active ? "accent" : "muted")
   readonly property color toneColor: root.toneKey === "accent" ? root.accent
     : (root.toneKey === "urgent" ? root.urgent : root.dim)
@@ -76,11 +99,20 @@ Item {
     }
     return peak > 0 ? peak : 1
   }
-  readonly property string decodeValue: root.ok ? Format.formatRate(root.tokSPrimary) + " tok/s" : "—"
+  readonly property string decodeValue: {
+    if (!root.ok) return "—"
+    if (root.tokSPrimary > 0) return Format.formatRate(root.tokSPrimary) + " tok/s"
+    if (root.active) return "—"
+    return "0 tok/s"
+  }
   readonly property string decodeSub: {
     if (!root.ok) return "engine metrics unavailable"
-    if (root.tokSNow > 0) return "lifetime mean " + Format.formatRate(root.tokSMean)
-    if (root.tokSMean > 0) return "lifetime mean"
+    if (root.decodeNow > 0) {
+      return "slot aggregate" + (root.tokSMean > 0 ? "  ·  request avg " + Format.formatRate(root.tokSMean) : "")
+    }
+    if (root.prefillHero) return "prefill  ·  reading the prompt"
+    if (root.tokSMean > 0) return "request avg since first token"
+    if (root.stateKey === "reading") return "reading the prompt"
     if (root.active) return "warming up"
     return "idle"
   }
@@ -242,9 +274,11 @@ Item {
       + "  ·  waiting " + Math.round(Number(root.live.waiting || 0))
       + "  ·  admitting " + Math.round(Number(root.live.admitting || 0))
       + "  ·  outside " + Math.round(Number(root.live.outsideSlots || 0)))
-    lines.push("decode now " + Format.formatRate(root.tokSNow) + " tok/s  ·  mean " + Format.formatRate(root.tokSMean)
+    lines.push("decode now " + Format.formatRate(root.decodeNow) + " tok/s"
+      + (root.decodeSource !== "" ? " (" + root.decodeSource + ")" : "")
+      + "  ·  request avg " + Format.formatRate(root.tokSMean) + " tok/s since first token"
       + "  ·  window " + (root.num(root.live.tokSWindowS) === null ? "—" : Format.formatSeconds(Number(root.live.tokSWindowS)))
-      + "  ·  prefill mean " + Format.formatRate(Number(root.live.prefillTokSMean || 0)) + " tok/s")
+      + "  ·  prefill " + Format.formatRate(root.prefillMean) + " tok/s")
     if (root.tokSNow > 0 || root.active) {
       lines.push("current: " + String(root.live.generated || 0) + "/" + String(root.live.maxTokens || 0) + " gen"
         + "  ·  prompt " + Format.formatTokens(Number(root.live.promptTokens || 0))
@@ -593,7 +627,7 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: (root.num(root.live.queued) !== null ? "queue " + Math.round(Number(root.live.queued)) : "queue —")
-              + (root.num(root.live.prefillTokSMean) !== null ? "  ·  prefill " + Format.formatRate(Number(root.live.prefillTokSMean)) + " tok/s" : "")
+              + (!root.prefillHero && root.prefillMean > 0 ? "  ·  prefill " + Format.formatRate(root.prefillMean) + " tok/s" : "")
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption

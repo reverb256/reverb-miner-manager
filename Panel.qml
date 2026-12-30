@@ -96,6 +96,7 @@ Panel {
   property bool inferenceLoadExpanded: false
   property bool lanesExpanded: false
   property bool engineExpanded: false
+  property string selectedGpuKey: ""
   property bool strataExpanded: false
   property bool inferenceSourcesExpanded: false
   property bool revenueExpanded: false
@@ -135,6 +136,11 @@ Panel {
     cursorIndex = -1
     cursorConfirmIndex = -1
     clockTick++   // re-read the poll age the moment the panel opens
+    // A card row click asks for one machine's detail drawer on open.
+    if (root.hostWidget && String(root.hostWidget.panelFocusMiner || "") !== "") {
+      root.selectedGpuKey = String(root.hostWidget.panelFocusMiner)
+      root.hostWidget.panelFocusMiner = ""
+    }
   }
 
   // Delegates reach the data object through root: inside a nested Repeater the
@@ -682,23 +688,7 @@ Panel {
     var f = root.fleet ? root.fleet.aiFleet : null
     return f && Array.isArray(f.engines) ? f.engines : []
   }
-  readonly property string engineSummaryText: {
-    var rows = root.engineRows || []
-    if (rows.length === 0) return ""
-    var ok = 0
-    var running = 0
-    var parallel = 0
-    for (var i = 0; i < rows.length; i++) {
-      if (!rows[i] || rows[i].ok !== true) continue
-      ok++
-      running += Number(rows[i].live && rows[i].live.running || 0)
-      parallel += Number(rows[i].live && rows[i].live.parallel || 0)
-    }
-    var up = ok === rows.length
-      ? rows.length + (rows.length === 1 ? " engine" : " engines")
-      : ok + "/" + rows.length + " up"
-    return up + (parallel > 0 ? "  ·  " + running + "/" + parallel + " slots" : "")
-  }
+  readonly property string engineSummaryText: Model.engineSummary(root.engineRows)
 
   // ---- Lanes: inference availability and activity -------------------------
   // ai-fleet.py emits inference lanes; Model.laneRows keeps one normalized
@@ -733,6 +723,40 @@ Panel {
     var id = lane ? String(lane.id || "") : ""
     if (id === "") return
     root.selectedLaneId = root.selectedLaneId === id ? "" : id
+  }
+
+  function gpuRowKey(miner) {
+    if (!miner) return ""
+    return String(miner.host || "") + "|" + String(miner.unit || miner.label || "")
+  }
+
+  function toggleGpuDetail(key) {
+    if (key === "") return
+    root.selectedGpuKey = root.selectedGpuKey === key ? "" : key
+  }
+
+  // Which inference engine serves this machine: explicit engine.host first,
+  // then the lane/name conventions every existing entry already follows.
+  function engineForMiner(miner) {
+    if (!miner) return null
+    var host = String(miner.host || "").toLowerCase()
+    if (host === "") return null
+    var rows = root.engineRows || []
+    var i
+    for (i = 0; i < rows.length; i++) {
+      var e = rows[i]
+      if (e && String(e.host || "").toLowerCase() === host) return e
+    }
+    for (i = 0; i < rows.length; i++) {
+      var c = rows[i]
+      if (!c) continue
+      var name = String(c.name || "").toLowerCase()
+      var lane = String(c.lane || "").toLowerCase()
+      if (name.indexOf(host + "-") === 0 || lane === host
+          || (lane.length > host.length && lane.slice(-(host.length + 1)) === "-" + host))
+        return c
+    }
+    return null
   }
 
   function twoDigit(value) {
@@ -1161,6 +1185,9 @@ Panel {
           chips: root.statusChips
           powerText: root.powerText
           ageText: root.pollAgeText
+          earningsText: root.revenueReady
+            ? Format.formatFiat(root.fleet.totalDayFiat, root.fleet.revenueCurrency) + "/day"
+            : ""
           countsAlarming: root.downCount > 0 || root.holdCount > 0
           ageAlarming: root.pollStale
           foreground: root.foreground
@@ -1275,35 +1302,83 @@ Panel {
         Repeater {
           model: root.rows
 
-          MinerRow {
-          required property var modelData
+          Column {
+            id: gpuRowBlock
+            required property var modelData
+            readonly property string rowKey: String(modelData && modelData.miner
+              ? (modelData.miner.host || "") + "|" + (modelData.miner.unit || modelData.miner.label || "") : "")
+            readonly property bool selected: root.selectedGpuKey !== "" && root.selectedGpuKey === rowKey
 
-          // Not parent.width: a Repeater delegate's parent is null while it
-          // is being created, and the rows array is rebuilt on every poll.
-          width: column.width
-          miner: modelData.miner
-          gpu: modelData.gpu
-          foreground: root.foreground
-          urgent: root.urgent
-          fontFamily: root.fontFamily
-          tempWarnC: root.tempWarnC
-          tempAlarmC: root.tempAlarmC
-          busy: root.dataBusy(modelData.miner ? modelData.miner.unit : "")
-          earningsText: root.fleet && root.fleet.revenueReady && modelData.miner && modelData.miner.online
-            ? Format.formatFiat(root.fleet.earningsDayFiat(modelData.miner.hashrate), root.fleet.revenueCurrency) + "/day"
-            : ""
-          // Who holds the pause, why, and since when — from the broker audit
-          // ledger. Shown inline on the row so a stranded hold is visible at
-          // a glance.
-          pausedBy: modelData.miner ? String(modelData.miner.pausedBy || "") : ""
-          pausedReason: modelData.miner ? String(modelData.miner.pausedReason || "") : ""
-          pausedSince: modelData.miner ? String(modelData.miner.pausedSince || "") : ""
-          companion: root.residentForMiner(modelData.miner)
-          fleet: root.fleet
-          onToggleRequested: if (root.fleet && modelData.miner) root.fleet.toggle(modelData.miner)
-          onLlmLoadRequested: if (root.fleet && modelData.miner) root.fleet.llmLoad(modelData.miner)
-          onLlmUnloadRequested: if (root.fleet && modelData.miner) root.fleet.llmUnload(modelData.miner)
+            width: column.width
+            spacing: Style.space(6)
+
+            Item {
+              width: parent.width
+              implicitHeight: desktopRow.implicitHeight
+
+              // Clicking the row background toggles the machine detail drawer;
+              // the row's controls consume their own clicks first.
+              MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.toggleGpuDetail(gpuRowBlock.rowKey)
+              }
+
+              DesktopRow {
+                id: desktopRow
+
+              // Not parent.width: a Repeater delegate's parent is null while it
+              // is being created, and the rows array is rebuilt on every poll.
+              width: parent.width
+              miner: gpuRowBlock.modelData.miner
+              gpu: gpuRowBlock.modelData.gpu
+              foreground: root.foreground
+              urgent: root.urgent
+              fontFamily: root.fontFamily
+              tempWarnC: root.tempWarnC
+              tempAlarmC: root.tempAlarmC
+              busy: root.dataBusy(gpuRowBlock.modelData.miner ? gpuRowBlock.modelData.miner.unit : "")
+              earningsText: root.fleet && root.fleet.revenueReady && gpuRowBlock.modelData.miner && gpuRowBlock.modelData.miner.online
+                ? Format.formatFiat(root.fleet.earningsDayFiat(gpuRowBlock.modelData.miner.hashrate), root.fleet.revenueCurrency) + "/day"
+                : ""
+              // Who holds the pause, why, and since when — from the broker audit
+              // ledger. Shown inline on the row so a stranded hold is visible at
+              // a glance.
+              pausedBy: gpuRowBlock.modelData.miner ? String(gpuRowBlock.modelData.miner.pausedBy || "") : ""
+              pausedReason: gpuRowBlock.modelData.miner ? String(gpuRowBlock.modelData.miner.pausedReason || "") : ""
+              pausedSince: gpuRowBlock.modelData.miner ? String(gpuRowBlock.modelData.miner.pausedSince || "") : ""
+              companion: root.residentForMiner(gpuRowBlock.modelData.miner)
+              fleet: root.fleet
+              onToggleRequested: if (root.fleet && gpuRowBlock.modelData.miner) root.fleet.toggle(gpuRowBlock.modelData.miner)
+              onLlmLoadRequested: if (root.fleet && gpuRowBlock.modelData.miner) root.fleet.llmLoad(gpuRowBlock.modelData.miner)
+              onLlmUnloadRequested: if (root.fleet && gpuRowBlock.modelData.miner) root.fleet.llmUnload(gpuRowBlock.modelData.miner)
+            }
+            }
+
+            GpuDetail {
+              visible: gpuRowBlock.selected
+              width: parent.width
+              miner: gpuRowBlock.modelData.miner
+              gpu: gpuRowBlock.modelData.gpu
+              engine: root.engineForMiner(gpuRowBlock.modelData.miner)
+              companion: root.residentForMiner(gpuRowBlock.modelData.miner)
+              foreground: root.foreground
+              urgent: root.urgent
+              fontFamily: root.fontFamily
+              tempWarnC: root.tempWarnC
+              tempAlarmC: root.tempAlarmC
+              onCloseRequested: root.toggleGpuDetail(gpuRowBlock.rowKey)
+            }
           }
+
+        }
+
+        SectionLabel {
+          width: parent.width
+          text: "AI & inference"
+          foreground: root.foreground
+          fontFamily: root.fontFamily
         }
 
         // ---- AI models: k3s model servers, controlled like the miners ----
@@ -1315,11 +1390,6 @@ Panel {
         // user's call. Only variants that share one GPU (switch group) get
         // the switch chip, which starts the picked variant and stops its
         // sibling in one confirmed action.
-        PanelSeparator {
-          visible: root.aiList.length > 0
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.aiList.length > 0
           width: parent.width
@@ -1330,51 +1400,46 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.aiExpanded = !root.aiExpanded
-        }
 
-        // The rows sit in their own tighter column (2 px gaps, like the
-        // models-on-disk list): eight compact rows at the section gap would
-        // push the pane against its height cap.
-        Column {
-          id: aiColumn
-          visible: root.aiExpanded && root.aiList.length > 0
-          width: parent.width
-          // Framed rows share one gap (Style.spacing.md), the same as the miner
-          // rows and the workload rows; only the unframed sub-lists are
-          // tighter. 2 px here made the AI section look like a different list.
-          spacing: Style.spacing.md
+          // The rows sit in their own tighter column (2 px gaps, like the
+          // models-on-disk list): eight compact rows at the section gap would
+          // push the pane against its height cap.
+          Column {
+            id: aiColumn
+            visible: root.aiExpanded && root.aiList.length > 0
+            width: parent.width
+            // Framed rows share one gap (Style.spacing.md), the same as the miner
+            // rows and the workload rows; only the unframed sub-lists are
+            // tighter. 2 px here made the AI section look like a different list.
+            spacing: Style.spacing.md
 
-          Repeater {
-            model: root.aiList
+            Repeater {
+              model: root.aiList
 
-            AiRow {
-              id: aiRow
-              required property var modelData
+              AiRow {
+                id: aiRow
+                required property var modelData
 
-              // Not parent.width: a Repeater delegate's parent is null while
-              // it is being created, and the list is rebuilt on every poll.
-              width: aiColumn.width
-              workload: modelData
-              switchTo: Model.switchOffer(modelData, root.aiList)
-              detailText: root.aiDetailText(modelData)
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
-              busy: root.aiBusy(modelData ? modelData.id : "")
-              pendingText: root.fleet ? root.fleet.aiPending(modelData ? modelData.id : "") : ""
-              onToggleRequested: if (root.fleet && modelData) root.fleet.aiToggle(modelData)
-              onSwitchRequested: if (root.fleet && aiRow.switchTo)
-                root.fleet.aiSwitch(modelData, aiRow.switchTo)
+                // Not parent.width: a Repeater delegate's parent is null while
+                // it is being created, and the list is rebuilt on every poll.
+                width: aiColumn.width
+                workload: modelData
+                switchTo: Model.switchOffer(modelData, root.aiList)
+                detailText: root.aiDetailText(modelData)
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+                busy: root.aiBusy(modelData ? modelData.id : "")
+                pendingText: root.fleet ? root.fleet.aiPending(modelData ? modelData.id : "") : ""
+                onToggleRequested: if (root.fleet && modelData) root.fleet.aiToggle(modelData)
+                onSwitchRequested: if (root.fleet && aiRow.switchTo)
+                  root.fleet.aiSwitch(modelData, aiRow.switchTo)
+              }
             }
           }
         }
 
         // ---- Gateway: readiness, safety, admission and policy shelf --------
-        PanelSeparator {
-          visible: root.gatewayVisible
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.gatewayVisible
           width: parent.width
@@ -1386,76 +1451,67 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.gatewayExpanded = !root.gatewayExpanded
-        }
 
-        Column {
-          id: gatewayColumn
-          visible: root.gatewayVisible && root.gatewayExpanded
-          width: parent.width
-          spacing: Style.space(4)
-
-          Text {
-            visible: root.gatewayRouter !== null && root.gatewayRouter.ok !== true
+          Column {
+            id: gatewayColumn
+            visible: root.gatewayVisible && root.gatewayExpanded
             width: parent.width
-            leftPadding: Style.space(10)
-            rightPadding: Style.space(10)
-            text: root.gatewayRouter && root.gatewayRouter.error
-              ? String(root.gatewayRouter.error) : "gateway unavailable"
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-          }
+            spacing: Style.space(4)
 
-          Repeater {
-            model: root.gatewayFacts
+            Text {
+              visible: root.gatewayRouter !== null && root.gatewayRouter.ok !== true
+              width: parent.width
+              text: root.gatewayRouter && root.gatewayRouter.error
+                ? String(root.gatewayRouter.error) : "gateway unavailable"
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+              textFormat: Text.PlainText
+            }
 
-            Item {
-              id: gatewayFact
-              required property var modelData
+            Repeater {
+              model: root.gatewayFacts
 
-              width: gatewayColumn.width
-              implicitHeight: Math.max(factLabel.implicitHeight, factValue.implicitHeight)
+              Item {
+                id: gatewayFact
+                required property var modelData
 
-              Text {
-                id: factLabel
-                anchors.left: parent.left
-                anchors.leftMargin: Style.space(10)
-                anchors.top: parent.top
-                width: Math.min(Style.space(150), parent.width * 0.36)
-                text: String(gatewayFact.modelData.label || "")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-              }
+                width: gatewayColumn.width
+                implicitHeight: Math.max(factLabel.implicitHeight, factValue.implicitHeight)
 
-              Text {
-                id: factValue
-                anchors.left: factLabel.right
-                anchors.leftMargin: Style.space(8)
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(10)
-                anchors.top: parent.top
-                text: String(gatewayFact.modelData.value || "")
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
+                Text {
+                  id: factLabel
+                  anchors.left: parent.left
+                  anchors.top: parent.top
+                  width: Math.min(Style.space(150), parent.width * 0.36)
+                  text: String(gatewayFact.modelData.label || "")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                }
+
+                Text {
+                  id: factValue
+                  anchors.left: factLabel.right
+                  anchors.leftMargin: Style.space(8)
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  text: String(gatewayFact.modelData.value || "")
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                  textFormat: Text.PlainText
+                }
               }
             }
           }
         }
 
         // ---- Inference load: live tok/s, TTFT, per-session breakdown --------
-        PanelSeparator {
-          visible: root.inferenceLoadVisible
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.inferenceLoadVisible
           width: parent.width
@@ -1467,44 +1523,30 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.inferenceLoadExpanded = !root.inferenceLoadExpanded
-        }
 
-        Column {
-          id: inferenceLoadColumn
-          visible: root.inferenceLoadVisible && root.inferenceLoadExpanded
-          width: parent.width
-          spacing: Style.spacing.md
-
-          Text {
-            visible: root.inferenceLoadError
+          Column {
+            id: inferenceLoadColumn
+            visible: root.inferenceLoadVisible && root.inferenceLoadExpanded
             width: parent.width
-            leftPadding: Style.space(10)
-            rightPadding: Style.space(10)
-            text: root.inferenceLoadData
-              ? String(root.inferenceLoadData.error || "router metrics unavailable")
-              : ""
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-          }
+            spacing: Style.spacing.md
 
-          BorderSurface {
-            visible: !root.inferenceLoadError
-            width: parent.width
-            implicitHeight: hudColumn.implicitHeight + Style.spacing.lg * 2
-            radius: Style.cornerRadius + Style.space(4)
-            color: root.alpha(root.foreground, 0.032)
-            borderSpec: Border.none()
+            Text {
+              visible: root.inferenceLoadError
+              width: parent.width
+              text: root.inferenceLoadData
+                ? String(root.inferenceLoadData.error || "router metrics unavailable")
+                : ""
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+              textFormat: Text.PlainText
+            }
 
             Column {
               id: hudColumn
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.leftMargin: Style.space(10)
-              anchors.rightMargin: Style.space(10)
+          visible: !root.inferenceLoadError
+          width: parent.width
               spacing: Style.space(8)
 
               Row {
@@ -1526,7 +1568,6 @@ Panel {
                 Rectangle {
                   width: 1
                   height: Style.space(26)
-                  anchors.verticalCenter: parent.verticalCenter
                   color: root.alpha(root.foreground, 0.07)
                 }
 
@@ -1542,7 +1583,6 @@ Panel {
                 Rectangle {
                   width: 1
                   height: Style.space(26)
-                  anchors.verticalCenter: parent.verticalCenter
                   color: root.alpha(root.foreground, 0.07)
                 }
 
@@ -1558,7 +1598,6 @@ Panel {
                 Rectangle {
                   width: 1
                   height: Style.space(26)
-                  anchors.verticalCenter: parent.verticalCenter
                   color: root.alpha(root.foreground, 0.07)
                 }
 
@@ -1582,52 +1621,45 @@ Panel {
                 textFormat: Text.PlainText
               }
             }
-          }
 
-          SectionLabel {
-            visible: !root.inferenceLoadError
-            width: parent.width
-            text: "By session"
-            rightText: "TTFT p50 / p95 · window"
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          Repeater {
-            // Index-keyed: live inference ticks update a session in place
-            // instead of rebuilding every row twice a second.
-            model: root.inferenceLoadError ? 0 : root.inferenceSessions.length
-
-            InferenceSessionRow {
-              required property int index
-
-              width: inferenceLoadColumn.width
-              session: root.inferenceSessions[index] || ({})
+            SectionLabel {
+              visible: !root.inferenceLoadError
+              width: parent.width
+              text: "By session"
+              rightText: "TTFT p50 / p95 · window"
               foreground: root.foreground
-              urgent: root.urgent
               fontFamily: root.fontFamily
             }
-          }
 
-          Text {
-            visible: !root.inferenceLoadError && root.inferenceSessions.length === 0
-            width: parent.width
-            leftPadding: Style.space(10)
-            rightPadding: Style.space(10)
-            text: "No sessions yet"
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            textFormat: Text.PlainText
+            Repeater {
+              // Index-keyed: live inference ticks update a session in place
+              // instead of rebuilding every row twice a second.
+              model: root.inferenceLoadError ? 0 : root.inferenceSessions.length
+
+              InferenceSessionRow {
+                required property int index
+
+                width: inferenceLoadColumn.width
+                session: root.inferenceSessions[index] || ({})
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+              }
+            }
+
+            Text {
+              visible: !root.inferenceLoadError && root.inferenceSessions.length === 0
+              width: parent.width
+              text: "No sessions yet"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              textFormat: Text.PlainText
+            }
           }
         }
 
         // ---- Lanes: inference availability + activity ----------------------
-        PanelSeparator {
-          visible: root.lanesVisible
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.lanesVisible
           width: parent.width
@@ -1638,54 +1670,49 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.lanesExpanded = !root.lanesExpanded
-        }
 
-        Flow {
-          id: lanesFlow
-          visible: root.lanesVisible && root.lanesExpanded
-          width: parent.width
-          spacing: Style.space(6)
+          Flow {
+            id: lanesFlow
+            visible: root.lanesVisible && root.lanesExpanded
+            width: parent.width
+            spacing: Style.space(6)
 
-          Repeater {
-            model: root.lanesVisible && root.lanesExpanded ? root.laneSlots.length : 0
+            Repeater {
+              model: root.lanesVisible && root.lanesExpanded ? root.laneSlots.length : 0
 
-            LaneChip {
-              required property int index
-              readonly property var slot: root.laneSlots[index] || ({})
+              LaneChip {
+                required property int index
+                readonly property var slot: root.laneSlots[index] || ({})
 
-              width: slot.full === true
-                ? lanesFlow.width
-                : Math.max(0, Math.floor((lanesFlow.width - lanesFlow.spacing) / 2))
-              layout: String(slot.layout || "compact")
-              lane: slot.lane
-              interactive: true
-              selected: root.selectedLaneId === String((slot.lane || ({})).id || "")
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
-              onClicked: root.toggleLane(slot.lane)
+                width: slot.full === true
+                  ? lanesFlow.width
+                  : Math.max(0, Math.floor((lanesFlow.width - lanesFlow.spacing) / 2))
+                layout: String(slot.layout || "compact")
+                lane: slot.lane
+                interactive: true
+                selected: root.selectedLaneId === String((slot.lane || ({})).id || "")
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+                onClicked: root.toggleLane(slot.lane)
+              }
             }
+          }
+
+          LaneDetail {
+            visible: root.lanesVisible && root.lanesExpanded && root.selectedLane !== null
+            width: parent.width
+            lane: root.selectedLane
+            requests: root.selectedLaneRequests
+            requestsAvailable: !!root.inferenceOriginsData && root.inferenceOriginsData.ok === true
+            foreground: root.foreground
+            urgent: root.urgent
+            fontFamily: root.fontFamily
+            onCloseRequested: root.selectedLaneId = ""
           }
         }
 
-        LaneDetail {
-          visible: root.lanesVisible && root.lanesExpanded && root.selectedLane !== null
-          width: parent.width
-          lane: root.selectedLane
-          requests: root.selectedLaneRequests
-          requestsAvailable: !!root.inferenceOriginsData && root.inferenceOriginsData.ok === true
-          foreground: root.foreground
-          urgent: root.urgent
-          fontFamily: root.fontFamily
-          onCloseRequested: root.selectedLaneId = ""
-        }
-
         // ---- Inference engine: direct /metrics detail, click to expand -----
-        PanelSeparator {
-          visible: root.engineRows.length > 0
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.engineRows.length > 0
           width: parent.width
@@ -1696,25 +1723,26 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.engineExpanded = !root.engineExpanded
-        }
 
-        Column {
-          id: engineColumn
-          visible: root.engineRows.length > 0 && root.engineExpanded
-          width: parent.width
-          spacing: Style.space(6)
+          Column {
+            id: engineColumn
+            visible: root.engineRows.length > 0 && root.engineExpanded
+            width: parent.width
+            spacing: Style.space(6)
 
-          Repeater {
-            model: root.engineRows.length
+            Repeater {
+              model: root.engineRows.length
 
-            InferenceEngineCard {
-              required property int index
+              InferenceEngineCard {
+                required property int index
 
-              width: engineColumn.width
-              engine: root.engineRows[index] || null
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
+                width: engineColumn.width
+                engine: root.engineRows[index] || null
+              compact: root.engineRows.length > 1
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+              }
             }
           }
         }
@@ -1726,11 +1754,6 @@ Panel {
         // disconnect, stop kills the process owning the Strata port.
         // Inference and mining share the card — the row never implies
         // exclusive GPU use.
-        PanelSeparator {
-          visible: root.strataList.length > 0
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.strataList.length > 0
           width: parent.width
@@ -1742,51 +1765,44 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.strataExpanded = !root.strataExpanded
-        }
 
-        Column {
-          id: strataColumn
-          visible: root.strataExpanded && root.strataList.length > 0
-          width: parent.width
-          spacing: Style.spacing.md
-
-          Text {
-            visible: root.strataError !== ""
+          Column {
+            id: strataColumn
+            visible: root.strataExpanded && root.strataList.length > 0
             width: parent.width
-            leftPadding: Style.space(10)
-            rightPadding: Style.space(10)
-            text: root.strataError
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-          }
+            spacing: Style.spacing.md
 
-          Repeater {
-            model: root.strataList
+            Text {
+              visible: root.strataError !== ""
+              width: parent.width
+              text: root.strataError
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+              textFormat: Text.PlainText
+            }
 
-            StrataRow {
-              // Not parent.width: a Repeater delegate's parent is null while
-              // it is being created, and the list is rebuilt on every poll.
-              width: strataColumn.width
-              strata: modelData
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
-              busy: root.strataBusy(modelData ? modelData.host : "")
-              pendingText: root.fleet ? root.fleet.strataPending(modelData ? modelData.host : "") : ""
-              onToggleRequested: if (root.fleet && modelData) root.fleet.strataToggle(modelData)
+            Repeater {
+              model: root.strataList
+
+              StrataRow {
+                // Not parent.width: a Repeater delegate's parent is null while
+                // it is being created, and the list is rebuilt on every poll.
+                width: strataColumn.width
+                strata: modelData
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+                busy: root.strataBusy(modelData ? modelData.host : "")
+                pendingText: root.fleet ? root.fleet.strataPending(modelData ? modelData.host : "") : ""
+                onToggleRequested: if (root.fleet && modelData) root.fleet.strataToggle(modelData)
+              }
             }
           }
         }
 
         // ---- Inference sources: who is sending the requests that pause GPUs --
-        PanelSeparator {
-          visible: root.inferenceSourcesVisible
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.inferenceSourcesVisible
           width: parent.width
@@ -1798,103 +1814,100 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.inferenceSourcesExpanded = !root.inferenceSourcesExpanded
+
+          Column {
+            id: inferenceSourcesColumn
+            visible: root.inferenceSourcesExpanded && root.inferenceSourcesVisible
+            width: parent.width
+            spacing: Style.spacing.md
+
+            Text {
+              visible: root.inferenceSourcesError
+              width: parent.width
+              text: root.inferenceOriginsData
+                ? String(root.inferenceOriginsData.error || "router request origins unavailable")
+                : ""
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              visible: root.inferenceActiveOrigins.length > 0
+              width: parent.width
+              text: "In flight right now"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.weight: Font.Medium
+              textFormat: Text.PlainText
+            }
+
+            Repeater {
+              model: root.inferenceActiveOrigins
+
+              WorkloadRow {
+                required property var modelData
+
+                width: inferenceSourcesColumn.width
+                name: String(modelData.label || modelData.clientIp || "")
+                hostText: root.inferenceActiveHost(modelData)
+                stateText: String(modelData.phase || "in flight")
+                stateHealthy: true
+                stateDimmed: false
+                detailText: root.inferenceOriginDetail(modelData)
+                tooltipText: root.inferenceActiveOriginTooltip(modelData)
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+              }
+            }
+
+            Repeater {
+              model: root.inferenceSources
+
+              WorkloadRow {
+                required property var modelData
+
+                width: inferenceSourcesColumn.width
+                name: String(modelData.label || modelData.clientIp || "")
+                hostText: root.inferenceOriginHost(modelData)
+                stateText: String(modelData.kind || "ip")
+                stateHealthy: Number(modelData.failures || 0) === 0
+                stateDimmed: false
+                detailText: root.inferenceOriginDetail(modelData)
+                tooltipText: root.inferenceOriginTooltip(modelData)
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+              }
+            }
+
+            Text {
+              visible: root.inferenceSources.length === 0
+                && root.inferenceActiveOrigins.length === 0
+                && !root.inferenceSourcesError
+              width: parent.width
+              text: "No recent inference calls"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              textFormat: Text.PlainText
+            }
+          }
+
         }
 
-        Column {
-          id: inferenceSourcesColumn
-          visible: root.inferenceSourcesExpanded && root.inferenceSourcesVisible
+        SectionLabel {
           width: parent.width
-          spacing: Style.spacing.md
-
-          Text {
-            visible: root.inferenceSourcesError
-            width: parent.width
-            leftPadding: Style.space(10)
-            rightPadding: Style.space(10)
-            text: root.inferenceOriginsData
-              ? String(root.inferenceOriginsData.error || "router request origins unavailable")
-              : ""
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-          }
-
-          Text {
-            visible: root.inferenceActiveOrigins.length > 0
-            width: parent.width
-            leftPadding: Style.space(10)
-            rightPadding: Style.space(10)
-            text: "In flight right now"
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            font.weight: Font.Medium
-            textFormat: Text.PlainText
-          }
-
-          Repeater {
-            model: root.inferenceActiveOrigins
-
-            WorkloadRow {
-              required property var modelData
-
-              width: inferenceSourcesColumn.width
-              name: String(modelData.label || modelData.clientIp || "")
-              hostText: root.inferenceActiveHost(modelData)
-              stateText: String(modelData.phase || "in flight")
-              stateHealthy: true
-              stateDimmed: false
-              detailText: root.inferenceOriginDetail(modelData)
-              tooltipText: root.inferenceActiveOriginTooltip(modelData)
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
-            }
-          }
-
-          Repeater {
-            model: root.inferenceSources
-
-            WorkloadRow {
-              required property var modelData
-
-              width: inferenceSourcesColumn.width
-              name: String(modelData.label || modelData.clientIp || "")
-              hostText: root.inferenceOriginHost(modelData)
-              stateText: String(modelData.kind || "ip")
-              stateHealthy: Number(modelData.failures || 0) === 0
-              stateDimmed: false
-              detailText: root.inferenceOriginDetail(modelData)
-              tooltipText: root.inferenceOriginTooltip(modelData)
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
-            }
-          }
-
-          Text {
-            visible: root.inferenceSources.length === 0
-              && root.inferenceActiveOrigins.length === 0
-              && !root.inferenceSourcesError
-            width: parent.width
-            leftPadding: Style.space(10)
-            rightPadding: Style.space(10)
-            text: "No recent inference calls"
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            textFormat: Text.PlainText
-          }
+          text: "Fleet detail"
+          foreground: root.foreground
+          fontFamily: root.fontFamily
         }
 
         // ---- Estimated earnings (collapsed to one line) ----------------
-        PanelSeparator {
-          visible: root.revenueReady || root.revenueError
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.revenueReady || root.revenueError
           width: parent.width
@@ -1906,79 +1919,73 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.revenueExpanded = !root.revenueExpanded
-        }
 
-        Column {
-          id: revenueSection
-          visible: root.revenueExpanded && root.revenueReady
-          width: parent.width
-          spacing: Style.space(4)
-
-          StatPill {
+          Column {
+            id: revenueSection
+            visible: root.revenueExpanded && root.revenueReady
             width: parent.width
-            label: "Est. per hour"
-            value: Format.formatFiat(root.fleet.totalDayFiat / 24, root.fleet.revenueCurrency)
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
+            spacing: Style.space(4)
 
-          StatPill {
-            width: parent.width
-            label: "Est. per day"
-            value: Format.formatFiat(root.fleet.totalDayFiat, root.fleet.revenueCurrency)
-              + "  ·  " + Format.formatCoins(root.fleet.earningsDayCoins(root.fleet.totalHashrate)) + " PRL"
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
+            StatPill {
+              width: parent.width
+              label: "Est. per hour"
+              value: Format.formatFiat(root.fleet.totalDayFiat / 24, root.fleet.revenueCurrency)
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
 
-          StatPill {
-            width: parent.width
-            label: "Est. per month"
-            value: Format.formatFiat(root.fleet.totalDayFiat * 30, root.fleet.revenueCurrency)
-            foreground: root.foreground
-            fontFamily: root.fontFamily
+            StatPill {
+              width: parent.width
+              label: "Est. per day"
+              value: Format.formatFiat(root.fleet.totalDayFiat, root.fleet.revenueCurrency)
+                + "  ·  " + Format.formatCoins(root.fleet.earningsDayCoins(root.fleet.totalHashrate)) + " PRL"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            StatPill {
+              width: parent.width
+              label: "Est. per month"
+              value: Format.formatFiat(root.fleet.totalDayFiat * 30, root.fleet.revenueCurrency)
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Text {
+              width: parent.width
+              text: {
+                if (!root.fleet || !root.fleet.revenueReady) return ""
+                var line = "PRL " + Number(root.fleet.revenuePrice).toFixed(4) + " " + root.fleet.revenueCurrency
+                if (root.fleet.xmrRevenueReady)
+                  line += "  ·  XMR " + Number(root.fleet.xmrRevenuePrice).toFixed(2)
+                return line + "  ·  pool rates  ·  updated " + Format.formatAgo(root.fleet.revenueUpdatedAt)
+              }
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              horizontalAlignment: Text.AlignHCenter
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+            }
           }
 
           Text {
+            visible: root.revenueError
             width: parent.width
-            text: {
-              if (!root.fleet || !root.fleet.revenueReady) return ""
-              var line = "PRL " + Number(root.fleet.revenuePrice).toFixed(4) + " " + root.fleet.revenueCurrency
-              if (root.fleet.xmrRevenueReady)
-                line += "  ·  XMR " + Number(root.fleet.xmrRevenuePrice).toFixed(2)
-              return line + "  ·  pool rates  ·  updated " + Format.formatAgo(root.fleet.revenueUpdatedAt)
-            }
+            text: root.fleet ? "Earnings estimate unavailable: " + root.fleet.revenueError : ""
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             horizontalAlignment: Text.AlignHCenter
-            elide: Text.ElideRight
+            wrapMode: Text.WordWrap
             textFormat: Text.PlainText
           }
         }
-
-        Text {
-          visible: root.revenueError
-          width: parent.width
-          text: root.fleet ? "Earnings estimate unavailable: " + root.fleet.revenueError : ""
-          color: root.dim
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          horizontalAlignment: Text.AlignHCenter
-          wrapMode: Text.WordWrap
-          textFormat: Text.PlainText
-        }
-
 
         // ---- Pause/resume history ----------------------------------------
         // Collapsed by default: it costs one line until opened. Every row says
         // when, which card, why and who did it; inferred resumes are dimmed
         // and carry "(inferred)" in their label so they read as derived.
-        PanelSeparator {
-          visible: root.historyList.length > 0
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.historyList.length > 0
           width: column.width
@@ -1989,61 +1996,54 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.historyExpanded = !root.historyExpanded
-        }
 
-        Column {
-          id: historySection
-          visible: root.historyExpanded && root.historyList.length > 0
-          width: column.width
-          spacing: Style.space(2)
+          Column {
+            id: historySection
+            visible: root.historyExpanded && root.historyList.length > 0
+            width: column.width
+            spacing: Style.space(2)
 
-          Repeater {
-            model: root.historyList
+            Repeater {
+              model: root.historyList
 
-            Item {
-              required property var modelData
+              Item {
+                required property var modelData
 
-              width: historySection.width
-              implicitHeight: Math.max(historyTime.implicitHeight, historyDetail.implicitHeight)
+                width: historySection.width
+                implicitHeight: Math.max(historyTime.implicitHeight, historyDetail.implicitHeight)
 
-              Text {
-                id: historyTime
-                anchors.left: parent.left
-                // Unframed rows inset by the same Style.space(10) a framed row
-                // uses, so the list's text lines up with the row text above.
-                anchors.leftMargin: Style.space(10)
-                anchors.verticalCenter: parent.verticalCenter
-                text: modelData.timeText
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                textFormat: Text.PlainText
-              }
+                Text {
+                  id: historyTime
+                  anchors.left: parent.left
+                  // Unframed rows inset by the same Style.space(10) a framed row
+                  // uses, so the list's text lines up with the row text above.
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: modelData.timeText
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  textFormat: Text.PlainText
+                }
 
-              Text {
-                id: historyDetail
-                anchors.left: historyTime.right
-                anchors.right: parent.right
-                anchors.leftMargin: Style.spacing.sm
-                anchors.rightMargin: Style.space(10)
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.historyLine(modelData)
-                color: modelData.inferred ? root.dim : root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
+                Text {
+                  id: historyDetail
+                  anchors.left: historyTime.right
+                  anchors.right: parent.right
+                  anchors.leftMargin: Style.spacing.sm
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.historyLine(modelData)
+                  color: modelData.inferred ? root.dim : root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                }
               }
             }
           }
         }
 
         // ---- Workloads (collapsed to one line) -------------------------
-        PanelSeparator {
-          visible: root.workloadSummary.text !== "none"
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.workloadSummary.text !== "none"
           width: parent.width
@@ -2055,78 +2055,73 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.workloadsExpanded = !root.workloadsExpanded
-        }
 
-        Column {
-          id: workloadSection
-          visible: root.workloadsExpanded
-          width: parent.width
-          spacing: Style.spacing.md
+          Column {
+            id: workloadSection
+            visible: root.workloadsExpanded
+            width: parent.width
+            spacing: Style.spacing.md
 
-          Repeater {
-            model: root.llmList
+            Repeater {
+              model: root.llmList
 
-            WorkloadRow {
-              required property var modelData
+              WorkloadRow {
+                required property var modelData
 
-              width: workloadSection.width
-              name: String(modelData.name || "")
-              hostText: String(modelData.host || "") + "  ·  " + String(modelData.type || "")
-              stateText: root.workloadState(modelData)
-              stateHealthy: modelData.health === true
-              stateDimmed: modelData.asleep === true
-              detailText: root.llmDetail(modelData)
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
+                width: workloadSection.width
+                name: String(modelData.name || "")
+                hostText: String(modelData.host || "") + "  ·  " + String(modelData.type || "")
+                stateText: root.workloadState(modelData)
+                stateHealthy: modelData.health === true
+                stateDimmed: modelData.asleep === true
+                detailText: root.llmDetail(modelData)
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+              }
             }
-          }
 
-          Repeater {
-            model: root.mediaList
+            Repeater {
+              model: root.mediaList
 
-            WorkloadRow {
-              required property var modelData
+              WorkloadRow {
+                required property var modelData
 
-              width: workloadSection.width
-              name: String(modelData.name || "")
-              hostText: String(modelData.host || "") + "  ·  " + String(modelData.type || "")
-              stateText: root.workloadState(modelData)
-              stateHealthy: modelData.health === true
-              stateDimmed: modelData.asleep === true
-              detailText: root.mediaDetail(modelData)
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
+                width: workloadSection.width
+                name: String(modelData.name || "")
+                hostText: String(modelData.host || "") + "  ·  " + String(modelData.type || "")
+                stateText: root.workloadState(modelData)
+                stateHealthy: modelData.health === true
+                stateDimmed: modelData.asleep === true
+                detailText: root.mediaDetail(modelData)
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+              }
             }
-          }
 
-          Repeater {
-            model: root.transcodeList
+            Repeater {
+              model: root.transcodeList
 
-            WorkloadRow {
-              required property var modelData
+              WorkloadRow {
+                required property var modelData
 
-              width: workloadSection.width
-              name: String(modelData.name || "")
-              hostText: String(modelData.host || "") + "  ·  VAAPI"
-              stateText: root.workloadState(modelData)
-              stateHealthy: modelData.health === true
-              stateDimmed: false
-              detailText: root.transcodeDetail(modelData)
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
+                width: workloadSection.width
+                name: String(modelData.name || "")
+                hostText: String(modelData.host || "") + "  ·  VAAPI"
+                stateText: root.workloadState(modelData)
+                stateHealthy: modelData.health === true
+                stateDimmed: false
+                detailText: root.transcodeDetail(modelData)
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+              }
             }
           }
         }
 
         // ---- K8s GPU (collapsed to one line) ---------------------------
-        PanelSeparator {
-          visible: (root.k8sNodes.length + root.k8sPods.length) > 0
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: (root.k8sNodes.length + root.k8sPods.length) > 0
           width: parent.width
@@ -2137,81 +2132,72 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.k8sExpanded = !root.k8sExpanded
-        }
 
-        Column {
-          id: k8sSection
-          visible: root.k8sExpanded
-          width: parent.width
-          // Unframed sub-lines: one rhythm with the history and model lists.
-          spacing: Style.space(2)
+          Column {
+            id: k8sSection
+            visible: root.k8sExpanded
+            width: parent.width
+            // Unframed sub-lines: one rhythm with the history and model lists.
+            spacing: Style.space(2)
 
-          Repeater {
-            model: root.k8sNodes
+            Repeater {
+              model: root.k8sNodes
 
-            Item {
-              required property var modelData
+              Item {
+                required property var modelData
 
-              width: k8sSection.width
-              implicitHeight: Math.max(nodeName.implicitHeight, nodeValue.implicitHeight)
+                width: k8sSection.width
+                implicitHeight: Math.max(nodeName.implicitHeight, nodeValue.implicitHeight)
 
-              Text {
-                id: nodeName
-                anchors.left: parent.left
-                anchors.leftMargin: Style.space(10)
-                anchors.verticalCenter: parent.verticalCenter
-                text: String(modelData.name)
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                textFormat: Text.PlainText
-              }
+                Text {
+                  id: nodeName
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: String(modelData.name)
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  textFormat: Text.PlainText
+                }
 
-              Text {
-                id: nodeValue
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(10)
-                anchors.left: nodeName.right
-                anchors.leftMargin: Style.spacing.sm
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideLeft
-                text: root.k8sNodeText(modelData)
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                textFormat: Text.PlainText
+                Text {
+                  id: nodeValue
+                  anchors.right: parent.right
+                  anchors.left: nodeName.right
+                  anchors.leftMargin: Style.spacing.sm
+                  anchors.verticalCenter: parent.verticalCenter
+                  horizontalAlignment: Text.AlignRight
+                  elide: Text.ElideLeft
+                  text: root.k8sNodeText(modelData)
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  textFormat: Text.PlainText
+                }
               }
             }
-          }
 
-          Repeater {
-            model: root.k8sPods
+            Repeater {
+              model: root.k8sPods
 
-            Text {
-              required property var modelData
+              Text {
+                required property var modelData
 
-              width: k8sSection.width
-              // Same inset as every other row in the panel (see WorkloadRow).
-              leftPadding: Style.space(10)
-              rightPadding: Style.space(10)
-              text: root.k8sPodText(modelData)
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
+                width: k8sSection.width
+                // Same inset as every other row in the panel (see WorkloadRow).
+                text: root.k8sPodText(modelData)
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+              }
             }
           }
         }
 
         // ---- Models on disk (collapsed to one line) --------------------
-        PanelSeparator {
-          visible: root.modelFiles.length > 0
-          foreground: root.foreground
-        }
-
         CollapseLine {
           visible: root.modelFiles.length > 0
           width: parent.width
@@ -2223,55 +2209,55 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onToggled: root.modelsExpanded = !root.modelsExpanded
-        }
 
-        Column {
-          id: modelsSection
-          visible: root.modelsExpanded
-          width: parent.width
-          spacing: Style.spacing.md
+          Column {
+            id: modelsSection
+            visible: root.modelsExpanded
+            width: parent.width
+            spacing: Style.spacing.md
 
-          Repeater {
-            model: root.modelGroups
+            Repeater {
+              model: root.modelGroups
 
-            Column {
-              id: modelHostColumn
-              required property var modelData
+              Column {
+                id: modelHostColumn
+                required property var modelData
 
-              width: modelsSection.width
-              spacing: Style.space(2)
+                width: modelsSection.width
+                spacing: Style.space(2)
 
-              SectionLabel {
-                width: modelHostColumn.width
-                text: modelData.host
-                rightText: modelData.files.length + (modelData.files.length === 1 ? " file" : " files")
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
-
-              Repeater {
-                model: modelData.files.slice(0, 6)
-
-                ModelRow {
-                  required property var modelData
-
+                SectionLabel {
                   width: modelHostColumn.width
-                  name: String(modelData.name || "")
-                  sizeText: String(modelData.sizeText || "")
-                  loaded: modelData.loaded === true
+                  text: modelData.host
+                  rightText: modelData.files.length + (modelData.files.length === 1 ? " file" : " files")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                 }
-              }
 
-              Text {
-                width: modelHostColumn.width
-                visible: modelData.files.length > 6
-                text: "+" + (modelData.files.length - 6) + " more"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                textFormat: Text.PlainText
+                Repeater {
+                  model: modelData.files.slice(0, 6)
+
+                  ModelRow {
+                    required property var modelData
+
+                    width: modelHostColumn.width
+                    name: String(modelData.name || "")
+                    sizeText: String(modelData.sizeText || "")
+                    loaded: modelData.loaded === true
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                  }
+                }
+
+                Text {
+                  width: modelHostColumn.width
+                  visible: modelData.files.length > 6
+                  text: "+" + (modelData.files.length - 6) + " more"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  textFormat: Text.PlainText
+                }
               }
             }
           }

@@ -226,7 +226,7 @@ class ConfigAndFleet(unittest.TestCase):
         ai_row = (ROOT / "AiRow.qml").read_text(encoding="utf-8")
         main_qml = (ROOT / "Main.qml").read_text(encoding="utf-8")
         self.assertIn("residentForMiner", panel)
-        self.assertIn("companion: root.residentForMiner(modelData.miner)", panel)
+        self.assertIn("companion: root.residentForMiner(gpuRowBlock.modelData.miner)", panel)
         self.assertIn("companionText", miner_row)
         self.assertIn("probe down", miner_row)
         self.assertIn("activityText", ai_row)

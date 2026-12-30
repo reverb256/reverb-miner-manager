@@ -19,6 +19,9 @@ import "util/format.js" as Format
 // fails, leaving every binding undefined.
 BarWidget {
   id: root
+
+  // One-shot GPU focus target passed from the card to the panel.
+  property string panelFocusMiner: ""
   moduleName: "io.github.reverb256.miners"
 
   readonly property string pluginId: "io.github.reverb256.miners"

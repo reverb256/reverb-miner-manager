@@ -196,6 +196,19 @@ class StrataControlCli(unittest.TestCase):
         payload = json.loads(completed.stdout)
         self.assertIn("serveScript", payload["error"])
 
+    def test_start_is_refused_when_the_workload_machine_gates_it(self):
+        data = json.loads(FIXTURE.read_text())
+        machines = load_module("strata_gate_cfg", "config.py").default_config()["state_machines"]
+        machines["workload"]["actions"].pop("start", None)
+        data["state_machines"] = {"workload": machines["workload"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps(data))
+            completed = self.run_cli("start", "winbox", config=path)
+        self.assertEqual(completed.returncode, 1)
+        payload = json.loads(completed.stdout)
+        self.assertIn("workload state machine", payload["error"])
+
 
 class StrataQmlWiring(unittest.TestCase):
     def test_strata_section_is_wired_into_the_panel(self):

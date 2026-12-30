@@ -11,5 +11,5 @@ host, not on an interactive workstation.
 | Syntax | `python3 -m py_compile ...` over core modules and CLI scripts | exit 0 |
 | Unit suite | `python3 -m unittest discover -s tests -p 'test_*.py' -v` | all tests pass |
 | MCP surface | `reverb-miner-mcp --config ... --list-tools` and stdio handshake tests | tools list and `config_summary` return JSON-RPC results |
-| MCP safety | `miner_control` with fixture default `mcp.allow_control=false` | returns an error result |
+| MCP safety | `miner_control` / `strata_control` with fixture default `mcp.allow_control=false` | returns an error result |
 | Windows | `windows/ReverbMinerManager` builds and `config.example.json` parses | build succeeds on a Windows/.NET host |

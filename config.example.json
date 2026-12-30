@@ -233,7 +233,7 @@
       }
     },
     "workload": {
-      "description": "Observed k3s Deployment state for miners and AI workloads.",
+      "description": "Observed k3s Deployment state for miners and AI workloads; start/stop also gate the Strata inference hosts.",
       "initial": "unknown",
       "states": [
         "unknown",
@@ -262,6 +262,10 @@
           "paused",
           "unknown"
         ]
+      },
+      "actions": {
+        "start": { "from": ["inactive", "paused", "unknown"], "to": "active" },
+        "stop": { "from": ["active", "paused", "unknown"], "to": "inactive" }
       },
       "observe": {
         "paused": "paused",
@@ -481,6 +485,15 @@
     "routerTokenFile": "",
     "clientTokenFile": "",
     "sourceNamespaces": []
+  },
+  "strata": {
+    "local": {
+      "port": 8080,
+      "model": "",
+      "context": 0,
+      "serveScript": "",
+      "apiKey": ""
+    }
   },
   "k8s": {
     "namespace": "",

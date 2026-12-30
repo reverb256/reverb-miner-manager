@@ -165,6 +165,15 @@
     "routerTokenFile": "",
     "sourceNamespaces": []
   },
+  "strata": {
+    "winbox": {
+      "port": 8080,
+      "model": "fixture-model",
+      "context": 0,
+      "serveScript": "C:\\strata\\serve-start.cmd",
+      "apiKey": ""
+    }
+  },
   "k8s": {
     "namespace": "mining",
     "namespaces": [

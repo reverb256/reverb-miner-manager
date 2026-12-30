@@ -172,9 +172,44 @@ TOOLS = [
             "required": ["action", "host", "unit"],
         },
     },
+    {
+        "name": "strata_status",
+        "description": (
+            "Read-only status of every configured Strata inference host: a "
+            "direct /v1/models probe per host (served model, owner, context, "
+            "up/down, and expected-identity mismatches). No ssh, no writes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "description": "Optional: restrict the report to one fleet host",
+                },
+            },
+        },
+    },
+    {
+        "name": "strata_control",
+        "description": (
+            "Control one Strata inference host over ssh. status is read-only; "
+            "start/stop need mcp.allow_control=true. start runs the host's "
+            "serve script through WMI Win32_Process Create (it survives the "
+            "ssh disconnect); stop kills the process owning the Strata port."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["status", "start", "stop"]},
+                "host": {"type": "string"},
+            },
+            "required": ["action", "host"],
+        },
+    },
 ]
 
 READ_ONLY_MINER_ACTIONS = {"status", "holds"}
+READ_ONLY_STRATA_ACTIONS = {"status"}
 
 
 class ToolError(Exception):
@@ -340,6 +375,69 @@ def _tool_miner_control(loaded, fleet_mod, gpu_mod, poll_mod, reconcile_mod, arg
     return payload
 
 
+def _tool_strata_status(*runtime, args):
+    host = str((args or {}).get("host") or "")
+    return poll_status_view(runtime[0], host)
+
+
+def poll_status_view(loaded, host):
+    """One read-only Strata report straight from the loaded config.
+
+    Same rows the poller renders — `collect_strata` degrades per host and
+    never raises — optionally narrowed to one fleet host.
+    """
+    import poll as poll_mod
+    view = poll_mod.collect_strata(loaded.get("strata") or {}, loaded.get("fleet") or {})
+    if host:
+        view["rows"] = [row for row in view["rows"] if row.get("host") == host]
+        view["configured"] = len(view["rows"])
+    return view
+
+
+def _tool_strata_control(*runtime, args):
+    loaded = runtime[0]
+    action = str((args or {}).get("action") or "")
+    host = str((args or {}).get("host") or "")
+    if not action or not host:
+        raise ToolError("action and host are required")
+    allow_control = bool((loaded.get("mcp") or {}).get("allow_control"))
+    if action not in READ_ONLY_STRATA_ACTIONS and not allow_control:
+        raise ToolError(
+            "strata control is disabled; set mcp.allow_control=true in the config to enable it"
+        )
+    if action in ("start", "stop"):
+        try:
+            state_mod.action_target(loaded.get("state_machines") or {}, "workload", action)
+        except state_mod.StateMachineError as exc:
+            raise ToolError(f"strata action {action!r} is not allowed by config: {exc}") from exc
+    timeout = float((loaded.get("timeouts") or {}).get("mcp_seconds") or DEFAULT_TIMEOUT)
+    command = [
+        sys.executable,
+        str(ROOT / "strata-control"),
+        "--config", cfgmod.config_path(),
+        action, host,
+    ]
+    try:
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ToolError(f"strata-control timed out after {timeout:g}s") from exc
+    except OSError as exc:
+        raise ToolError(f"cannot run strata-control: {exc}") from exc
+    output = (completed.stdout or "").strip()
+    try:
+        payload = json.loads(output) if output else {}
+    except ValueError:
+        payload = {"raw": output}
+    if not isinstance(payload, dict):
+        payload = {"result": payload}
+    payload.setdefault("returncode", completed.returncode)
+    if completed.stderr:
+        payload.setdefault("stderr", completed.stderr.strip())
+    return payload
+
+
 def call_tool(name: str, arguments: dict | None) -> dict:
     loaded = cfgmod.load_config()
     if name == "config_summary":
@@ -378,6 +476,10 @@ def call_tool(name: str, arguments: dict | None) -> dict:
         return _tool_reconcile(*runtime)
     if name == "miner_control":
         return _tool_miner_control(*runtime, arguments or {})
+    if name == "strata_status":
+        return _tool_strata_status(*runtime, args=arguments or {})
+    if name == "strata_control":
+        return _tool_strata_control(*runtime, args=arguments or {})
     raise ToolError(f"unknown tool: {name}")
 
 

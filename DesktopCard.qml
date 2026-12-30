@@ -151,6 +151,28 @@ Item {
     return f && f.vm ? f.vm : null
   }
   readonly property bool aiVmVisible: root.aiVm !== null && root.aiVm.ok === true
+  // Direct engine /metrics rows configured under ai_fleet.engineMetrics.
+  readonly property var engineRows: {
+    var f = root.fleet ? root.fleet.aiFleet : null
+    return f && Array.isArray(f.engines) ? f.engines : []
+  }
+  readonly property string engineSummaryText: {
+    var rows = root.engineRows || []
+    if (rows.length === 0) return ""
+    var ok = 0
+    var running = 0
+    var parallel = 0
+    for (var i = 0; i < rows.length; i++) {
+      if (!rows[i] || rows[i].ok !== true) continue
+      ok++
+      running += Number(rows[i].live && rows[i].live.running || 0)
+      parallel += Number(rows[i].live && rows[i].live.parallel || 0)
+    }
+    var up = ok === rows.length
+      ? rows.length + (rows.length === 1 ? " engine" : " engines")
+      : ok + "/" + rows.length + " up"
+    return up + (parallel > 0 ? "  ·  " + running + "/" + parallel + " slots" : "")
+  }
   // Inference lane rows: gateway lanes in one normalized shape, sorted with
   // working lanes first, then urgent ones, then the rest. Miners stay in the
   // miner rows, not in the lane tiles.
@@ -173,6 +195,7 @@ Item {
   }
   readonly property bool aiGatewayVisible: root.aiFleetText !== ""
     || root.aiInferenceVisible || root.aiVmVisible || root.laneRows.length > 0
+    || root.engineRows.length > 0
   function aiInferenceRate(data) {
     if (!data) return null
     if (data.tokS !== null && data.tokS !== undefined) return Number(data.tokS)
@@ -975,6 +998,37 @@ Item {
                   foreground: root.foreground
                   urgent: root.urgent
                   fontFamily: root.fontFamily
+                }
+              }
+            }
+
+            SectionLabel {
+              visible: root.engineRows.length > 0
+              width: parent.width
+              text: "Inference engine"
+              rightText: root.engineSummaryText
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Column {
+              id: engineColumn
+              visible: root.engineRows.length > 0
+              width: parent.width
+              spacing: Style.space(6)
+
+              Repeater {
+                model: root.engineRows
+
+                InferenceEngineCard {
+                  required property var modelData
+
+                  width: engineColumn.width
+                  engine: modelData
+                  foreground: root.foreground
+                  urgent: root.urgent
+                  fontFamily: root.fontFamily
+                  clockTick: root.clockTick
                 }
               }
             }

@@ -484,6 +484,14 @@
     "modelDirs": [],
     "routerTokenFile": "",
     "clientTokenFile": "",
+    "engineMetrics": [
+      {
+        "name": "example-engine",
+        "url": "http://127.0.0.1:8080/metrics",
+        "tokenFile": "",
+        "lane": ""
+      }
+    ],
     "sourceNamespaces": []
   },
   "strata": {

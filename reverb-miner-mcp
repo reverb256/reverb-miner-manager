@@ -290,7 +290,7 @@ def _tool_gpu_status(loaded, fleet_mod, gpu_mod, poll_mod, reconcile_mod):
 
 
 def _tool_ai_fleet_status(loaded, *_):
-    """Read-only AI fleet state: router/VM stats and lane availability/activity."""
+    """Read-only AI fleet state: router/VM stats, lanes and direct engine metrics."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("ai_fleet", ROOT / "ai-fleet.py")
     mod = importlib.util.module_from_spec(spec)
@@ -308,6 +308,16 @@ def _tool_ai_fleet_status(loaded, *_):
                        if str(u).strip()],
         "routerTokenFile": str(section.get("routerTokenFile") or "").strip(),
         "clientTokenFile": str(section.get("clientTokenFile") or "").strip(),
+        "engineMetrics": [
+            {
+                "name": str(item.get("name") or "").strip(),
+                "url": str(item.get("url") or "").strip(),
+                "tokenFile": str(item.get("tokenFile") or "").strip(),
+                "lane": str(item.get("lane") or "").strip(),
+            }
+            for item in (section.get("engineMetrics") or [])
+            if isinstance(item, dict)
+        ],
         "telemetry": {
             "queryUrl": str(telemetry.get("query_url") or "").strip(),
             "freshSeconds": float(telemetry.get("fresh_seconds") or 0),

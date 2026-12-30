@@ -40,6 +40,7 @@ Item {
   readonly property int inFlight: Math.max(0, Number(root.act.inFlight || 0))
   readonly property real tokS: Number(root.act.tokS || 0)
   readonly property real prefillTokS: Number(root.act.prefillTokS || 0)
+  readonly property bool liveMotion: Style.duration(1) > 0
 
   readonly property string activityValue: {
     if (!root.lane) return "—"
@@ -142,17 +143,17 @@ Item {
           height: width
           radius: width / 2
           color: root.alpha(root.toneColor, 0.28)
-          visible: root.active
+          visible: root.active && root.liveMotion
           SequentialAnimation on scale {
-            running: root.active && root.visible
+            running: root.active && root.visible && root.liveMotion
             loops: Animation.Infinite
-            NumberAnimation { from: 0.65; to: 1.7; duration: 1400; easing.type: Easing.OutCubic }
-            NumberAnimation { from: 1.7; to: 0.65; duration: 0 }
+            NumberAnimation { from: 0.65; to: 1.7; duration: Style.duration(1400); easing.type: Easing.OutCubic }
+            NumberAnimation { from: 1.7; to: 0.65; duration: Style.duration(1) }
           }
           SequentialAnimation on opacity {
-            running: root.active && root.visible
+            running: root.active && root.visible && root.liveMotion
             loops: Animation.Infinite
-            NumberAnimation { from: 0.65; to: 0.0; duration: 1400; easing.type: Easing.OutCubic }
+            NumberAnimation { from: 0.65; to: 0.0; duration: Style.duration(1400); easing.type: Easing.OutCubic }
           }
         }
 
@@ -163,6 +164,7 @@ Item {
           height: width
           radius: width / 2
           color: root.toneColor
+          Behavior on color { ColorAnimation { duration: Style.duration(160) } }
         }
       }
 

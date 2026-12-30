@@ -110,6 +110,7 @@ DEFAULT_CONFIG = {
         "modelDirs": [],
         "routerTokenFile": "",
         "clientTokenFile": "",
+        "engineMetrics": [],
         "sourceNamespaces": [],
     },
     # Strata inference hosts: a flat map keyed by FLEET host names (the ssh
@@ -374,6 +375,21 @@ def _normalize_ai_fleet(ai: dict, errors: list[str]) -> None:
         token_file = ai.get(key, "")
         if not isinstance(token_file, str):
             errors.append(f"ai_fleet.{key}: must be a string")
+    engines = ai.get("engineMetrics", [])
+    if not isinstance(engines, list):
+        errors.append("ai_fleet.engineMetrics: must be a list of objects")
+    else:
+        for index, engine in enumerate(engines):
+            path = f"ai_fleet.engineMetrics[{index}]"
+            if not isinstance(engine, dict):
+                errors.append(f"{path}: must be an object")
+                continue
+            for key in ("name", "url", "tokenFile", "lane"):
+                if key in engine and not isinstance(engine[key], str):
+                    errors.append(f"{path}.{key}: must be a string")
+            for key in ("name", "url"):
+                if not str(engine.get(key) or "").strip():
+                    errors.append(f"{path}.{key}: required")
 
 
 def _normalize_strata(strata: dict, fleet: dict, errors: list[str]) -> None:

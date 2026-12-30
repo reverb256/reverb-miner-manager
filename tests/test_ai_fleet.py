@@ -813,6 +813,148 @@ class OriginUiWiring(unittest.TestCase):
         self.assertIn("tooltipText", row)
 
 
+ENGINE_RAW = {
+    "product": "Tundra",
+    "product_version": "0.2.2",
+    "engine": {
+        "model": "Qwen4-Test", "max_context": 204800, "context": 204800,
+        "kv": "q4_0", "kv_resident": 16448, "experts": 10240,
+        "expert_slots": 10240, "expert_cache_mib": 11548, "spec": 8,
+        "mtp_max": 6, "lookup": 3, "vram_free_mib": 1394,
+        "drafting": "dflash2", "prefill_cap": 2048, "batch_slots": 8,
+        "pool_workers": 5, "images": True, "vision_loaded": True,
+    },
+    "live": {
+        "state": "generating", "phase": "thinking", "running": 2,
+        "parallel": 8, "queued": 1, "waiting": 0, "admitting": 0,
+        "outside_slots": 0, "tok_s": 252.8, "tok_s_mean": 220.0,
+        "prefill_tok_s_mean": 1462.6, "tok_s_window_s": 2.0,
+        "prompt_tokens": 127949, "generated": 236, "max_tokens": 65536,
+        "elapsed_s": 6.5, "reused": 125552,
+    },
+    "slots": [
+        {"slot": 0, "state": "decoding", "tok_s": 42.2, "generated": 1522,
+         "elapsed_s": 37.1, "prompt_tokens": 99516},
+        {"slot": 1, "state": "idle", "held_tokens": 3429},
+    ],
+    "totals": {
+        "since": 1798621477.13, "requests": 250,
+        "prompt_tokens": 17158487, "reused": 13341094,
+        "output_tokens": 279928, "prompt_ms": 1685256.8, "wrapup_ms": 0,
+        "decode_ms": 6590917.3, "drafts_offered": 17617,
+        "drafts_accepted": 12154, "tool_calls_missing_required": 3,
+    },
+    "conversation_cache": {
+        "enabled": False, "budget_mib": 0, "slots": 4, "requests": 250,
+        "requests_reused": 180, "reused_tokens": 13341094,
+        "prompt_tokens": 17158487, "disk_on": False, "disk_files": 0,
+        "disk_mib": 0.0, "evictions": 0,
+    },
+    "hardware": {
+        "gpu_util": 96, "gpu_mem_used": 25054674944,
+        "gpu_mem_total": 25769803776, "gpu_temp": 57, "gpu_power": 230.1,
+        "gpu_power_limit": 270, "gpu_pcie_gen": 4, "gpu_pcie_gen_max": 4,
+        "gpu_pcie_width": 16, "gpu_pcie_width_max": 16,
+        "gpu_pcie_rx_mb": 177.6, "gpu_pcie_tx_mb": 42.1,
+        "cpu": 10.6, "ram_used": 37503770624, "ram_total": 50409660416,
+        "disk_read_mb": 6.3, "disk_write_mb": 0.03,
+    },
+    "hardware_static": {
+        "gpu_name": "Test GPU", "cpu_name": "Test CPU",
+        "cores": 16, "threads": 32, "gpu_count": 1,
+    },
+    "history": {"tok_s": [10.0, 20.0, None, 40.0], "gpu_util": [50, 90]},
+    "requests": [{
+        "id": "request-id-secret", "prompt_text": "secret prompt",
+        "projection": True, "time": 1798624120.0, "duration_s": 29.4,
+        "finish": "stop", "prompt_tokens": 124369, "reused": 123659,
+        "output_tokens": 1184, "first_engine_token_s": 0.738,
+        "decode_tok_s": 41.4, "drafts_offered": 6, "drafts_accepted": 3,
+    }],
+}
+
+
+class EngineMetricsCollector(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_ai_fleet()
+
+    def test_collect_engines_reads_token_and_sanitizes_payload(self):
+        fd, token_path = tempfile.mkstemp(prefix="ai-fleet-engine-token-")
+        os.close(fd)
+        Path(token_path).write_text("engine-secret-token", encoding="utf-8")
+        raw = json.loads(json.dumps(ENGINE_RAW))
+        raw["history"]["tok_s"] = list(range(100))
+        raw["requests"] = [dict(ENGINE_RAW["requests"][0], id=f"id-{i}") for i in range(20)]
+        calls = []
+
+        def fake_get_json(url, timeout=None, token=""):
+            calls.append((url, token))
+            return raw
+
+        try:
+            with mock.patch.object(self.mod, "_get_json", side_effect=fake_get_json):
+                rows = self.mod.collect_engines([{
+                    "name": "zephyr-engine",
+                    "url": "http://engine.test:8080",
+                    "tokenFile": token_path,
+                    "lane": "qwen4-zephyr",
+                }])
+        finally:
+            Path(token_path).unlink(missing_ok=True)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(calls, [("http://engine.test:8080/metrics", "engine-secret-token")])
+        self.assertTrue(row["ok"])
+        self.assertEqual(row["name"], "zephyr-engine")
+        self.assertEqual(row["lane"], "qwen4-zephyr")
+        self.assertEqual(row["live"]["running"], 2)
+        self.assertEqual(row["live"]["tokS"], 252.8)
+        self.assertEqual(row["slots"][0]["tokS"], 42.2)
+        self.assertEqual(row["totals"]["requests"], 250)
+        self.assertEqual(row["hardware"]["gpuUtil"], 96)
+        self.assertEqual(row["engine"]["model"], "Qwen4-Test")
+        self.assertEqual(len(row["history"]["tokS"]), 60)
+        self.assertEqual(row["history"]["tokS"][-1], 99.0)
+        self.assertEqual(len(row["recent"]), 8)
+        blob = json.dumps(row)
+        self.assertNotIn("request-id-secret", blob)
+        self.assertNotIn("secret prompt", blob)
+        self.assertNotIn("engine-secret-token", blob)
+        self.assertNotIn("id-0", blob)
+
+    def test_collect_engines_degrades_per_endpoint(self):
+        def fake_get_json(url, timeout=None, token=""):
+            if "bad.test" in url:
+                raise OSError("connection refused")
+            return ENGINE_RAW
+
+        with mock.patch.object(self.mod, "_get_json", side_effect=fake_get_json):
+            rows = self.mod.collect_engines([
+                {"name": "bad", "url": "http://bad.test:8080/metrics", "tokenFile": ""},
+                {"name": "good", "url": "http://good.test:8080/metrics", "tokenFile": ""},
+                {"name": "blank", "url": "", "tokenFile": ""},
+            ])
+        self.assertEqual(len(rows), 2)
+        self.assertFalse(rows[0]["ok"])
+        self.assertIn("connection refused", rows[0]["error"])
+        self.assertTrue(rows[1]["ok"])
+        self.assertEqual(rows[1]["name"], "good")
+
+    def test_collect_ai_fleet_includes_configured_engines(self):
+        with mock.patch.object(self.mod, "_get_json", return_value=ENGINE_RAW), \
+                mock.patch.object(self.mod, "_run", return_value=(0, "", "")):
+            payload = self.mod.collect_ai_fleet({
+                "routerUrls": [], "namespaces": [], "modelDirs": [], "hosts": {},
+                "engineMetrics": [{
+                    "name": "direct", "url": "http://engine.test:8080/metrics",
+                    "tokenFile": "", "lane": "",
+                }],
+            })
+        self.assertEqual(len(payload["engines"]), 1)
+        self.assertEqual(payload["engines"][0]["name"], "direct")
+        self.assertTrue(payload["engines"][0]["ok"])
+
+
 class LaneAndVmUiWiring(unittest.TestCase):
     def test_gateway_vm_stats_and_lanes_surface_across_views(self):
         desktop = (ROOT / "DesktopCard.qml").read_text(encoding="utf-8")
@@ -823,12 +965,22 @@ class LaneAndVmUiWiring(unittest.TestCase):
         model = (ROOT / "Model.js").read_text(encoding="utf-8")
         lane_chip = (ROOT / "components" / "LaneChip.qml").read_text(encoding="utf-8")
         lane_tile = (ROOT / "components" / "InferenceLaneTile.qml").read_text(encoding="utf-8")
+        engine_card = (ROOT / "components" / "InferenceEngineCard.qml").read_text(encoding="utf-8")
+        lane_chip_src = lane_chip
         manifest = (ROOT / "manifest.json").read_text(encoding="utf-8")
         mcp = (ROOT / "reverb-miner-mcp").read_text(encoding="utf-8")
         self.assertIn("property var aiVm:", desktop)
         self.assertIn("aiVmVisible", desktop)
         self.assertIn('label: "Prefill tok/s"', desktop)
         self.assertIn("InferenceLaneTile", desktop)
+        self.assertIn("InferenceEngineCard", desktop)
+        self.assertIn("engineRows", desktop)
+        self.assertIn("property var engine: null", engine_card)
+        self.assertIn("Style.duration", engine_card)
+        self.assertIn("PanelToolTip", engine_card)
+        self.assertNotIn("duration: 1400", lane_tile)
+        self.assertNotIn("duration: 1400", lane_chip_src)
+        self.assertIn("Style.duration", lane_tile)
         self.assertIn("root.laneRows", desktop)
         self.assertIn("root.inferenceLanes", desktop)
         self.assertNotIn("gpuLanes", desktop)
@@ -852,8 +1004,10 @@ class LaneAndVmUiWiring(unittest.TestCase):
         # Item.data is a read-only children list; never declare a `data` prop.
         self.assertNotIn("property var data", lane_chip)
         self.assertIn("property var lane: null", lane_chip)
-        self.assertIn('"version": "2.13.1"', manifest)
+        self.assertIn('"version": "2.14.0"', manifest)
         self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
+        self.assertIn('"engineMetrics": [', mcp)
+        self.assertIn("engineMetrics", desktop + engine_card + mcp)
         self.assertIn('"telemetry": {', mcp)
 
 

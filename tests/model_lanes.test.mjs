@@ -208,3 +208,57 @@ test("laneSummaryText counts available, active and alert lanes", () => {
   const two = Model.laneSummaryText([active("a"), down("b"), down("c")]);
   assert.equal(two, "1 available  ·  1 active  ·  2 alerts");
 });
+
+test("fleetBaseline sums the bands of online miners only", () => {
+  const miners = [
+    { online: true, baseline: { min: 60, max: 68 } },
+    { online: true, baseline: { min: 90, max: 105 } },
+    { online: false, baseline: { min: 30, max: 34 } },
+    { online: true, baseline: { min: 0, max: 0 } },
+    { online: true }
+  ]
+  assert.deepEqual(plain(Model.fleetBaseline(miners)), { min: 150, max: 173, miners: 2 })
+  assert.equal(Model.fleetBaseline([]), null)
+  assert.equal(Model.fleetBaseline([{ online: false, baseline: { min: 60, max: 68 } }]), null)
+})
+
+test("fleetBaselineText compares the fleet reading with the band top", () => {
+  const miners = [
+    { online: true, baseline: { min: 60, max: 68 } },
+    { online: true, baseline: { min: 90, max: 105 } }
+  ]
+  assert.equal(Model.fleetBaselineText(miners, 165e12), "95% of expected  ·  150–173 TH/s")
+  assert.equal(Model.fleetBaselineText(miners, 0), "")
+  assert.equal(Model.fleetBaselineText([], 165e12), "")
+})
+
+test("fleetBaselineLow turns urgent below 75% of the band top", () => {
+  const miners = [{ online: true, baseline: { min: 60, max: 68 } }]
+  assert.equal(Model.fleetBaselineLow(miners, 51e12), false)
+  assert.equal(Model.fleetBaselineLow(miners, 50e12), true)
+  assert.equal(Model.fleetBaselineLow(miners, 0), false)
+})
+
+test("laneRequestMatches matches by upstream first, then by model", () => {
+  const laneA = lane({ name: "qwen4-zephyr", models: ["qwen4-coder"] })
+  assert.equal(Model.laneRequestMatches(laneA, { upstream: "qwen4-zephyr", model: "other" }), true)
+  assert.equal(Model.laneRequestMatches(laneA, { upstream: "other", model: "qwen4-coder" }), true)
+  assert.equal(Model.laneRequestMatches(laneA, { upstream: "", model: "qwen4-coder" }), true)
+  assert.equal(Model.laneRequestMatches(laneA, { upstream: "other", model: "else" }), false)
+  assert.equal(Model.laneRequestMatches(laneA, null), false)
+})
+
+test("laneRequests keeps only the lane's calls, newest first and capped", () => {
+  const laneA = lane({ name: "a" })
+  const requests = [
+    { upstream: "a", epochMs: 1000, model: "m1" },
+    { upstream: "b", epochMs: 2000, model: "m2" },
+    { upstream: "a", epochMs: 3000, model: "m3" },
+    { upstream: "a", epochMs: 2500, model: "m4" },
+    { upstream: "a", epochMs: 1500, model: "m5" },
+    { upstream: "a", epochMs: 500, model: "m6" }
+  ]
+  assert.deepEqual(plain(Model.laneRequests(laneA, requests, 3).map(r => r.epochMs)), [3000, 2500, 1500])
+  assert.deepEqual(plain(Model.laneRequests(laneA, requests, 2).map(r => r.epochMs)), [3000, 2500])
+  assert.deepEqual(plain(Model.laneRequests(laneA, null, 3)), [])
+})

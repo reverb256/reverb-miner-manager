@@ -570,3 +570,83 @@ function laneSlots(lanes) {
   }
   return out
 }
+
+
+// ---------------------------------------------------------- fleet baseline
+// The hero comparison: expected fleet hashrate is the sum of the baseline
+// bands of the miners that are mining right now, so a paused or down rig
+// never drags the expected range down and makes a healthy fleet read low. The
+// ratio compares the fleet reading with the top of that band, the same
+// denominator each row's baselineRatio uses (but not clamped at 1, so a fleet
+// over its band reads over 100%).
+function fleetBaseline(miners) {
+  var list = Array.isArray(miners) ? miners : []
+  var min = 0
+  var max = 0
+  var counted = 0
+  for (var i = 0; i < list.length; i++) {
+    var miner = list[i]
+    if (!miner || miner.online !== true) continue
+    var band = resolveBand(miner)
+    if (!band) continue
+    min += band.min
+    max += band.max
+    counted++
+  }
+  if (counted === 0 || max <= 0) return null
+  return { min: min, max: max, miners: counted }
+}
+
+function fleetBaselineRatio(miners, hashrate) {
+  var band = fleetBaseline(miners)
+  if (!band) return -1
+  var hr = Number(hashrate || 0)
+  if (!isFinite(hr) || hr <= 0) return -1
+  return Math.max(0, hr / (band.max * 1e12))
+}
+
+function fleetBaselineLow(miners, hashrate) {
+  var ratio = fleetBaselineRatio(miners, hashrate)
+  return ratio >= 0 && ratio < lowFraction
+}
+
+// "95% of expected  ·  150–173 TH/s" — empty when there is no band or no
+// reading, so the hero hides the line instead of comparing against nothing.
+function fleetBaselineText(miners, hashrate) {
+  var band = fleetBaseline(miners)
+  var ratio = fleetBaselineRatio(miners, hashrate)
+  if (!band || ratio < 0) return ""
+  return Math.round(ratio * 100) + "% of expected  ·  " + band.min + "–" + band.max + " TH/s"
+}
+
+// --------------------------------------------------- lane request drill-down
+// Recent router calls that belong to one lane: the router's `upstream` is the
+// lane name; a call that only names the model matches when the lane serves
+// that model. Newest first, capped, so the detail card stays one screen tall.
+function laneRequestMatches(lane, request) {
+  if (!lane || !request) return false
+  var upstream = String(request.upstream || "")
+  if (upstream !== "" && upstream === String(lane.name || "")) return true
+  var model = String(request.model || "")
+  if (model === "") return false
+  var models = Array.isArray(lane.models) ? lane.models : []
+  for (var i = 0; i < models.length; i++)
+    if (String(models[i]) === model) return true
+  return false
+}
+
+function laneRequests(lane, requests, limit) {
+  var list = Array.isArray(requests) ? requests : []
+  var cap = Number(limit || 0) > 0 ? Number(limit) : 5
+  var hits = []
+  for (var i = 0; i < list.length; i++) {
+    if (!laneRequestMatches(lane, list[i])) continue
+    hits.push({ request: list[i], epoch: Number(list[i].epochMs || 0), index: i })
+  }
+  hits.sort(function(a, b) {
+    return a.epoch !== b.epoch ? b.epoch - a.epoch : a.index - b.index
+  })
+  var out = []
+  for (var j = 0; j < hits.length && j < cap; j++) out.push(hits[j].request)
+  return out
+}

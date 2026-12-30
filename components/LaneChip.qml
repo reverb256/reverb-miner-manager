@@ -21,9 +21,15 @@ Item {
 
   property var lane: null
   property string layout: "auto"
+  // Interactive chips (the panel's Lanes section) are clickable: the panel
+  // opens a drill-down card below the grid, and the selected chip keeps a
+  // visible accent edge so the card and the chip read as one selection.
+  property bool interactive: false
+  property bool selected: false
   property color foreground: Commons.Color.foreground
   property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
+  signal clicked()
 
   readonly property bool wide: root.layout === "wide"
     || (root.layout !== "compact" && root.width >= Style.space(300))
@@ -118,10 +124,13 @@ Item {
   BorderSurface {
     anchors.fill: parent
     radius: Style.cornerRadius + Style.space(2)
-    color: root.alpha(root.foreground, root.live ? 0.045 : 0.022)
-    borderSpec: root.toneKey === "urgent"
-      ? Border.flat(root.alpha(root.urgent, 0.28), 1)
-      : Border.none()
+    color: root.alpha(root.selected ? root.accent : root.foreground,
+      root.selected ? 0.07 : (root.live ? 0.045 : 0.022))
+    borderSpec: root.selected
+      ? Border.flat(root.alpha(root.accent, 0.55), 1)
+      : (root.toneKey === "urgent"
+        ? Border.flat(root.alpha(root.urgent, 0.28), 1)
+        : Border.none())
     Behavior on color { ColorAnimation { duration: Style.duration(120) } }
   }
 
@@ -557,7 +566,9 @@ Item {
     id: hover
     anchors.fill: parent
     hoverEnabled: true
-    acceptedButtons: Qt.NoButton
+    acceptedButtons: root.interactive ? Qt.LeftButton : Qt.NoButton
+    cursorShape: root.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
+    onClicked: root.clicked()
   }
 
   PanelToolTip {

@@ -107,6 +107,10 @@ Item {
   readonly property string powerText: root.fleet && root.fleet.anyOnline
     ? Format.formatPower(root.fleet.totalPower)
     : (root.fleet && root.fleet.initialized ? "idle" : "")
+  readonly property string baselineText: root.ready
+    ? Model.fleetBaselineText(root.fleet.miners, root.fleet.totalHashrate) : ""
+  readonly property bool baselineLow: root.ready
+    ? Model.fleetBaselineLow(root.fleet.miners, root.fleet.totalHashrate) : false
 
   readonly property var gpuAlerts: root.fleet ? root.fleet.gpuAlertList : []
   readonly property string errorMessage: root.actionError !== ""
@@ -595,6 +599,17 @@ Item {
                   font.letterSpacing: 1.25
                   textFormat: Text.PlainText
                 }
+
+                Text {
+                  visible: root.baselineText !== ""
+                  width: Math.min(implicitWidth, Math.max(0, card.width - window.cardPadding * 2 - Style.space(214)))
+                  text: root.baselineText
+                  color: root.baselineLow ? root.urgent : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                }
               }
 
               Row {
@@ -737,6 +752,70 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 textFormat: Text.PlainText
+              }
+            }
+          }
+        }
+
+        // ---- Errors and alerts -------------------------------------------
+        ErrorBanner {
+          visible: root.errorMessage !== ""
+          width: parent.width
+          message: root.errorMessage
+          urgent: root.urgent
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+        }
+
+        BorderSurface {
+          visible: root.gpuAlerts.length > 0
+          width: parent.width
+          implicitHeight: alertColumn.implicitHeight + Style.space(16)
+          radius: Style.cornerRadius + Style.space(4)
+          color: root.alpha(root.urgent, 0.08)
+          borderSpec: Border.flat(root.alpha(root.urgent, 0.25), 1)
+
+          Column {
+            id: alertColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(10)
+            spacing: Style.space(3)
+
+            Repeater {
+              model: root.gpuAlerts
+
+              Item {
+                required property var modelData
+
+                width: alertColumn.width
+                implicitHeight: alertText.implicitHeight
+
+                Rectangle {
+                  id: alertDot
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Style.space(5)
+                  height: width
+                  radius: width / 2
+                  color: root.urgent
+                }
+
+                Text {
+                  id: alertText
+                  anchors.left: alertDot.right
+                  anchors.leftMargin: Style.space(7)
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: String(modelData)
+                  color: root.urgent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                }
               }
             }
           }
@@ -1031,70 +1110,6 @@ Item {
                   foreground: root.foreground
                   urgent: root.urgent
                   fontFamily: root.fontFamily
-                }
-              }
-            }
-          }
-        }
-
-        // ---- Errors and alerts -------------------------------------------
-        ErrorBanner {
-          visible: root.errorMessage !== ""
-          width: parent.width
-          message: root.errorMessage
-          urgent: root.urgent
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-        }
-
-        BorderSurface {
-          visible: root.gpuAlerts.length > 0
-          width: parent.width
-          implicitHeight: alertColumn.implicitHeight + Style.space(16)
-          radius: Style.cornerRadius + Style.space(4)
-          color: root.alpha(root.urgent, 0.08)
-          borderSpec: Border.flat(root.alpha(root.urgent, 0.25), 1)
-
-          Column {
-            id: alertColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: Style.space(10)
-            anchors.rightMargin: Style.space(10)
-            spacing: Style.space(3)
-
-            Repeater {
-              model: root.gpuAlerts
-
-              Item {
-                required property var modelData
-
-                width: alertColumn.width
-                implicitHeight: alertText.implicitHeight
-
-                Rectangle {
-                  id: alertDot
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(5)
-                  height: width
-                  radius: width / 2
-                  color: root.urgent
-                }
-
-                Text {
-                  id: alertText
-                  anchors.left: alertDot.right
-                  anchors.leftMargin: Style.space(7)
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: String(modelData)
-                  color: root.urgent
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
-                  textFormat: Text.PlainText
                 }
               }
             }

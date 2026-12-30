@@ -7,10 +7,14 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -1064,6 +1068,130 @@ class EngineMetricsCollector(unittest.TestCase):
         self.assertTrue(payload["engines"][0]["ok"])
 
 
+class LiveTier(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_ai_fleet()
+        self._cache_dir = tempfile.mkdtemp(prefix="ai-fleet-cache-")
+        self._old_env = {key: os.environ.get(key) for key in
+                         ("AI_FLEET_CACHE_DIR", "AI_FLEET_NO_CACHE", "MINERS_NO_CACHE",
+                          "AI_FLEET_ROUTER_TOKEN_FILE", "AI_FLEET_CLIENT_TOKEN_FILE")}
+        os.environ["AI_FLEET_CACHE_DIR"] = self._cache_dir
+        os.environ.pop("AI_FLEET_NO_CACHE", None)
+        os.environ.pop("MINERS_NO_CACHE", None)
+        self._token_path = os.path.join(self._cache_dir, "router-token")
+        Path(self._token_path).write_text("live-test-token", encoding="utf-8")
+        os.environ["AI_FLEET_ROUTER_TOKEN_FILE"] = self._token_path
+        os.environ["AI_FLEET_CLIENT_TOKEN_FILE"] = self._token_path
+
+    def tearDown(self):
+        for key, value in self._old_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(self._cache_dir, ignore_errors=True)
+
+    def test_live_collect_skips_slow_endpoints(self):
+        calls = []
+        fake_transport(self.mod, calls)
+        payload = self.mod.collect_live({
+            "routerUrls": ["http://router.test:8088"], "namespaces": [],
+            "modelDirs": [], "hosts": {}, "engineMetrics": [],
+        })
+        self.assertTrue(payload["live"])
+        self.assertTrue(payload["router"]["ok"])
+        self.assertIn("inference", payload)
+        self.assertEqual(payload["engines"], [])
+        self.assertTrue(any(url.endswith("/healthz") for url, _ in calls))
+        self.assertTrue(any(url.endswith("/metrics") for url, _ in calls))
+        self.assertFalse(any("/v1/models" in url for url, _ in calls))
+        self.assertFalse(any(url.split("?", 1)[0].endswith("/inspect") for url, _ in calls))
+        self.assertFalse(any(url.split("?", 1)[0].endswith("/roster") for url, _ in calls))
+        self.assertNotIn("lanes", payload)
+        self.assertNotIn("origins", payload)
+        self.assertFalse(payload["router"]["inspect"]["ok"])
+        self.assertIn("live poll skips", payload["router"]["inspect"]["error"])
+
+    def test_cached_text_reuses_fresh_result_per_mode(self):
+        calls = {"n": 0}
+
+        def compute():
+            calls["n"] += 1
+            return json.dumps({"n": calls["n"]})
+
+        first = self.mod.cached_text("live", compute)
+        second = self.mod.cached_text("live", compute)
+        self.assertEqual(first, second)
+        self.assertEqual(calls["n"], 1)
+        full = self.mod.cached_text("full", compute)
+        self.assertEqual(json.loads(full)["n"], 2)
+        self.assertEqual(calls["n"], 2)
+
+    def test_cached_text_recomputes_after_ttl_and_when_disabled(self):
+        calls = {"n": 0}
+
+        def compute():
+            calls["n"] += 1
+            return json.dumps({"n": calls["n"]})
+
+        self.mod.cached_text("live", compute)
+        cache_path = self.mod._cache_paths("live")[0]
+        old = time.time() - 60
+        os.utime(cache_path, (old, old))
+        fresh = self.mod.cached_text("live", compute)
+        self.assertEqual(json.loads(fresh)["n"], 2)
+        os.environ["AI_FLEET_NO_CACHE"] = "1"
+        self.assertEqual(json.loads(self.mod.cached_text("live", compute))["n"], 3)
+
+    def test_cached_text_waits_for_sibling_lock(self):
+        import fcntl
+
+        cache_path, lock_path = self.mod._cache_paths("live")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        calls = {"n": 0}
+
+        def compute():
+            calls["n"] += 1
+            return json.dumps({"n": calls["n"]})
+
+        def release():
+            time.sleep(0.3)
+            self.mod._write_cache(cache_path, json.dumps({"n": 7}))
+            os.close(fd)
+
+        thread = threading.Thread(target=release)
+        thread.start()
+        text = self.mod.cached_text("live", compute)
+        thread.join()
+        self.assertEqual(json.loads(text)["n"], 7)
+        self.assertEqual(calls["n"], 0, "a waiting sibling must use the lock holder's cache")
+
+    def test_main_live_uses_cache_and_skips_slow_endpoints(self):
+        calls = []
+        fake_transport(self.mod, calls)
+        for key in ("AI_FLEET_ROUTER_TOKEN_FILE", "AI_FLEET_CLIENT_TOKEN_FILE",
+                    "AI_FLEET_ROUTER_URL"):
+            os.environ.pop(key, None)
+        buf = io.StringIO()
+        with mock.patch.object(sys, "stdout", buf):
+            self.assertEqual(self.mod.main(["--live"]), 0)
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload["live"])
+        self.assertTrue(payload["router"]["ok"])
+        self.assertIn("engines", payload)
+        self.assertTrue(any(url.endswith("/healthz") for url, _ in calls))
+        self.assertFalse(any("/v1/models" in url for url, _ in calls))
+        before = len(calls)
+        buf2 = io.StringIO()
+        with mock.patch.object(sys, "stdout", buf2):
+            self.assertEqual(self.mod.main(["--live"]), 0)
+        self.assertEqual(len(calls), before,
+                         "second live poll must come from the shared cache")
+        self.assertEqual(buf2.getvalue(), buf.getvalue())
+
+
 class LaneAndVmUiWiring(unittest.TestCase):
     def test_gateway_vm_stats_and_lanes_surface_across_views(self):
         desktop = (ROOT / "DesktopCard.qml").read_text(encoding="utf-8")
@@ -1087,6 +1215,27 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn("Gateway  ", bar)
         self.assertIn("var gateway = r.gateway || ({})", desktop)
         self.assertIn("var gatewayRouter = fleetData.aiRouter || ({})", bar)
+        self.assertIn("--live", main)
+        self.assertIn("aiFleetLiveTimer", main)
+        self.assertIn("aiLiveIntervalMs", main)
+        self.assertIn("aiEngines", main)
+        self.assertIn("root.fleet.aiInference", desktop)
+        self.assertIn("root.fleet.aiEngines", desktop)
+        self.assertIn("model: root.engineRows.length", desktop)
+        self.assertIn("model: root.laneSlots.length", desktop)
+        self.assertIn("root.hostWidget.togglePanel", desktop)
+        self.assertIn('label: "Inference engine"', panel)
+        self.assertIn("engineExpanded", panel)
+        self.assertIn("InferenceEngineCard", panel)
+        self.assertIn("root.inferenceLoadError ? 0 : root.inferenceSessions.length", panel)
+        self.assertIn("root.lanesVisible && root.lanesExpanded ? root.laneSlots.length : 0", panel)
+        self.assertIn("root.fleet.aiRouter", panel)
+        self.assertNotIn("Behavior on height", engine_card)
+        self.assertNotIn("Behavior on width", engine_card)
+        self.assertNotIn("Behavior on height", lane_chip)
+        self.assertNotIn("Behavior on width", lane_chip)
+        self.assertIn("scale: root.parallel > 0", engine_card)
+        self.assertIn("transformOrigin: Item.Left", lane_chip)
         self.assertIn('label: "Prefill tok/s"', desktop)
         self.assertIn("LaneChip", desktop)
         self.assertIn("root.laneSlots", desktop)
@@ -1183,7 +1332,7 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn("function fleetBaseline(", model)
         self.assertIn("function fleetBaselineText(", model)
         self.assertIn("function fleetBaselineLow(", model)
-        self.assertIn('"version": "2.15.2"', manifest)
+        self.assertIn('"version": "2.15.3"', manifest)
         self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
         self.assertIn('"engineMetrics": [', mcp)
         self.assertIn("engineMetrics", desktop + engine_card + mcp)

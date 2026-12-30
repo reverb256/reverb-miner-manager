@@ -76,12 +76,23 @@ Item {
   readonly property bool tempAlarming: facts.hot
   readonly property bool lowHashrate: facts.low
 
+  // True work state: an online miner with zero hashrate is idle, or "AI using
+  // GPU" while the broker reports its activity paused / the resident AI
+  // workload is active. "active" now means hashing, not merely running.
+  readonly property bool aiBusy: root.online && root.facts.hashrate <= 0
+    && (!!(root.miner && root.miner.brokerActivityPaused === true)
+        || (!!root.companion && String(root.companion.state || "") === "active"))
+  readonly property bool mining: root.online && root.facts.hashrate > 0
   readonly property string stateLabel: root.paused
     ? "paused"
-    : (root.online ? "active" : (root.unknown ? "unknown" : "inactive"))
-  readonly property color stateColor: root.online ? root.accent
+    : (root.online
+        ? (root.aiBusy ? "AI using GPU" : (root.mining ? "active" : "idle"))
+        : (root.unknown ? "unknown" : "inactive"))
+  readonly property color stateColor: root.online
+    ? (root.aiBusy ? root.accent : (root.mining ? root.accent : root.dim))
     : (root.paused ? (root.pausedBy !== "" ? root.urgent : root.dim) : root.urgent)
-  readonly property color stateDotColor: root.online ? root.accent
+  readonly property color stateDotColor: root.online
+    ? (root.aiBusy ? root.accent : (root.mining ? root.accent : root.dim))
     : (root.pausedBy !== "" ? root.urgent : (root.paused ? root.dim : root.urgent))
 
   readonly property string rateText: root.online
@@ -691,6 +702,9 @@ Item {
         : root.stateLabel + (root.paused
             ? (root.miner.brokerHeld === true ? " (broker hold)" : " (deployment scaled to 0)")
             : ""))
+      if (root.aiBusy)
+        lines.push("GPU in use by AI workload"
+          + (root.companionText !== "" ? ": " + root.companionText : " (miner hashrate 0)"))
       if (root.pausedBy === "" && root.miner.brokerHeld === true && root.companionText !== "")
         lines.push("co-mining: " + root.companionText)
       if (root.evictHeld)

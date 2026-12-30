@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.reverb256.miners",
   "name": "Reverb Miner Manager",
-  "version": "2.11.1",
+  "version": "2.12.0",
   "author": "reverb256",
   "license": "MIT",
-  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings, with an independent LLM load/unload control when the broker declares a resident model lane; LLM, image/audio and transcode workloads; k3s GPU pods; on-disk model inventory; AI inference fleet \u2014 router health, per-lane concurrency, in-flight seats, admission waits, live decode/prefill tok/s, TTFT percentiles, per-session token rates, and recent/in-flight request origins resolved to pods, nodes and configured hosts. All hosts, miners, namespaces and endpoints come from one JSON config. Read-only by default; control needs an explicit click plus confirmation.",
+  "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings, with an independent LLM load/unload control when the broker declares a resident model lane; LLM, image/audio and transcode workloads; k3s GPU pods; on-disk model inventory; AI inference fleet - router health, per-lane concurrency, in-flight seats, admission waits, live decode/prefill tok/s, TTFT percentiles, per-session token rates, VictoriaMetrics 5m gateway stats, true lane availability/activity for inference and peakminer lanes, and recent/in-flight request origins resolved to pods, nodes and configured hosts. All hosts, miners, namespaces and endpoints come from one JSON config. Read-only by default; control needs an explicit click plus confirmation.",
   "homepage": "https://github.com/reverb256/reverb-miner-manager",
   "repository": "https://github.com/reverb256/reverb-miner-manager",
   "keywords": [
@@ -33,7 +33,7 @@
   },
   "barWidget": {
     "displayName": "Reverb Miner Manager",
-    "description": "Fleet hashrate, loaded model count and GPU alerts; the panel shows every configured GPU, workload, k3s GPU pod and on-disk model.",
+    "description": "Fleet hashrate, loaded model count, GPU alerts and true lane availability/activity; the panel shows every configured GPU, workload, k3s GPU pod, on-disk model and gateway VM stats.",
     "category": "System",
     "aliases": [
       "miners",

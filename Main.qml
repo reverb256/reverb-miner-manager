@@ -694,6 +694,13 @@ Item {
 
   readonly property var aiRouter: aiFleet.router || ({})
   readonly property var aiLanes: aiFleet.lanes || []
+  readonly property var aiVm: {
+    var vm = aiFleet ? aiFleet.vm : null
+    return vm && typeof vm === "object" ? vm : ({})
+  }
+  readonly property bool aiVmOk: root.aiVm.ok === true
+  readonly property var laneRows: Model.laneRows(root.aiFleet, root.miners, root.aiRows)
+  readonly property string laneSummaryText: Model.laneSummaryText(root.laneRows)
   readonly property var aiMetrics: aiRouter.metrics || ({})
   readonly property var aiInference: {
     var inf = aiFleet ? aiFleet.inference : null
@@ -724,7 +731,10 @@ Item {
   readonly property int aiAdmissionWaiting: Number(aiMetrics.admissionWaiting || 0)
   readonly property int aiLanesOnline: {
     var n = 0
-    for (var i = 0; i < aiLanes.length; i++) if (aiLanes[i].healthy === true) n++
+    for (var i = 0; i < aiLanes.length; i++) {
+      var lane = aiLanes[i]
+      if (lane.available === true || (lane.available === undefined && lane.healthy === true)) n++
+    }
     return n
   }
 

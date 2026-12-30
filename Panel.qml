@@ -93,6 +93,7 @@ Panel {
   property bool workloadsExpanded: false
   property bool aiExpanded: false
   property bool inferenceLoadExpanded: false
+  property bool lanesExpanded: false
   property bool inferenceSourcesExpanded: false
   property bool revenueExpanded: false
   property bool k8sExpanded: false
@@ -531,6 +532,18 @@ Panel {
     if (Number(active.waiting || 0) > 0) bits.push(Number(active.waiting) + " wait")
     return bits.join("  ·  ")
   }
+
+  // ---- Lanes: true availability and activity for every lane kind ---------
+  // ai-fleet.py emits inference lanes; Model.laneRows adds peakminer GPU lanes
+  // and keeps one normalized shape, so a new kind needs no view change.
+  readonly property var laneRows: {
+    if (root.fleet && Array.isArray(root.fleet.laneRows)) return root.fleet.laneRows
+    return Model.laneRows(root.fleet ? root.fleet.aiFleet : null,
+      root.fleet ? root.fleet.miners : [],
+      root.fleet ? root.fleet.aiRows : [])
+  }
+  readonly property string laneSummary: Model.laneSummaryText(root.laneRows)
+  readonly property bool lanesVisible: root.laneRows.length > 0
 
   function twoDigit(value) {
     return value < 10 ? "0" + value : "" + value
@@ -1480,6 +1493,46 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             textFormat: Text.PlainText
+          }
+        }
+
+        // ---- Lanes: availability + activity (inference + peakminer) -------
+        PanelSeparator {
+          visible: root.lanesVisible
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.lanesVisible
+          width: parent.width
+          label: "Lanes"
+          summaryText: root.laneSummary
+          expanded: root.lanesExpanded
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.lanesExpanded = !root.lanesExpanded
+        }
+
+        Flow {
+          id: lanesFlow
+          visible: root.lanesVisible && root.lanesExpanded
+          width: parent.width
+          spacing: Style.space(6)
+          readonly property real chipWidth: Math.max(0, Math.floor((width - spacing * 2) / 3))
+
+          Repeater {
+            model: root.lanesVisible && root.lanesExpanded ? root.laneRows : []
+
+            LaneChip {
+              required property var modelData
+
+              width: lanesFlow.chipWidth
+              lane: modelData
+              foreground: root.foreground
+              urgent: root.urgent
+              fontFamily: root.fontFamily
+            }
           }
         }
 

@@ -219,6 +219,36 @@ BarWidget {
       }
       if (sessionList.length > 3) lines.push("  +" + (sessionList.length - 3) + " more")
     }
+    if (fleetData.aiVmOk) {
+      var vm = fleetData.aiVm
+      var vmBits = []
+      if (vm.decodeTokS !== null && vm.decodeTokS !== undefined)
+        vmBits.push("decode " + Format.formatRate(Number(vm.decodeTokS)) + " tok/s")
+      if (vm.prefillTokS !== null && vm.prefillTokS !== undefined)
+        vmBits.push("prefill " + Format.formatRate(Number(vm.prefillTokS)) + " tok/s")
+      if (vm.ttftP50Seconds !== null && vm.ttftP50Seconds !== undefined
+          && vm.ttftP95Seconds !== null && vm.ttftP95Seconds !== undefined)
+        vmBits.push("TTFT p50 " + Format.formatSeconds(Number(vm.ttftP50Seconds))
+          + " · p95 " + Format.formatSeconds(Number(vm.ttftP95Seconds)))
+      if (vm.activeRequests !== null && vm.activeRequests !== undefined) {
+        var activeBit = Number(vm.activeRequests) + " active"
+        if (Number(vm.waiting || 0) > 0) activeBit += " · " + Number(vm.waiting) + " waiting"
+        vmBits.push(activeBit)
+      }
+      lines.push("VM " + String(vm.windowLabel || "5m") + "  " + vmBits.join("  ·  ")
+        + (vm.stale === true ? "  ·  stale" : ""))
+    }
+    if (fleetData.laneRows && fleetData.laneRows.length > 0) {
+      lines.push("Lanes  " + String(fleetData.laneSummaryText || ""))
+      var laneList = fleetData.laneRows
+      for (var li = 0; li < laneList.length && li < 8; li++) {
+        var lane = laneList[li] || ({})
+        lines.push("  " + String(lane.kindLabel || "LANE") + " " + String(lane.name || "")
+          + "  " + String(lane.stateLabel || lane.state || "unknown")
+          + (String(lane.detailText || "") !== "" ? "  ·  " + String(lane.detailText) : ""))
+      }
+      if (laneList.length > 8) lines.push("  +" + (laneList.length - 8) + " more")
+    }
     if (fleetData.aiActiveOrigins && fleetData.aiActiveOrigins.length > 0) {
       var activeBits = []
       var activeList = fleetData.aiActiveOrigins

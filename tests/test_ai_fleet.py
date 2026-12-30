@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -42,6 +43,22 @@ ROUTER_MODELS = {"data": [
     {"id": "lane-b", "owned_by": "fleet-llm-router",
      "meta": {"upstream": "lane-b", "concurrency": 1, "context": 204800}},
 ]}
+ROUTER_ROSTER = {
+    "qwen4": {
+        "aliases": ["qwen4", "qwen4-auto"],
+        "chain": [
+            {"name": "lane-a", "healthy": True, "url": "http://lane-a.test:8000",
+             "model": "qwen4"},
+            {"name": "lane-b", "healthy": False, "url": "http://lane-b.test:8000",
+             "model": "qwen4"},
+        ],
+    },
+    "lanes": [
+        {"name": "lane-a", "healthy": True, "source": "static", "routable": True},
+        {"name": "lane-b", "healthy": False, "source": "static", "routable": False},
+        {"name": "lane-c", "healthy": True, "source": "discovery", "routable": True},
+    ],
+}
 METRICS_TEXT = """# HELP fleet_llm_router_active_requests
 fleet_llm_router_active_requests 3
 fleet_llm_router_admission_active 2
@@ -111,6 +128,8 @@ def fake_transport(module, seen=None, inspect_entries=None, inspect_active=None,
             return ROUTER_HEALTH
         if url.endswith("/v1/models"):
             return ROUTER_MODELS
+        if url.split("?", 1)[0].endswith("/roster"):
+            return ROUTER_ROSTER
         if url.split("?", 1)[0].endswith("/inspect"):
             return {"router": "fleet-llm-router", "count": len(inspect_entries),
                     "active_count": len(inspect_active),
@@ -243,8 +262,122 @@ class Collector(unittest.TestCase):
                 [token for url, token in calls if url.split("?", 1)[0].endswith("/inspect")],
                 ["unit-test-token"],
             )
+            self.assertEqual(
+                [token for url, token in calls if url.split("?", 1)[0].endswith("/roster")],
+                ["unit-test-token"],
+            )
         finally:
             Path(client_path).unlink(missing_ok=True)
+
+    def test_lanes_keep_down_lanes_and_track_observed_activity(self):
+        active = [{"client_ip": "192.0.2.5", "upstream": "lane-a", "status": 200,
+                   "phase": "streaming", "in_progress": True}]
+        entries = [{"timestamp": "2026-01-02T03:04:05Z", "ts": 1767323045.0,
+                    "client_ip": "192.0.2.5", "upstream": "lane-b",
+                    "status": 503, "duration_ms": 10}]
+        fake_transport(self.mod, self.calls, inspect_active=active, inspect_entries=entries)
+        payload = self.mod.collect_ai_fleet({
+            "routerUrls": ["http://router.test:8088"],
+            "namespaces": [], "modelDirs": [], "hosts": {},
+        })
+        names = {lane["name"]: lane for lane in payload["lanes"]}
+        self.assertIn("lane-a", names)
+        self.assertIn("lane-b", names)
+        lane_a = names["lane-a"]
+        self.assertTrue(lane_a["available"])
+        self.assertEqual(lane_a["state"], "active")
+        self.assertEqual(lane_a["activity"]["inFlight"], 1)
+        self.assertTrue(lane_a["activity"]["active"])
+        lane_b = names["lane-b"]
+        self.assertFalse(lane_b["healthy"])
+        self.assertFalse(lane_b["available"])
+        self.assertEqual(lane_b["state"], "down")
+        self.assertEqual(lane_b["activity"]["lastStatus"], 503)
+        self.assertNotIn("lane-c", names)
+        discovery = {lane["name"]: lane for lane in payload["discoveryLanes"]}
+        self.assertIn("lane-c", discovery)
+        self.assertEqual(discovery["lane-c"]["source"], "discovery")
+        self.assertFalse(payload["vm"]["configured"])
+
+    def test_collect_vm_reads_aggregate_and_lane_rates(self):
+        observed = time.time()
+        queries = self.mod.VM_QUERIES
+        results = {
+            queries["decode"]: [{"metric": {}, "value": [observed, "40.5"]}],
+            queries["prefill"]: [{"metric": {}, "value": [observed, "1200"]}],
+            queries["ttft_p50"]: [{"metric": {}, "value": [observed, "1.25"]}],
+            queries["ttft_p95"]: [{"metric": {}, "value": [observed, "4.5"]}],
+            queries["req_rate"]: [{"metric": {}, "value": [observed, "0.5"]}],
+            queries["active"]: [{"metric": {}, "value": [observed, "2"]}],
+            queries["waiting"]: [{"metric": {}, "value": [observed, "1"]}],
+            queries["lane_health"]: [
+                {"metric": {"upstream": "lane-a"}, "value": [observed, "1"]},
+                {"metric": {"upstream": "lane-z"}, "value": [observed, "1"]},
+            ],
+            queries["lane_decode"]: [
+                {"metric": {"upstream": "lane-a"}, "value": [observed, "12.5"]},
+            ],
+            queries["lane_prefill"]: [
+                {"metric": {"upstream": "lane-a"}, "value": [observed, "300"]},
+            ],
+            queries["lane_req"]: [
+                {"metric": {"upstream": "lane-a"}, "value": [observed, "0.2"]},
+            ],
+            queries["lane_err"]: [
+                {"metric": {"upstream": "lane-a"}, "value": [observed, "0.02"]},
+            ],
+        }
+        seen = []
+
+        def fake_query(url, query, verify_tls=False, timeout=None):
+            seen.append((url, query))
+            return results.get(query, [])
+
+        with mock.patch.object(self.mod, "_vm_query", side_effect=fake_query):
+            vm = self.mod.collect_vm({"telemetry": {
+                "queryUrl": "http://vm.test/api/v1/query",
+                "freshSeconds": 240,
+                "verifyTls": False,
+            }})
+        self.assertTrue(vm["ok"])
+        self.assertEqual(len(seen), len(queries))
+        self.assertTrue(all(url == "http://vm.test/api/v1/query" for url, _ in seen))
+        self.assertEqual(vm["decodeTokS"], 40.5)
+        self.assertEqual(vm["prefillTokS"], 1200.0)
+        self.assertEqual(vm["ttftP50Seconds"], 1.25)
+        self.assertEqual(vm["ttftP95Seconds"], 4.5)
+        self.assertEqual(vm["requestsPerMin"], 30.0)
+        self.assertEqual(vm["activeRequests"], 2)
+        self.assertEqual(vm["waiting"], 1)
+        self.assertFalse(vm["stale"])
+        lane_a = vm["lanes"]["lane-a"]
+        self.assertTrue(lane_a["healthy"])
+        self.assertEqual(lane_a["decodeTokS"], 12.5)
+        self.assertEqual(lane_a["prefillTokS"], 300.0)
+        self.assertEqual(lane_a["reqPerMin"], 12.0)
+        self.assertEqual(lane_a["errPerMin"], 1.2)
+
+        lanes = [self.mod._new_lane("lane-a")]
+        lanes[0]["healthy"] = True
+        lanes[0]["source"] = "chain"
+        lanes[0]["activity"] = self.mod._blank_activity()
+        lanes[0]["activity"]["inFlight"] = 1
+        merged, disc = self.mod.apply_vm_to_lanes(lanes, [], vm)
+        by_name = {row["name"]: row for row in merged}
+        self.assertEqual(by_name["lane-a"]["activity"]["tokS"], 12.5)
+        self.assertEqual(by_name["lane-a"]["activity"]["prefillTokS"], 300.0)
+        self.assertTrue(by_name["lane-a"]["available"])
+        self.assertEqual(by_name["lane-a"]["state"], "active")
+        self.assertIn("lane-z", by_name)
+        self.assertEqual(by_name["lane-z"]["source"], "vm")
+        self.assertTrue(by_name["lane-z"]["available"])
+        self.assertEqual(by_name["lane-z"]["state"], "idle")
+
+    def test_collect_vm_without_query_url_degrades(self):
+        vm = self.mod.collect_vm({})
+        self.assertFalse(vm["ok"])
+        self.assertFalse(vm["configured"])
+        self.assertIn("telemetry.query_url", vm["error"])
 
     def test_collect_ai_fleet_degrades_without_router(self):
         payload = self.mod.collect_ai_fleet({
@@ -678,6 +811,42 @@ class OriginUiWiring(unittest.TestCase):
         self.assertIn("Inference sources", bar)
         self.assertIn("In flight", bar)
         self.assertIn("tooltipText", row)
+
+
+class LaneAndVmUiWiring(unittest.TestCase):
+    def test_gateway_vm_stats_and_lanes_surface_across_views(self):
+        desktop = (ROOT / "DesktopCard.qml").read_text(encoding="utf-8")
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        main = (ROOT / "Main.qml").read_text(encoding="utf-8")
+        bar = (ROOT / "BarWidget.qml").read_text(encoding="utf-8")
+        row = (ROOT / "components" / "DesktopRow.qml").read_text(encoding="utf-8")
+        model = (ROOT / "Model.js").read_text(encoding="utf-8")
+        lane_chip = (ROOT / "components" / "LaneChip.qml").read_text(encoding="utf-8")
+        manifest = (ROOT / "manifest.json").read_text(encoding="utf-8")
+        mcp = (ROOT / "reverb-miner-mcp").read_text(encoding="utf-8")
+        self.assertIn("property var aiVm:", desktop)
+        self.assertIn("aiVmVisible", desktop)
+        self.assertIn('label: "Prefill tok/s"', desktop)
+        self.assertIn("LaneChip", desktop)
+        self.assertIn("root.laneRows", desktop)
+        self.assertIn("laneSummaryText", desktop)
+        self.assertIn('label: "Lanes"', panel)
+        self.assertIn("root.laneSummary", panel)
+        self.assertIn("LaneChip", panel)
+        self.assertIn("property var aiVm:", main)
+        self.assertIn("laneRows", main)
+        self.assertIn("VM ", bar)
+        self.assertIn("Lanes", bar)
+        self.assertIn("AI using GPU", row)
+        for name in ("function laneRows(", "function inferenceLanes(",
+                     "function peakminerLanes(", "function normalizeLane("):
+            self.assertIn(name, model)
+        # Item.data is a read-only children list; never declare a `data` prop.
+        self.assertNotIn("property var data", lane_chip)
+        self.assertIn("property var lane: null", lane_chip)
+        self.assertIn('"version": "2.12.0"', manifest)
+        self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
+        self.assertIn('"telemetry": {', mcp)
 
 
 if __name__ == "__main__":

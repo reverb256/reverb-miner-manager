@@ -367,6 +367,7 @@ Panel {
 
   // ---- Strata section: OpenAI-compatible inference endpoints -------------
   readonly property var strataList: root.fleet ? root.fleet.strataRows : []
+  readonly property string strataError: root.fleet ? String(root.fleet.strataError || "") : ""
 
   // serving = up and as configured; mismatch = up but not as configured;
   // down = unreachable, key-rejected, or misconfigured.
@@ -572,6 +573,7 @@ Panel {
   }
   readonly property string laneSummary: Model.laneSummaryText(root.laneRows)
   readonly property bool lanesVisible: root.laneRows.length > 0
+  readonly property var laneSlots: Model.laneSlots(root.laneRows)
 
   function twoDigit(value) {
     return value < 10 ? "0" + value : "" + value
@@ -1547,16 +1549,18 @@ Panel {
           visible: root.lanesVisible && root.lanesExpanded
           width: parent.width
           spacing: Style.space(6)
-          readonly property real chipWidth: Math.max(0, Math.floor((width - spacing * 2) / 3))
 
           Repeater {
-            model: root.lanesVisible && root.lanesExpanded ? root.laneRows : []
+            model: root.lanesVisible && root.lanesExpanded ? root.laneSlots : []
 
             LaneChip {
               required property var modelData
 
-              width: lanesFlow.chipWidth
-              lane: modelData
+              width: modelData.full === true
+                ? lanesFlow.width
+                : Math.max(0, Math.floor((lanesFlow.width - lanesFlow.spacing) / 2))
+              layout: String(modelData.layout || "compact")
+              lane: modelData.lane
               foreground: root.foreground
               urgent: root.urgent
               fontFamily: root.fontFamily

@@ -184,6 +184,7 @@ Item {
     out.sort(function(a, b) { return root.laneRank(a) - root.laneRank(b) })
     return out
   }
+  readonly property var laneSlots: Model.laneSlots(root.inferenceLanes)
   readonly property string inferenceLaneSummaryText: Model.laneSummaryText(root.inferenceLanes)
   readonly property string laneSummaryText: root.inferenceLaneSummaryText
   function laneRank(lane) {
@@ -985,16 +986,18 @@ Item {
               visible: root.inferenceLanes.length > 0
               width: parent.width
               spacing: Style.space(6)
-              readonly property real tileWidth: Math.max(0, Math.floor((width - spacing) / 2))
 
               Repeater {
-                model: root.inferenceLanes
+                model: root.laneSlots
 
-                InferenceLaneTile {
+                LaneChip {
                   required property var modelData
 
-                  width: inferenceFlow.tileWidth
-                  lane: modelData
+                  width: modelData.full === true
+                    ? inferenceFlow.width
+                    : Math.max(0, Math.floor((inferenceFlow.width - inferenceFlow.spacing) / 2))
+                  layout: String(modelData.layout || "compact")
+                  lane: modelData.lane
                   foreground: root.foreground
                   urgent: root.urgent
                   fontFamily: root.fontFamily

@@ -532,3 +532,41 @@ function laneSummaryText(lanes) {
   if (counts.alert > 0) parts.push(counts.alert + " alert" + (counts.alert === 1 ? "" : "s"))
   return parts.join("  ·  ")
 }
+
+
+// Lane chip layout: busy lanes take a full-width wide chip; the rest pair up
+// as compact chips, with a lone or odd trailing chip spanning the row. Active
+// lanes come first, then urgent ones, then available, then the rest.
+function laneRank(lane) {
+  if (!lane) return 3
+  if (lane.active === true) return 0
+  if (String(lane.tone || "") === "urgent") return 1
+  if (lane.available === true) return 2
+  return 3
+}
+
+function laneSlots(lanes) {
+  var list = Array.isArray(lanes) ? lanes : []
+  var decorated = []
+  for (var i = 0; i < list.length; i++) {
+    if (!list[i]) continue
+    decorated.push({ lane: list[i], rank: laneRank(list[i]), index: i })
+  }
+  decorated.sort(function(a, b) {
+    return a.rank !== b.rank ? a.rank - b.rank : a.index - b.index
+  })
+  var active = []
+  var rest = []
+  for (var j = 0; j < decorated.length; j++) {
+    if (decorated[j].lane.active === true) active.push(decorated[j].lane)
+    else rest.push(decorated[j].lane)
+  }
+  var out = []
+  for (var a = 0; a < active.length; a++)
+    out.push({ lane: active[a], layout: "wide", full: true })
+  for (var r = 0; r < rest.length; r++) {
+    var full = rest.length === 1 || (rest.length % 2 === 1 && r === rest.length - 1)
+    out.push({ lane: rest[r], layout: full ? "wide" : "compact", full: full })
+  }
+  return out
+}

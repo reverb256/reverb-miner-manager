@@ -17,6 +17,7 @@ Item {
   property string countsText: ""
   property string powerText: ""
   property string ageText: ""
+  property string earningsText: ""
   property bool countsAlarming: false
   property bool ageAlarming: false
   property var chips: []
@@ -174,7 +175,8 @@ Item {
       Flow {
         id: chipsFlow
         anchors.left: parent.left
-        anchors.right: parent.right
+        anchors.right: earningsRow.visible ? earningsRow.left : parent.right
+        anchors.rightMargin: earningsRow.visible ? Style.space(8) : 0
         anchors.verticalCenter: parent.verticalCenter
         spacing: Style.space(6)
 
@@ -240,6 +242,37 @@ Item {
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
         textFormat: Text.PlainText
+      }
+
+      Row {
+        id: earningsRow
+        visible: root.earningsText !== ""
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(6)
+
+        Text {
+          height: Style.space(20)
+          verticalAlignment: Text.AlignVCenter
+          text: "EST. DAY"
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+          font.letterSpacing: 1.15
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          height: Style.space(20)
+          verticalAlignment: Text.AlignVCenter
+          text: root.earningsText
+          color: root.accent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+          textFormat: Text.PlainText
+        }
       }
     }
   }

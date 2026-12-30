@@ -652,3 +652,26 @@ function laneRequests(lane, requests, limit) {
   for (var j = 0; j < hits.length && j < cap; j++) out.push(hits[j].request)
   return out
 }
+
+// ------------------------------------------------------------- engine summary
+// One line for the Inference engine(s) shelf: how many configured /metrics
+// endpoints answered and how many slots are busy. Works for any engine count
+// (one engine per GPU), so the card and the panel share the same wording.
+function engineSummary(engines) {
+  var rows = Array.isArray(engines) ? engines : []
+  if (rows.length === 0) return ""
+  var ok = 0
+  var running = 0
+  var parallel = 0
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i]
+    if (!row || row.ok !== true) continue
+    ok++
+    running += Number((row.live && row.live.running) || 0)
+    parallel += Number((row.live && row.live.parallel) || 0)
+  }
+  var up = ok === rows.length
+    ? rows.length + (rows.length === 1 ? " engine" : " engines")
+    : ok + "/" + rows.length + " up"
+  return up + (parallel > 0 ? "  ·  " + running + "/" + parallel + " slots" : "")
+}

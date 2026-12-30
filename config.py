@@ -384,7 +384,7 @@ def _normalize_ai_fleet(ai: dict, errors: list[str]) -> None:
             if not isinstance(engine, dict):
                 errors.append(f"{path}: must be an object")
                 continue
-            for key in ("name", "url", "tokenFile", "lane"):
+            for key in ("name", "url", "tokenFile", "lane", "host"):
                 if key in engine and not isinstance(engine[key], str):
                     errors.append(f"{path}.{key}: must be a string")
             for key in ("name", "url"):

@@ -21,6 +21,8 @@ Item {
   property color foreground: Commons.Color.foreground
   property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
+  // Compact single-row mode for the multi-engine shelf (one engine per GPU).
+  property bool compact: false
 
   readonly property color dim: Qt.darker(root.foreground, 1.55)
   readonly property color accent: Commons.Color.accent
@@ -115,6 +117,26 @@ Item {
     if (root.stateKey === "reading") return "reading the prompt"
     if (root.active) return "warming up"
     return "idle"
+  }
+
+  // Single-row fallback for the multi-engine list: state, model, slot use and
+  // queue on one caption line, live decode rate on the right.
+  readonly property string compactSub: {
+    if (!root.ok) return String(root.eng.error || "engine metrics unavailable")
+    var bits = [root.stateLabel]
+    if (root.modelName !== "") bits.push(root.modelName)
+    if (root.parallel > 0) bits.push(root.running + "/" + root.parallel + " slots")
+    var queued = Math.round(Number(root.live.queued || 0))
+    if (queued > 0) bits.push("queue " + queued)
+    return bits.join("  ·  ")
+  }
+  readonly property string compactRightSub: {
+    if (!root.ok) return "down"
+    if (!root.active) return "idle"
+    if (root.decodeNow > 0) return "decode"
+    if (root.prefillHero) return "prefill"
+    if (root.tokSMean > 0) return "request avg"
+    return "active"
   }
   // Built only while hovered so polls do not format the full payload.
   readonly property string tipText: hover.containsMouse ? root.buildTooltip() : ""
@@ -360,7 +382,8 @@ Item {
     return lines.join("\n")
   }
 
-  implicitHeight: layout.implicitHeight + Style.space(16)
+  implicitHeight: root.compact ? compactLayout.implicitHeight + Style.space(12)
+    : layout.implicitHeight + Style.space(16)
 
   BorderSurface {
     anchors.fill: parent
@@ -372,6 +395,7 @@ Item {
 
   Column {
     id: layout
+    visible: !root.compact
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.verticalCenter: parent.verticalCenter
@@ -738,6 +762,92 @@ Item {
         sub: root.ok ? root.vramSub() : ""
         foreground: root.foreground
         fontFamily: root.fontFamily
+      }
+    }
+  }
+
+  Column {
+    id: compactLayout
+    visible: root.compact
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.verticalCenter: parent.verticalCenter
+    anchors.leftMargin: Style.space(11)
+    anchors.rightMargin: Style.space(11)
+    spacing: Style.space(2)
+
+    Item {
+      width: parent.width
+      implicitHeight: Math.max(compactDot.height, compactName.implicitHeight, compactValue.implicitHeight)
+
+      Rectangle {
+        id: compactDot
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(6)
+        height: width
+        radius: width / 2
+        color: root.toneColor
+        Behavior on color { ColorAnimation { duration: Style.duration(180) } }
+      }
+
+      Text {
+        id: compactValue
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.decodeValue
+        color: root.ok ? (root.decodeNow > 0 || root.prefillHero ? root.accent : root.dim) : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        font.bold: true
+        textFormat: Text.PlainText
+      }
+
+      Text {
+        id: compactName
+        anchors.left: compactDot.right
+        anchors.leftMargin: Style.space(7)
+        anchors.right: compactValue.left
+        anchors.rightMargin: Style.space(8)
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.displayName + (root.laneName !== "" ? "  ·  " + root.laneName : "")
+        color: root.ok ? root.foreground : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        font.bold: true
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+      }
+    }
+
+    Item {
+      width: parent.width
+      implicitHeight: Math.max(compactSubText.implicitHeight, compactRightText.implicitHeight)
+
+      Text {
+        id: compactSubText
+        anchors.left: parent.left
+        anchors.right: compactRightText.left
+        anchors.rightMargin: Style.space(8)
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.compactSub
+        color: root.ok ? root.dim : root.urgent
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+      }
+
+      Text {
+        id: compactRightText
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.compactRightSub
+        color: root.ok ? (root.active ? root.accent : root.dim) : root.urgent
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: root.active
+        textFormat: Text.PlainText
       }
     }
   }

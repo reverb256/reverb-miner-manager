@@ -127,16 +127,15 @@ Item {
       if (state === "active") active++
       else if (state === "paused" || state === "inactive") paused++
     }
-    if (active === 0 && paused === 0) return ""
-    var parts = [active + " active"]
-    if (paused > 0) parts.push(paused + " paused")
-    var work = root.fleet.inference && root.fleet.inference.workloads
-    if (Array.isArray(work) && work.length > 0) {
-      var shown = work.slice(0, 2).map(function(item) { return String(item) })
-      parts.push(shown.join(", ") + (work.length > 2 ? " +" + (work.length - 2) : ""))
+    if (active === 0 && paused === 0 && root.engineSummaryText === "") return ""
+    var parts = []
+    if (active > 0 || paused > 0) {
+      parts.push(active + " active")
+      if (paused > 0) parts.push(paused + " paused")
     }
     var slots = Number(root.fleet.inferenceSlots || 0) + Number(root.fleet.inferenceQueueRunning || 0)
     if (slots > 0) parts.push(slots + " busy")
+    if (root.engineSummaryText !== "") parts.push(root.engineSummaryText)
     return parts.join("  ·  ")
   }
 
@@ -179,30 +178,12 @@ Item {
       : ok + "/" + rows.length + " up"
     return up + (parallel > 0 ? "  ·  " + running + "/" + parallel + " slots" : "")
   }
-  // Inference lane rows: gateway lanes in one normalized shape, sorted with
-  // working lanes first, then urgent ones, then the rest. Miners stay in the
-  // miner rows, not in the lane tiles.
-  readonly property var laneRows: Model.laneRows(root.fleet ? root.fleet.aiFleet : null)
-  readonly property var inferenceLanes: {
-    var out = []
-    var rows = root.laneRows || []
-    for (var i = 0; i < rows.length; i++) out.push(rows[i])
-    out.sort(function(a, b) { return root.laneRank(a) - root.laneRank(b) })
-    return out
+  readonly property bool gatewayVisible: root.aiFleetText !== ""
+    || root.aiInferenceVisible || root.aiVmVisible || root.engineRows.length > 0
+  readonly property bool gatewayAlarm: {
+    var r = root.fleet ? root.fleet.aiRouter : null
+    return !!r && (r.ok !== true || (r.gateway && r.gateway.ready === false))
   }
-  readonly property var laneSlots: Model.laneSlots(root.inferenceLanes)
-  readonly property string inferenceLaneSummaryText: Model.laneSummaryText(root.inferenceLanes)
-  readonly property string laneSummaryText: root.inferenceLaneSummaryText
-  function laneRank(lane) {
-    if (!lane) return 3
-    if (lane.active === true) return 0
-    if (String(lane.tone || "") === "urgent") return 1
-    if (lane.available === true) return 2
-    return 3
-  }
-  readonly property bool aiGatewayVisible: root.aiFleetText !== ""
-    || root.aiInferenceVisible || root.aiVmVisible || root.laneRows.length > 0
-    || root.engineRows.length > 0
   function aiInferenceRate(data) {
     if (!data) return null
     if (data.tokS !== null && data.tokS !== undefined) return Number(data.tokS)
@@ -215,96 +196,17 @@ Item {
     if (rate === null || !isFinite(rate)) return "—"
     return Format.formatRate(rate)
   }
-  function aiInferenceRateSub(data) {
-    if (!data) return ""
-    if (data.tokS !== null && data.tokS !== undefined && Number(data.tokSWindowSeconds || 0) > 0)
-      return data.tokS5m !== null && data.tokS5m !== undefined
-        ? "5m " + Format.formatRate(Number(data.tokS5m))
-        : "now " + Math.round(Number(data.tokSWindowSeconds)) + "s"
-    if (data.tokSAvg !== null && data.tokSAvg !== undefined) return "lifetime avg"
-    return "warming up"
-  }
-  function aiInferenceTtftText(data) {
-    var ttft = data && data.ttft ? data.ttft : ({})
-    if (Number(ttft.count || 0) <= 0
-        || ttft.p50Seconds === null || ttft.p50Seconds === undefined) return "—"
-    return Format.formatSeconds(Number(ttft.p50Seconds)) + " / "
-      + Format.formatSeconds(Number(ttft.p95Seconds))
-  }
-  function aiInferenceTtftSub(data) {
-    var ttft = data && data.ttft ? data.ttft : ({})
-    if (Number(ttft.count || 0) <= 0) return ""
-    return ttft.rolling === true && Number(ttft.windowSeconds || 0) > 0
-      ? "rolling " + Math.round(Number(ttft.windowSeconds)) + "s"
-      : "lifetime"
-  }
   function aiInferenceActive(data) {
     return data && data.active ? data.active : ({})
   }
-  function aiInferenceTokens(data) {
-    return data && data.tokens ? data.tokens : ({})
-  }
-  function aiInferenceSessionLine(data) {
-    var sessions = data && Array.isArray(data.sessions) ? data.sessions : []
-    var bits = []
-    for (var i = 0; i < sessions.length && i < 3; i++) {
-      var session = sessions[i] || ({})
-      var rate = root.aiInferenceRate(session)
-      var label = String(session.client || "unknown")
-      if (rate !== null && isFinite(rate))
-        label += " " + Format.formatRate(rate) + " tok/s"
-      else
-        label += " " + Format.formatTokens(Number(session.tokensOut || 0)) + " out"
-      bits.push(label)
-    }
-    if (sessions.length > 3) bits.push("+" + (sessions.length - 3))
-    return bits.join("  ·  ")
-  }
-
-  // Gateway HUD helpers: prefer VM 5m values when VictoriaMetrics answered,
-  // otherwise fall back to the local rolling snapshot so the strip stays live.
+  // Gateway summary helpers: prefer VM 5m values when VictoriaMetrics
+  // answered, otherwise fall back to the local rolling snapshot. The overview
+  // card shows one short line; the panel keeps the HUD cells, sessions, lanes
+  // and engine cards for the deeper view.
   function aiGatewayDecodeText() {
     if (root.aiVmVisible && root.aiVm.decodeTokS !== null && root.aiVm.decodeTokS !== undefined)
       return Format.formatRate(Number(root.aiVm.decodeTokS))
     return root.aiInferenceRateText(root.aiInference)
-  }
-  function aiGatewayDecodeSub() {
-    if (root.aiVmVisible) return "VM " + String(root.aiVm.windowLabel || "5m")
-    return root.aiInferenceRateSub(root.aiInference)
-  }
-  function aiGatewayPrefillText() {
-    var value = null
-    if (root.aiVmVisible && root.aiVm.prefillTokS !== null && root.aiVm.prefillTokS !== undefined)
-      value = Number(root.aiVm.prefillTokS)
-    else if (root.aiInference) {
-      if (root.aiInference.prefillTokS !== null && root.aiInference.prefillTokS !== undefined)
-        value = Number(root.aiInference.prefillTokS)
-      else if (root.aiInference.prefillTokS5m !== null && root.aiInference.prefillTokS5m !== undefined)
-        value = Number(root.aiInference.prefillTokS5m)
-    }
-    if (value === null || !isFinite(value)) return "—"
-    if (value >= 1000) return (value / 1000).toFixed(value >= 10000 ? 0 : 1) + "k"
-    return Format.formatRate(value)
-  }
-  function aiGatewayPrefillSub() {
-    if (root.aiVmVisible) return "prompt · VM " + String(root.aiVm.windowLabel || "5m")
-    return "prompt"
-  }
-  function aiGatewayTtftText() {
-    if (root.aiVmVisible
-        && root.aiVm.ttftP50Seconds !== null && root.aiVm.ttftP50Seconds !== undefined
-        && root.aiVm.ttftP95Seconds !== null && root.aiVm.ttftP95Seconds !== undefined)
-      return Format.formatSeconds(Number(root.aiVm.ttftP50Seconds)) + " / "
-        + Format.formatSeconds(Number(root.aiVm.ttftP95Seconds))
-    return root.aiInferenceTtftText(root.aiInference)
-  }
-  function aiGatewayTtftSub() {
-    if (root.aiVmVisible) {
-      var sub = "VM " + String(root.aiVm.windowLabel || "5m")
-      if (root.aiVm.stale === true) sub += " · stale"
-      return sub
-    }
-    return root.aiInferenceTtftSub(root.aiInference)
   }
   function aiGatewayActiveRequests() {
     if (root.aiVmVisible && root.aiVm.activeRequests !== null && root.aiVm.activeRequests !== undefined)
@@ -316,12 +218,41 @@ Item {
       return Number(root.aiVm.waiting)
     return Number(root.aiInferenceActive(root.aiInference).waiting || 0)
   }
-  function aiGatewayInFlightSub() {
-    var waiting = root.aiGatewayWaiting()
-    if (waiting > 0) return waiting + " waiting"
-    return root.aiVmVisible ? "VM " + String(root.aiVm.windowLabel || "5m") : "queue clear"
+  readonly property string gatewaySummaryShort: {
+    var f = root.fleet ? root.fleet.aiFleet : null
+    var r = root.fleet && root.fleet.aiRouter ? root.fleet.aiRouter : (f ? f.router : null)
+    if (!r) {
+      var fallback = []
+      if (root.aiVmVisible || root.aiInferenceVisible) {
+        fallback.push(root.aiGatewayDecodeText() + " tok/s")
+        fallback.push(String(root.aiGatewayActiveRequests()) + " in flight")
+      }
+      if (root.engineRows.length > 0 && root.engineSummaryText !== "")
+        fallback.push(root.engineSummaryText)
+      return fallback.join("  ·  ")
+    }
+    if (r.ok !== true) return "down"
+    var gateway = r.gateway || ({})
+    var status = "ok"
+    if (gateway.ready === false) status = "not ready"
+    else if (gateway.warmed === false) status = "warming"
+    var parts = [status]
+    var lanes = f && f.lanes ? f.lanes : []
+    var healthy = 0
+    for (var i = 0; i < lanes.length; i++) {
+      if (lanes[i].available === true
+          || (lanes[i].available === undefined && lanes[i].healthy === true)) healthy++
+    }
+    if (lanes.length > 0) parts.push(healthy + "/" + lanes.length + " lanes")
+    if (root.aiVmVisible || root.aiInferenceVisible) {
+      parts.push(root.aiGatewayDecodeText() + " tok/s")
+      var inFlight = String(root.aiGatewayActiveRequests()) + " in flight"
+      var waiting = root.aiGatewayWaiting()
+      if (waiting > 0) inFlight += " · " + waiting + " wait"
+      parts.push(inFlight)
+    }
+    return parts.join("  ·  ")
   }
-
   // Router + lane concurrency line: the folded-in ai-infra data. Empty until
   // the first ai-fleet poll lands; never shows a stale number as current.
   readonly property string aiFleetText: {
@@ -834,107 +765,46 @@ Item {
           }
         }
 
-        // ---- AI summary ---------------------------------------------------
+        // ---- Gateway and AI summary: one quiet line each, click for depth ---
         BorderSurface {
-          visible: root.aiSummaryText !== ""
+          id: summaryTile
+          visible: root.aiSummaryText !== "" || root.gatewayVisible
           width: parent.width
-          implicitHeight: aiRow.implicitHeight + Style.space(14)
+          implicitHeight: summaryColumn.implicitHeight + Style.space(16)
           radius: Style.cornerRadius + Style.space(4)
-          color: root.alpha(root.foreground, 0.032)
+          color: root.alpha(root.foreground, summaryHover.containsMouse ? 0.055 : 0.032)
           borderSpec: Border.none()
 
-          Item {
-            id: aiRow
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: Style.space(10)
-            anchors.rightMargin: Style.space(10)
-            implicitHeight: Math.max(aiTag.implicitHeight, aiText.implicitHeight)
-
-            BorderSurface {
-              id: aiTag
-              anchors.left: parent.left
-              anchors.verticalCenter: parent.verticalCenter
-              width: aiTagLabel.implicitWidth + Style.space(10)
-              height: aiTagLabel.implicitHeight + Style.space(4)
-              radius: Style.cornerRadius
-              color: root.alpha(root.accent, 0.16)
-              borderSpec: Border.none()
-
-              Text {
-                id: aiTagLabel
-                anchors.centerIn: parent
-                text: "AI"
-                color: root.accent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                textFormat: Text.PlainText
-              }
-            }
-
-            Text {
-              id: aiText
-              anchors.left: aiTag.right
-              anchors.leftMargin: Style.space(8)
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              text: root.aiSummaryText
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
-            }
-          }
-        }
-
-        // ---- Gateway: VM stats and true lane availability/activity --------
-        BorderSurface {
-          visible: root.aiGatewayVisible
-          width: parent.width
-          implicitHeight: gatewayColumn.implicitHeight + Style.space(14)
-          radius: Style.cornerRadius + Style.space(4)
-          color: root.alpha(root.foreground, 0.032)
-          borderSpec: Border.none()
+          Behavior on color { ColorAnimation { duration: Style.duration(120) } }
 
           Column {
-            id: gatewayColumn
+            id: summaryColumn
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             anchors.leftMargin: Style.space(10)
-            anchors.rightMargin: Style.space(10)
-            spacing: Style.space(7)
+            anchors.rightMargin: Style.space(24)
+            spacing: Style.space(5)
 
             Item {
-              id: gatewayHeader
-              visible: root.aiFleetText !== "" || root.aiVm !== null
+              visible: root.aiSummaryText !== ""
               width: parent.width
-              implicitHeight: Math.max(gatewayTag.implicitHeight, gatewayText.implicitHeight, vmBadge.implicitHeight)
-
-              MouseArea {
-                anchors.fill: parent
-                acceptedButtons: Qt.LeftButton
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.openPanel()
-              }
+              implicitHeight: Math.max(aiTag.implicitHeight, aiText.implicitHeight)
 
               BorderSurface {
-                id: gatewayTag
+                id: aiTag
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                width: gatewayTagLabel.implicitWidth + Style.space(10)
-                height: gatewayTagLabel.implicitHeight + Style.space(4)
+                width: aiTagLabel.implicitWidth + Style.space(10)
+                height: aiTagLabel.implicitHeight + Style.space(4)
                 radius: Style.cornerRadius
                 color: root.alpha(root.accent, 0.16)
                 borderSpec: Border.none()
 
                 Text {
-                  id: gatewayTagLabel
+                  id: aiTagLabel
                   anchors.centerIn: parent
-                  text: root.aiFleetText !== "" ? "GATEWAY" : "LANES"
+                  text: "AI"
                   color: root.accent
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -943,29 +813,41 @@ Item {
                 }
               }
 
-              BorderSurface {
-                id: vmBadge
-                visible: root.aiVm !== null
+              Text {
+                id: aiText
+                anchors.left: aiTag.right
+                anchors.leftMargin: Style.space(8)
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                width: vmBadgeLabel.implicitWidth + Style.space(10)
-                height: vmBadgeLabel.implicitHeight + Style.space(3)
-                radius: height / 2
-                readonly property color vmBadgeTone: root.aiVmVisible
-                  ? (root.aiVm.stale === true ? root.urgent : root.accent)
-                  : root.dim
-                color: root.alpha(vmBadge.vmBadgeTone, 0.12)
-                borderSpec: root.aiVmVisible && root.aiVm.stale === true
-                  ? Border.flat(root.alpha(root.urgent, 0.28), 1)
-                  : Border.none()
+                text: root.aiSummaryText
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+              }
+            }
+
+            Item {
+              visible: root.gatewayVisible && root.gatewaySummaryShort !== ""
+              width: parent.width
+              implicitHeight: Math.max(gatewayTag.implicitHeight, gatewayText.implicitHeight)
+
+              BorderSurface {
+                id: gatewayTag
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: gatewayTagLabel.implicitWidth + Style.space(10)
+                height: gatewayTagLabel.implicitHeight + Style.space(4)
+                radius: Style.cornerRadius
+                color: root.alpha(root.gatewayAlarm ? root.urgent : root.accent, 0.16)
+                borderSpec: Border.none()
 
                 Text {
-                  id: vmBadgeLabel
+                  id: gatewayTagLabel
                   anchors.centerIn: parent
-                  text: root.aiVmVisible
-                    ? ("VM " + String(root.aiVm.windowLabel || "5m") + (root.aiVm.stale === true ? " stale" : ""))
-                    : "VM off"
-                  color: vmBadge.vmBadgeTone
+                  text: "GATEWAY"
+                  color: root.gatewayAlarm ? root.urgent : root.accent
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   font.bold: true
@@ -977,170 +859,57 @@ Item {
                 id: gatewayText
                 anchors.left: gatewayTag.right
                 anchors.leftMargin: Style.space(8)
-                anchors.right: vmBadge.visible ? vmBadge.left : parent.right
-                anchors.rightMargin: vmBadge.visible ? Style.space(6) : 0
+                anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.aiFleetText
-                color: root.dim
+                text: root.gatewaySummaryShort
+                color: root.gatewayAlarm ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
               }
             }
+          }
 
-            Item {
-              visible: root.aiVmVisible || root.aiInferenceVisible
-              width: parent.width
-              implicitHeight: gatewayHudRow.implicitHeight
+          Text {
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(9)
+            anchors.verticalCenter: parent.verticalCenter
+            text: "\u{F0142}"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            textFormat: Text.PlainText
+          }
 
-              Row {
-                id: gatewayHudRow
-                width: parent.width
-                spacing: 0
-                readonly property real cellWidth: Math.max(0, Math.floor((width - 3) / 4))
+          MouseArea {
+            id: summaryHover
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.openPanel()
 
-                StatCell {
-                  width: gatewayHudRow.cellWidth
-                  label: "Decode tok/s"
-                  value: root.aiGatewayDecodeText()
-                  sub: root.aiGatewayDecodeSub()
-                  foreground: root.foreground
-                  valueColor: root.accent
-                  fontFamily: root.fontFamily
-                }
-
-                Rectangle {
-                  width: 1
-                  height: Style.space(26)
-                  anchors.verticalCenter: parent.verticalCenter
-                  color: root.alpha(root.foreground, 0.07)
-                }
-
-                StatCell {
-                  width: gatewayHudRow.cellWidth
-                  label: "Prefill tok/s"
-                  value: root.aiGatewayPrefillText()
-                  sub: root.aiGatewayPrefillSub()
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                }
-
-                Rectangle {
-                  width: 1
-                  height: Style.space(26)
-                  anchors.verticalCenter: parent.verticalCenter
-                  color: root.alpha(root.foreground, 0.07)
-                }
-
-                StatCell {
-                  width: gatewayHudRow.cellWidth
-                  label: "TTFT p50 / p95"
-                  value: root.aiGatewayTtftText()
-                  sub: root.aiGatewayTtftSub()
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                }
-
-                Rectangle {
-                  width: 1
-                  height: Style.space(26)
-                  anchors.verticalCenter: parent.verticalCenter
-                  color: root.alpha(root.foreground, 0.07)
-                }
-
-                StatCell {
-                  width: gatewayHudRow.cellWidth
-                  label: "In flight"
-                  value: String(root.aiGatewayActiveRequests())
-                  sub: root.aiGatewayInFlightSub()
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                }
-              }
-            }
-
-            Text {
-              visible: root.aiInferenceVisible && root.aiInferenceSessionLine(root.aiInference) !== ""
-              width: parent.width
-              text: root.aiInferenceSessionLine(root.aiInference)
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
-            }
-
-            SectionLabel {
-              visible: root.inferenceLanes.length > 0
-              width: parent.width
-              text: "Inference lanes"
-              rightText: root.inferenceLaneSummaryText
-              foreground: root.foreground
+            PanelToolTip {
+              visible: summaryHover.containsMouse
               fontFamily: root.fontFamily
-            }
-
-            Flow {
-              id: inferenceFlow
-              visible: root.inferenceLanes.length > 0
-              width: parent.width
-              spacing: Style.space(6)
-
-              Repeater {
-                // Index-keyed so live updates change chip values in place
-                // instead of rebuilding every delegate.
-                model: root.laneSlots.length
-
-                LaneChip {
-                  required property int index
-                  readonly property var slot: root.laneSlots[index] || ({})
-
-                  width: slot.full === true
-                    ? inferenceFlow.width
-                    : Math.max(0, Math.floor((inferenceFlow.width - inferenceFlow.spacing) / 2))
-                  layout: String(slot.layout || "compact")
-                  lane: slot.lane
-                  foreground: root.foreground
-                  urgent: root.urgent
-                  fontFamily: root.fontFamily
-                }
-              }
-            }
-
-            SectionLabel {
-              visible: root.engineRows.length > 0
-              width: parent.width
-              text: "Inference engine"
-              rightText: root.engineSummaryText
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            Column {
-              id: engineColumn
-              visible: root.engineRows.length > 0
-              width: parent.width
-              spacing: Style.space(6)
-
-              Repeater {
-                // Index-keyed: the engine card updates in place every live
-                // tick without losing its hover state or restarting effects.
-                model: root.engineRows.length
-
-                InferenceEngineCard {
-                  required property int index
-
-                  width: engineColumn.width
-                  engine: root.engineRows[index] || null
-                  foreground: root.foreground
-                  urgent: root.urgent
-                  fontFamily: root.fontFamily
-                }
-              }
+              text: (root.aiFleetText !== "" ? root.aiFleetText + "\n" : "")
+                + "Click for the fleet panel: gateway, sessions, lanes and engines"
             }
           }
         }
 
+        // ---- Machines: one calm row per GPU, controls on the row ----------
+        SectionLabel {
+          visible: root.rows.length > 0
+          width: parent.width
+          text: "Machines"
+          rightText: root.rows.length + (root.rows.length === 1 ? " GPU" : " GPUs")
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+        }
+
+        // ---- Rows ---------------------------------------------------------
         // ---- Rows ---------------------------------------------------------
         Text {
           visible: root.ready && root.errorMessage === "" && root.rows.length === 0

@@ -136,6 +136,72 @@ Item {
     return parts.join("  ·  ")
   }
 
+  // Live inference HUD: gateway counters rolled up by ai-fleet.py. Rates are
+  // wall-clock deltas from a local snapshot history; TTFT falls back to the
+  // lifetime histogram until the rolling window has samples.
+  readonly property var aiInference: {
+    var f = root.fleet ? root.fleet.aiFleet : null
+    return f && f.inference ? f.inference : null
+  }
+  readonly property bool aiInferenceVisible: root.aiInference !== null && root.aiInference.ok === true
+  function aiInferenceRate(data) {
+    if (!data) return null
+    if (data.tokS !== null && data.tokS !== undefined) return Number(data.tokS)
+    if (data.tokS5m !== null && data.tokS5m !== undefined) return Number(data.tokS5m)
+    if (data.tokSAvg !== null && data.tokSAvg !== undefined) return Number(data.tokSAvg)
+    return null
+  }
+  function aiInferenceRateText(data) {
+    var rate = root.aiInferenceRate(data)
+    if (rate === null || !isFinite(rate)) return "—"
+    return Format.formatRate(rate)
+  }
+  function aiInferenceRateSub(data) {
+    if (!data) return ""
+    if (data.tokS !== null && data.tokS !== undefined && Number(data.tokSWindowSeconds || 0) > 0)
+      return data.tokS5m !== null && data.tokS5m !== undefined
+        ? "5m " + Format.formatRate(Number(data.tokS5m))
+        : "now " + Math.round(Number(data.tokSWindowSeconds)) + "s"
+    if (data.tokSAvg !== null && data.tokSAvg !== undefined) return "lifetime avg"
+    return "warming up"
+  }
+  function aiInferenceTtftText(data) {
+    var ttft = data && data.ttft ? data.ttft : ({})
+    if (Number(ttft.count || 0) <= 0
+        || ttft.p50Seconds === null || ttft.p50Seconds === undefined) return "—"
+    return Format.formatSeconds(Number(ttft.p50Seconds)) + " / "
+      + Format.formatSeconds(Number(ttft.p95Seconds))
+  }
+  function aiInferenceTtftSub(data) {
+    var ttft = data && data.ttft ? data.ttft : ({})
+    if (Number(ttft.count || 0) <= 0) return ""
+    return ttft.rolling === true && Number(ttft.windowSeconds || 0) > 0
+      ? "rolling " + Math.round(Number(ttft.windowSeconds)) + "s"
+      : "lifetime"
+  }
+  function aiInferenceActive(data) {
+    return data && data.active ? data.active : ({})
+  }
+  function aiInferenceTokens(data) {
+    return data && data.tokens ? data.tokens : ({})
+  }
+  function aiInferenceSessionLine(data) {
+    var sessions = data && Array.isArray(data.sessions) ? data.sessions : []
+    var bits = []
+    for (var i = 0; i < sessions.length && i < 3; i++) {
+      var session = sessions[i] || ({})
+      var rate = root.aiInferenceRate(session)
+      var label = String(session.client || "unknown")
+      if (rate !== null && isFinite(rate))
+        label += " " + Format.formatRate(rate) + " tok/s"
+      else
+        label += " " + Format.formatTokens(Number(session.tokensOut || 0)) + " out"
+      bits.push(label)
+    }
+    if (sessions.length > 3) bits.push("+" + (sessions.length - 3))
+    return bits.join("  ·  ")
+  }
+
   // Router + lane concurrency line: the folded-in ai-infra data. Empty until
   // the first ai-fleet poll lands; never shows a stale number as current.
   readonly property string aiFleetText: {
@@ -151,9 +217,6 @@ Item {
       if (lanes[i].concurrency) conc.push(String(lanes[i].name) + " c" + lanes[i].concurrency)
     }
     parts.push(healthy + "/" + lanes.length + " lanes")
-    var m = r.metrics || {}
-    parts.push("in flight " + Number(m.activeRequests || 0))
-    if (Number(m.admissionWaiting || 0) > 0) parts.push("waiting " + Number(m.admissionWaiting))
     if (conc.length > 0) parts.push(conc.slice(0, 2).join(", "))
     var origins = f.origins && Array.isArray(f.origins.entries) ? f.origins.entries : []
     if (f.origins && f.origins.ok === true && origins.length > 0)
@@ -636,53 +699,143 @@ Item {
           }
         }
 
-        // ---- AI router summary ---------------------------------------------
+        // ---- AI router summary + live inference HUD ------------------------
         BorderSurface {
           visible: root.aiFleetText !== ""
           width: parent.width
-          implicitHeight: routerRow.implicitHeight + Style.space(14)
+          implicitHeight: routerColumn.implicitHeight + Style.space(14)
           radius: Style.cornerRadius + Style.space(4)
           color: root.alpha(root.foreground, 0.032)
           borderSpec: Border.none()
 
-          Item {
-            id: routerRow
+          Column {
+            id: routerColumn
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             anchors.leftMargin: Style.space(10)
             anchors.rightMargin: Style.space(10)
-            implicitHeight: Math.max(routerTag.implicitHeight, routerText.implicitHeight)
+            spacing: Style.space(7)
 
-            BorderSurface {
-              id: routerTag
-              anchors.left: parent.left
-              anchors.verticalCenter: parent.verticalCenter
-              width: routerTagLabel.implicitWidth + Style.space(10)
-              height: routerTagLabel.implicitHeight + Style.space(4)
-              radius: Style.cornerRadius
-              color: root.alpha(root.accent, 0.16)
-              borderSpec: Border.none()
+            Item {
+              id: routerRow
+              width: parent.width
+              implicitHeight: Math.max(routerTag.implicitHeight, routerText.implicitHeight)
+
+              BorderSurface {
+                id: routerTag
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: routerTagLabel.implicitWidth + Style.space(10)
+                height: routerTagLabel.implicitHeight + Style.space(4)
+                radius: Style.cornerRadius
+                color: root.alpha(root.accent, 0.16)
+                borderSpec: Border.none()
+
+                Text {
+                  id: routerTagLabel
+                  anchors.centerIn: parent
+                  text: "ROUTER"
+                  color: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  textFormat: Text.PlainText
+                }
+              }
 
               Text {
-                id: routerTagLabel
-                anchors.centerIn: parent
-                text: "ROUTER"
-                color: root.accent
+                id: routerText
+                anchors.left: routerTag.right
+                anchors.leftMargin: Style.space(8)
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.aiFleetText
+                color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
-                font.bold: true
+                elide: Text.ElideRight
                 textFormat: Text.PlainText
               }
             }
 
+            Item {
+              visible: root.aiInferenceVisible
+              width: parent.width
+              implicitHeight: hudRow.implicitHeight
+
+              Row {
+                id: hudRow
+                width: parent.width
+                spacing: 0
+                readonly property real cellWidth: Math.max(0, Math.floor((width - 3) / 4))
+
+                StatCell {
+                  width: hudRow.cellWidth
+                  label: "Decode tok/s"
+                  value: root.aiInferenceRateText(root.aiInference)
+                  sub: root.aiInferenceRateSub(root.aiInference)
+                  foreground: root.foreground
+                  valueColor: root.accent
+                  fontFamily: root.fontFamily
+                }
+
+                Rectangle {
+                  width: 1
+                  height: Style.space(26)
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.alpha(root.foreground, 0.07)
+                }
+
+                StatCell {
+                  width: hudRow.cellWidth
+                  label: "TTFT p50 / p95"
+                  value: root.aiInferenceTtftText(root.aiInference)
+                  sub: root.aiInferenceTtftSub(root.aiInference)
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                Rectangle {
+                  width: 1
+                  height: Style.space(26)
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.alpha(root.foreground, 0.07)
+                }
+
+                StatCell {
+                  width: hudRow.cellWidth
+                  label: "In flight"
+                  value: String(Number(root.aiInferenceActive(root.aiInference).requests || 0))
+                  sub: Number(root.aiInferenceActive(root.aiInference).waiting || 0) > 0
+                    ? Number(root.aiInferenceActive(root.aiInference).waiting) + " waiting"
+                    : "queue clear"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                Rectangle {
+                  width: 1
+                  height: Style.space(26)
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.alpha(root.foreground, 0.07)
+                }
+
+                StatCell {
+                  width: hudRow.cellWidth
+                  label: "Tokens out"
+                  value: Format.formatTokens(Number(root.aiInferenceTokens(root.aiInference).output || 0))
+                  sub: Number(root.aiInferenceTokens(root.aiInference).requests || 0) + " req"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+              }
+            }
+
             Text {
-              id: routerText
-              anchors.left: routerTag.right
-              anchors.leftMargin: Style.space(8)
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              text: root.aiFleetText
+              visible: root.aiInferenceVisible && root.aiInferenceSessionLine(root.aiInference) !== ""
+              width: parent.width
+              text: root.aiInferenceSessionLine(root.aiInference)
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption

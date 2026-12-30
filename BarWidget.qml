@@ -112,9 +112,25 @@ BarWidget {
   // and counts those runs rather than deployments or loaded models.
   readonly property string inferenceGlyph: "\u{F0E7}"   // nf-fa-bolt
   readonly property int inferenceRuns: fleetData.inferenceSlots + fleetData.inferenceQueueRunning
-  readonly property string inferenceText: fleetData.inferenceBusy
-    ? root.inferenceGlyph + " " + root.inferenceRuns
-    : ""
+  readonly property var aiInference: fleetData.aiInference
+  readonly property bool aiInferenceOk: !!root.aiInference && root.aiInference.ok === true
+  function aiInferenceRate(data) {
+    if (!data) return null
+    if (data.tokS !== null && data.tokS !== undefined) return Number(data.tokS)
+    if (data.tokS5m !== null && data.tokS5m !== undefined) return Number(data.tokS5m)
+    if (data.tokSAvg !== null && data.tokSAvg !== undefined) return Number(data.tokSAvg)
+    return null
+  }
+  readonly property string inferenceText: {
+    if (!fleetData.inferenceBusy) return ""
+    var text = root.inferenceGlyph + " " + root.inferenceRuns
+    if (root.aiInferenceOk) {
+      var rate = root.aiInferenceRate(root.aiInference)
+      if (rate !== null && isFinite(rate))
+        text += " · " + Format.formatRate(rate) + " tok/s"
+    }
+    return text
+  }
   readonly property bool gpuAlarming: fleetData.gpuAlertList.length > 0
 
   // Heat is the one thing worth pulling the eye to the bar for — plus the
@@ -165,6 +181,43 @@ BarWidget {
       if (fleetData.inferenceTokensIn > 0 || fleetData.inferenceTokensOut > 0)
         run += "  ·  " + fleetData.inferenceTokensIn + " tok in / " + fleetData.inferenceTokensOut + " out"
       lines.push("Inference  " + run)
+    }
+    if (root.aiInferenceOk) {
+      var inf = root.aiInference
+      var rate = root.aiInferenceRate(inf)
+      var loadBits = []
+      if (rate !== null && isFinite(rate)) {
+        var rateBit = "decode " + Format.formatRate(rate) + " tok/s"
+        if (inf.tokS === null || inf.tokS === undefined) rateBit += " avg"
+        loadBits.push(rateBit)
+      }
+      if (inf.tokS5m !== null && inf.tokS5m !== undefined)
+        loadBits.push("5m " + Format.formatRate(Number(inf.tokS5m)))
+      if (inf.prefillTokS !== null && inf.prefillTokS !== undefined)
+        loadBits.push("prefill " + Format.formatRate(Number(inf.prefillTokS)) + " tok/s")
+      var ttft = inf.ttft || ({})
+      if (Number(ttft.count || 0) > 0
+          && ttft.p50Seconds !== null && ttft.p50Seconds !== undefined)
+        loadBits.push("TTFT p50 " + Format.formatSeconds(Number(ttft.p50Seconds))
+          + " · p95 " + Format.formatSeconds(Number(ttft.p95Seconds)))
+      var active = inf.active || ({})
+      loadBits.push(Number(active.requests || 0) + " active")
+      if (Number(active.waiting || 0) > 0) loadBits.push(Number(active.waiting) + " waiting")
+      lines.push("Inference load  " + loadBits.join("  ·  "))
+      var sessionList = Array.isArray(inf.sessions) ? inf.sessions : []
+      for (var sl = 0; sl < sessionList.length && sl < 3; sl++) {
+        var session = sessionList[sl] || ({})
+        var sessionRate = root.aiInferenceRate(session)
+        var sessionBits = [sessionRate !== null && isFinite(sessionRate)
+          ? Format.formatRate(sessionRate) + " tok/s" : "—"]
+        if (Number(session.ttftCount || 0) > 0
+            && session.ttftP50Seconds !== null && session.ttftP50Seconds !== undefined)
+          sessionBits.push("TTFT " + Format.formatSeconds(Number(session.ttftP50Seconds))
+            + " / " + Format.formatSeconds(Number(session.ttftP95Seconds)))
+        sessionBits.push(Format.formatTokens(Number(session.tokensOut || 0)) + " out")
+        lines.push("  " + String(session.client || "unknown") + "  " + sessionBits.join("  ·  "))
+      }
+      if (sessionList.length > 3) lines.push("  +" + (sessionList.length - 3) + " more")
     }
     if (fleetData.aiActiveOrigins && fleetData.aiActiveOrigins.length > 0) {
       var activeBits = []

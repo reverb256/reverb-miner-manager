@@ -92,6 +92,7 @@ Panel {
   // panel is sized for the collapsed pane, so expanding is a deliberate act.
   property bool workloadsExpanded: false
   property bool aiExpanded: false
+  property bool inferenceLoadExpanded: false
   property bool inferenceSourcesExpanded: false
   property bool revenueExpanded: false
   property bool k8sExpanded: false
@@ -407,6 +408,127 @@ Panel {
     }
     bits.push(n + " source" + (n === 1 ? "" : "s"))
     bits.push(calls + " recent call" + (calls === 1 ? "" : "s"))
+    return bits.join("  ·  ")
+  }
+
+  // ---- Inference load: live gateway throughput + TTFT ----------------------
+  // ai-fleet.py derives rolling decode/prefill rates, TTFT percentiles and
+  // per-client totals from the router's Prometheus counters. The HUD shows
+  // aggregate figures first, then one dense row per gateway client (session).
+  readonly property var inferenceLoadData: {
+    var f = root.fleet ? root.fleet.aiFleet : null
+    return f && f.inference ? f.inference : null
+  }
+  readonly property bool inferenceLoadVisible: {
+    var f = root.fleet ? root.fleet.aiFleet : null
+    if (!f || !f.router || f.router.ok !== true) return false
+    return root.inferenceLoadData !== null
+  }
+  readonly property bool inferenceLoadError: {
+    var data = root.inferenceLoadData
+    return !!data && data.ok !== true
+  }
+  readonly property var inferenceSessions: {
+    var data = root.inferenceLoadData
+    return data && Array.isArray(data.sessions) ? data.sessions : []
+  }
+  function inferenceRate(data) {
+    if (!data) return null
+    if (data.tokS !== null && data.tokS !== undefined) return Number(data.tokS)
+    if (data.tokS5m !== null && data.tokS5m !== undefined) return Number(data.tokS5m)
+    if (data.tokSAvg !== null && data.tokSAvg !== undefined) return Number(data.tokSAvg)
+    return null
+  }
+  function inferenceRateText(data) {
+    var rate = root.inferenceRate(data)
+    if (rate === null || !isFinite(rate)) return "—"
+    return Format.formatRate(rate)
+  }
+  function inferenceRateWindowText(data) {
+    if (!data) return ""
+    if (data.tokS !== null && data.tokS !== undefined && Number(data.tokSWindowSeconds || 0) > 0)
+      return "now " + Math.round(Number(data.tokSWindowSeconds)) + "s"
+    if (data.tokS5m !== null && data.tokS5m !== undefined && Number(data.tokS5mWindowSeconds || 0) > 0)
+      return "avg " + Math.round(Number(data.tokS5mWindowSeconds)) + "s"
+    if (data.tokSAvg !== null && data.tokSAvg !== undefined) return "lifetime avg"
+    return "warming up"
+  }
+  function inferenceDecodeSub(data) {
+    var bits = []
+    var windowText = root.inferenceRateWindowText(data)
+    if (windowText !== "") bits.push(windowText)
+    if (data && data.tokS5m !== null && data.tokS5m !== undefined
+        && data.tokS !== null && data.tokS !== undefined)
+      bits.push("5m " + Format.formatRate(Number(data.tokS5m)))
+    return bits.join("  ·  ")
+  }
+  function inferenceTtftValue(data) {
+    var ttft = data && data.ttft ? data.ttft : ({})
+    if (Number(ttft.count || 0) <= 0
+        || ttft.p50Seconds === null || ttft.p50Seconds === undefined) return "—"
+    return Format.formatSeconds(Number(ttft.p50Seconds)) + " / "
+      + Format.formatSeconds(Number(ttft.p95Seconds))
+  }
+  function inferenceTtftSub(data) {
+    var ttft = data && data.ttft ? data.ttft : ({})
+    if (Number(ttft.count || 0) <= 0) return "no streams yet"
+    if (ttft.rolling === true && Number(ttft.windowSeconds || 0) > 0)
+      return "rolling " + Math.round(Number(ttft.windowSeconds)) + "s  ·  " + Number(ttft.count) + " samples"
+    return "lifetime  ·  " + Number(ttft.count) + " samples"
+  }
+  function inferencePrefillValue(data) {
+    if (!data) return "—"
+    var value = null
+    if (data.prefillTokS !== null && data.prefillTokS !== undefined) value = Number(data.prefillTokS)
+    else if (data.prefillTokS5m !== null && data.prefillTokS5m !== undefined) value = Number(data.prefillTokS5m)
+    if (value === null || !isFinite(value)) return "—"
+    if (value >= 1000) return (value / 1000).toFixed(value >= 10000 ? 0 : 1) + "k"
+    return Format.formatRate(value)
+  }
+  function inferenceActive(data) {
+    return data && data.active ? data.active : ({})
+  }
+  function inferenceActiveText(data) {
+    return String(Number(root.inferenceActive(data).requests || 0))
+  }
+  function inferenceActiveSub(data) {
+    var waiting = Number(root.inferenceActive(data).waiting || 0)
+    return waiting > 0 ? waiting + " waiting" : "queue clear"
+  }
+  function inferenceTokensFooter(data) {
+    var tokens = data && data.tokens ? data.tokens : ({})
+    var bits = [
+      Format.formatTokens(Number(tokens.input || 0)) + " in",
+      Format.formatTokens(Number(tokens.output || 0)) + " out",
+      Number(tokens.requests || 0) + " req"
+    ]
+    var sessions = data && Array.isArray(data.sessions) ? data.sessions : []
+    var errors = 0
+    for (var i = 0; i < sessions.length; i++) errors += Number(sessions[i].errors || 0)
+    if (errors > 0) bits.push(errors + " err")
+    return bits.join("  ·  ")
+  }
+  readonly property string inferenceLoadSummary: {
+    var data = root.inferenceLoadData
+    if (!data) return ""
+    if (data.ok !== true) {
+      var err = String(data.error || "metrics unavailable")
+      return "unavailable" + (err !== "" ? "  ·  " + err : "")
+    }
+    var bits = []
+    var rate = root.inferenceRate(data)
+    if (rate !== null) {
+      var suffix = (data.tokS === null || data.tokS === undefined) ? " avg" : ""
+      bits.push(Format.formatRate(rate) + " tok/s" + suffix)
+    }
+    var ttft = data.ttft || ({})
+    if (Number(ttft.count || 0) > 0
+        && ttft.p50Seconds !== null && ttft.p50Seconds !== undefined)
+      bits.push("TTFT " + Format.formatSeconds(Number(ttft.p50Seconds))
+        + "/" + Format.formatSeconds(Number(ttft.p95Seconds)))
+    var active = root.inferenceActive(data)
+    bits.push(Number(active.requests || 0) + " active")
+    if (Number(active.waiting || 0) > 0) bits.push(Number(active.waiting) + " wait")
     return bits.join("  ·  ")
   }
 
@@ -1188,6 +1310,176 @@ Panel {
               onSwitchRequested: if (root.fleet && aiRow.switchTo)
                 root.fleet.aiSwitch(modelData, aiRow.switchTo)
             }
+          }
+        }
+
+        // ---- Inference load: live tok/s, TTFT, per-session breakdown --------
+        PanelSeparator {
+          visible: root.inferenceLoadVisible
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.inferenceLoadVisible
+          width: parent.width
+          label: "Inference load"
+          summaryText: root.inferenceLoadSummary
+          expanded: root.inferenceLoadExpanded
+          alarming: root.inferenceLoadError
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.inferenceLoadExpanded = !root.inferenceLoadExpanded
+        }
+
+        Column {
+          id: inferenceLoadColumn
+          visible: root.inferenceLoadVisible && root.inferenceLoadExpanded
+          width: parent.width
+          spacing: Style.spacing.md
+
+          Text {
+            visible: root.inferenceLoadError
+            width: parent.width
+            leftPadding: Style.space(10)
+            rightPadding: Style.space(10)
+            text: root.inferenceLoadData
+              ? String(root.inferenceLoadData.error || "router metrics unavailable")
+              : ""
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+          }
+
+          BorderSurface {
+            visible: !root.inferenceLoadError
+            width: parent.width
+            implicitHeight: hudColumn.implicitHeight + Style.spacing.lg * 2
+            radius: Style.cornerRadius + Style.space(4)
+            color: root.alpha(root.foreground, 0.032)
+            borderSpec: Border.none()
+
+            Column {
+              id: hudColumn
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(10)
+              anchors.rightMargin: Style.space(10)
+              spacing: Style.space(8)
+
+              Row {
+                id: hudRow
+                width: parent.width
+                spacing: 0
+                readonly property real cellWidth: Math.max(0, Math.floor((width - 3) / 4))
+
+                StatCell {
+                  width: hudRow.cellWidth
+                  label: "Decode tok/s"
+                  value: root.inferenceRateText(root.inferenceLoadData)
+                  sub: root.inferenceDecodeSub(root.inferenceLoadData)
+                  foreground: root.foreground
+                  valueColor: root.accent
+                  fontFamily: root.fontFamily
+                }
+
+                Rectangle {
+                  width: 1
+                  height: Style.space(26)
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.alpha(root.foreground, 0.07)
+                }
+
+                StatCell {
+                  width: hudRow.cellWidth
+                  label: "TTFT p50 / p95"
+                  value: root.inferenceTtftValue(root.inferenceLoadData)
+                  sub: root.inferenceTtftSub(root.inferenceLoadData)
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                Rectangle {
+                  width: 1
+                  height: Style.space(26)
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.alpha(root.foreground, 0.07)
+                }
+
+                StatCell {
+                  width: hudRow.cellWidth
+                  label: "Prefill tok/s"
+                  value: root.inferencePrefillValue(root.inferenceLoadData)
+                  sub: "prompt"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                Rectangle {
+                  width: 1
+                  height: Style.space(26)
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.alpha(root.foreground, 0.07)
+                }
+
+                StatCell {
+                  width: hudRow.cellWidth
+                  label: "In flight"
+                  value: root.inferenceActiveText(root.inferenceLoadData)
+                  sub: root.inferenceActiveSub(root.inferenceLoadData)
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+              }
+
+              Text {
+                width: parent.width
+                text: root.inferenceTokensFooter(root.inferenceLoadData)
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+              }
+            }
+          }
+
+          SectionLabel {
+            visible: !root.inferenceLoadError
+            width: parent.width
+            text: "By session"
+            rightText: "TTFT p50 / p95 · window"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Repeater {
+            model: root.inferenceLoadError ? [] : root.inferenceSessions
+
+            InferenceSessionRow {
+              required property var modelData
+
+              width: inferenceLoadColumn.width
+              session: modelData
+              foreground: root.foreground
+              urgent: root.urgent
+              fontFamily: root.fontFamily
+            }
+          }
+
+          Text {
+            visible: !root.inferenceLoadError && root.inferenceSessions.length === 0
+            width: parent.width
+            leftPadding: Style.space(10)
+            rightPadding: Style.space(10)
+            text: "No sessions yet"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            textFormat: Text.PlainText
           }
         }
 

@@ -275,6 +275,7 @@ def _tool_ai_fleet_status(loaded, *_):
         "sourceNamespaces": [str(n) for n in (section.get("sourceNamespaces") or [])
                              if str(n).strip()],
         "modelDirs": [str(d) for d in (section.get("modelDirs") or []) if str(d).strip()],
+        "cacheDir": str((loaded.get("paths") or {}).get("cache_dir") or "").strip(),
         "hosts": hosts,
     })
 

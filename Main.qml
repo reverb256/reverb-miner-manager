@@ -695,6 +695,15 @@ Item {
   readonly property var aiRouter: aiFleet.router || ({})
   readonly property var aiLanes: aiFleet.lanes || []
   readonly property var aiMetrics: aiRouter.metrics || ({})
+  readonly property var aiInference: {
+    var inf = aiFleet ? aiFleet.inference : null
+    return inf && typeof inf === "object" ? inf : ({})
+  }
+  readonly property var aiInferenceSessions: {
+    var inf = root.aiInference
+    return inf && Array.isArray(inf.sessions) ? inf.sessions : []
+  }
+  readonly property bool aiInferenceOk: root.aiInference.ok === true
   readonly property var aiOrigins: {
     var origins = aiFleet.origins || ({})
     return Array.isArray(origins.entries) ? origins.entries : []

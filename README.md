@@ -113,6 +113,22 @@ metadata is emitted to QML and MCP, never user content or the bearer token.
 When no token is configured, `/metrics` and `/inspect` are skipped and the panel
 reports the origins as unavailable rather than sending repeated 401 requests.
 
+### Inference load telemetry
+
+When `ai_fleet.routerTokenFile` points at the operator token, `ai-fleet.py`
+also reads the gateway's Prometheus counters and adds a live `inference`
+section: rolling decode and prefill tok/s (now and 5-minute), TTFT p50/p95
+from the TTFT histogram, in-flight and admission-wait counts, token totals,
+and one row per gateway client (`client` label) with its tok/s, TTFT and
+tokens. Rates come from a small local snapshot history at
+`~/.cache/reverb-miner-manager/ai-fleet-history.json` (override with
+`$AI_FLEET_HISTORY_FILE`; `paths.cache_dir` moves the directory), so no
+separate metrics backend is required. Until the history has two samples the
+HUD falls back to the lifetime output/stream average and the lifetime TTFT
+histogram instead of showing a stale number. The panel's **Inference load**
+section, the desktop card HUD strip, and the bar tooltip and bar text surface
+these figures.
+
 ### Pause modes
 
 For broker-managed k3s miners, pause defaults to HOLD: pause the miner and keep

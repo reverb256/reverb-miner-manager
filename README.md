@@ -17,8 +17,9 @@ existing installs and pins keep working.
 - **Config tooling**: `reverb-miner-config` and `config.example.json`.
 - **MCP**: `reverb-miner-mcp` (Python stdio + optional HTTP JSON-RPC server) and
   `mcp.example.json` for MCP clients. AI fleet state is exposed read-only as
-  `ai_fleet_status` (router health, per-lane concurrency, in-flight seats,
-  and recent/in-flight inference request origins).
+  `ai_fleet_status` (router health, VictoriaMetrics 5m gateway stats, true
+  lane availability/activity for inference and peakminer lanes, in-flight
+  seats, and recent/in-flight inference request origins).
 - **Windows manager**: `windows/ReverbMinerManager/` (WPF, .NET 10, win-x64).
 
 ## Quick start
@@ -67,9 +68,9 @@ Top-level config sections:
 | `fleet` | Hosts, SSH/IP/local flags, miners (port, unit, label, power limit, baseline alert band, optional `k8s.ns`/`k8s.deploy`, optional `pauseMode`) |
 | `gpu` | GPU host probes, CPU power flag, model/workload definitions, optional `cpuPower` |
 | `ai_workloads` | Managed deployments, namespace, host/GPU labels, optional probe and `switchGroup` |
-| `ai_fleet` | Router URLs, optional `clientTokenFile` for authenticated `/v1/models`, optional `routerTokenFile` (operator) for `/metrics` + `/inspect`, AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
+| `ai_fleet` | Router URLs, optional `clientTokenFile` for authenticated `/v1/models`, optional `routerTokenFile` (operator) for `/metrics` + `/inspect` + `/roster`, AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
 | `k8s` | Namespaces, kubeconfig, endpoints file, optional Secret lookup, broker URL/namespace/service/port/actor/prefix |
-| `telemetry` | Optional VictoriaMetrics/telemetry query URL, freshness window, metric names, TLS verify |
+| `telemetry` | Optional VictoriaMetrics/telemetry query URL (also feeds the gateway 5m stats), freshness window, metric names, TLS verify |
 | `paths` | Optional cache directory and audit log path |
 | `revenue` | Pool, CoinGecko, and network-info URLs plus coin ids/reward parameters |
 | `defaults` | Shared probe defaults: `gpuApiPath`, `probeHost`, `probeScheme` |
@@ -128,6 +129,29 @@ HUD falls back to the lifetime output/stream average and the lifetime TTFT
 histogram instead of showing a stale number. The panel's **Inference load**
 section, the desktop card HUD strip, and the bar tooltip and bar text surface
 these figures.
+
+### Gateway VM telemetry and lanes
+
+When `telemetry.query_url` points at VictoriaMetrics, `ai-fleet.py` also runs
+read-only 5m queries over the gateway's `fleet_llm_router_*` series: decode
+and prefill tok/s, TTFT p50/p95, request rate, active/waiting requests, and
+per-upstream health/rates/errors. The collector emits a `vm` object
+(`ok`, `stale`, `observedAt`, aggregate and per-lane stats); when the URL is
+unset or unreachable it degrades to `ok: false` and the desktop card falls back
+to the local rolling inference snapshot instead of showing stale numbers.
+
+Lanes are normalized to one shape (`kind`, `available`, `state`, `activity`)
+assembled from `/healthz` chains, `/roster`, `/v1/models`, `/metrics` and
+`/inspect`; VM samples are merged in afterwards. Configured lanes that fail
+health stay visible as `down` instead of disappearing with `/v1/models`,
+unknown upstreams seen in metrics or inspect become rows at runtime, and
+`Model.js` adds `peakminer` GPU lanes from the miner poll with true activity:
+`mining`, `AI using GPU` (online, zero hashrate while the broker reports
+activity paused or a resident AI workload is active), `idle`, `paused`, `held`
+or `offline`. `Model.laneRows()` also accepts extra lane rows in the same shape,
+so a new lane kind needs no view change. The desktop card gateway strip (VM
+stats plus lane chips), the panel's **Lanes** section and the bar tooltip
+surface both kinds.
 
 ### Pause modes
 

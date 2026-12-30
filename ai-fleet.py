@@ -9,6 +9,12 @@ One JSON object on stdout, nothing else. Sources, in order of importance:
   inference live decode/prefill tok/s, TTFT percentiles, queue and per-client
             totals derived from the gateway counters with a small rolling
             history file so rates work without a separate metrics backend
+  vm        VictoriaMetrics (telemetry.query_url) 5m gateway rates, TTFT,
+            request/error rates and per-upstream samples; optional, degrades
+            to ok:false when no query_url is configured
+  lanes     normalized inference-lane rows (kind/available/state/activity)
+            assembled from health chains, /roster, /v1/models, /metrics,
+            /inspect and VM series; unknown upstreams become rows at runtime
   k8s       the AI namespaces' pods and deployments, plus the IP-to-origin
             index (pod, node, configured host) for recent inference requests
   gpus      nvidia-smi, locally and over ssh for the rest of the fleet
@@ -28,12 +34,15 @@ Overrides, all optional:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import ssl
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -57,6 +66,11 @@ SMOOTH_MAX_BASELINE_AGE = 900
 TTFT_WINDOW_SECONDS = 300
 TTFT_MIN_BASELINE_AGE = 20
 TTFT_MAX_BASELINE_AGE = 900
+
+# VictoriaMetrics gateway telemetry (uses the configured telemetry.query_url).
+VM_WINDOW_SECONDS = 300
+VM_WINDOW_LABEL = "5m"
+VM_QUERY_TIMEOUT = 4.0
 
 # No private defaults: every value comes from the config file. An absent
 # section means an empty list, and each collector degrades on its own.
@@ -93,6 +107,7 @@ def _config():
         return {}, path, f"config unreadable: {exc}"
 
     section = data.get("ai_fleet") if isinstance(data.get("ai_fleet"), dict) else {}
+    telemetry = data.get("telemetry") if isinstance(data.get("telemetry"), dict) else {}
     hosts = {}
     for name, spec in (data.get("fleet") or {}).items():
         if isinstance(spec, dict):
@@ -107,6 +122,11 @@ def _config():
         "clientTokenFile": str(section.get("clientTokenFile") or "").strip(),
         "sourceNamespaces": [str(n) for n in (section.get("sourceNamespaces") or []) if str(n).strip()],
         "cacheDir": str((data.get("paths") or {}).get("cache_dir") or "").strip(),
+        "telemetry": {
+            "queryUrl": str(telemetry.get("query_url") or "").strip(),
+            "freshSeconds": float(telemetry.get("fresh_seconds") or 0),
+            "verifyTls": bool(telemetry.get("verify_tls")),
+        },
         "hosts": hosts,
     }, path, ""
 
@@ -214,6 +234,7 @@ def summarize_metrics(metrics):
         "admissionWaiting": 0,
         "requestsTotal": 0,
         "byUpstream": {},
+        "byUpstreamErrors": {},
         "byEndpoint": {},
         "byStatus": {},
         "upstreamHealthy": {},
@@ -241,10 +262,17 @@ def summarize_metrics(metrics):
         upstream = labels.get("upstream") or "-"
         endpoint = labels.get("endpoint") or "-"
         status = labels.get("status") or "-"
-        summary["requestsTotal"] += int(value)
-        summary["byUpstream"][upstream] = summary["byUpstream"].get(upstream, 0) + int(value)
-        summary["byEndpoint"][endpoint] = summary["byEndpoint"].get(endpoint, 0) + int(value)
-        summary["byStatus"][status] = summary["byStatus"].get(status, 0) + int(value)
+        count = int(value)
+        summary["requestsTotal"] += count
+        summary["byUpstream"][upstream] = summary["byUpstream"].get(upstream, 0) + count
+        summary["byEndpoint"][endpoint] = summary["byEndpoint"].get(endpoint, 0) + count
+        summary["byStatus"][status] = summary["byStatus"].get(status, 0) + count
+        try:
+            if status not in ("", "-") and int(status) >= 400:
+                summary["byUpstreamErrors"][upstream] = (
+                    summary["byUpstreamErrors"].get(upstream, 0) + count)
+        except ValueError:
+            pass
 
     for labels, value in metrics.get("fleet_llm_router_upstream_healthy", []):
         name = labels.get("upstream") or "-"
@@ -848,6 +876,69 @@ def sanitize_inspection_entry(entry):
     }
 
 
+def _roster_view(payload):
+    """Reduce /roster to chain + lane availability facts (no URLs secrets)."""
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "roster is not an object", "chains": {}, "lanes": []}
+    chains = {}
+    for tier in ("qwen4", "local", "realtime", "deepseek"):
+        item = payload.get(tier)
+        if not isinstance(item, dict):
+            continue
+        entries = []
+        for entry in item.get("chain") or []:
+            if not isinstance(entry, dict) or not entry.get("name"):
+                continue
+            healthy = entry.get("healthy")
+            entries.append({
+                "name": str(entry.get("name")),
+                "healthy": bool(healthy) if healthy is not None else None,
+                "url": str(entry.get("url") or ""),
+                "model": str(entry.get("model") or ""),
+            })
+        aliases = [str(a) for a in (item.get("aliases") or []) if str(a).strip()]
+        if entries or aliases:
+            chains[tier] = {"aliases": aliases, "chain": entries}
+    lanes = []
+    for entry in payload.get("lanes") or []:
+        if not isinstance(entry, dict) or not entry.get("name"):
+            continue
+        healthy = entry.get("healthy")
+        lanes.append({
+            "name": str(entry.get("name")),
+            "healthy": bool(healthy) if healthy is not None else None,
+            "url": str(entry.get("url") or ""),
+            "node": str(entry.get("node") or ""),
+            "tier": entry.get("tier"),
+            "source": str(entry.get("source") or ""),
+            "routable": bool(entry.get("routable")) if "routable" in entry else True,
+        })
+    return {"ok": True, "error": "", "chains": chains, "lanes": lanes}
+
+
+def health_chains(health):
+    """Configured lane chains exposed by /healthz (no auth needed)."""
+    chains = {}
+    if not isinstance(health, dict):
+        return chains
+    for tier in ("qwen4", "local", "realtime", "deepseek", "upstreams"):
+        item = health.get(tier)
+        entries = []
+        if isinstance(item, list):
+            for entry in item:
+                if isinstance(entry, dict) and entry.get("name"):
+                    healthy = entry.get("healthy")
+                    entries.append({
+                        "name": str(entry.get("name")),
+                        "healthy": bool(healthy) if healthy is not None else None,
+                        "url": str(entry.get("url") or ""),
+                        "model": str(entry.get("model") or ""),
+                    })
+        if entries:
+            chains[tier] = {"aliases": [], "chain": entries}
+    return chains
+
+
 def collect_router(urls, token="", client_token=""):
     tried = []
     for base in urls:
@@ -855,7 +946,8 @@ def collect_router(urls, token="", client_token=""):
         result = {"url": base, "ok": False, "error": "", "health": None,
                   "models": [], "metrics": {}, "inspect": {
                       "ok": False, "count": 0, "activeCount": 0, "error": "",
-                      "entries": [], "active": []}}
+                      "entries": [], "active": []},
+                  "roster": {"ok": False, "error": "", "chains": {}, "lanes": []}}
         try:
             result["health"] = _get_json(base + "/healthz")
             result["ok"] = True
@@ -918,78 +1010,236 @@ def collect_router(urls, token="", client_token=""):
                 "entries": [],
                 "active": [],
             }
+        roster = {"ok": False, "error": "", "chains": {}, "lanes": []}
+        if token:
+            try:
+                roster = _roster_view(_get_json(base + "/roster", token=token))
+            except Exception as exc:
+                roster = {"ok": False, "error": str(exc), "chains": {}, "lanes": []}
+        else:
+            roster["error"] = "no router token configured; /roster skipped"
+        result["roster"] = roster
         return result
-    return {"url": urls[0] if urls else "", "ok": False,
-            "error": "; ".join(tried) or "no router url configured",
+    error_text = "; ".join(tried) or "no router url configured"
+    return {"url": urls[0] if urls else "", "ok": False, "error": error_text,
             "health": None, "models": [], "metrics": {},
             "inspect": {"ok": False, "count": 0, "activeCount": 0,
-                        "error": "; ".join(tried) or "no router url configured",
-                        "entries": [], "active": []}}
+                        "error": error_text, "entries": [], "active": []},
+            "roster": {"ok": False, "error": error_text, "chains": {}, "lanes": []}}
+
+
+def _blank_activity():
+    return {
+        "inFlight": 0,
+        "active": False,
+        "reqPerMin": None,
+        "tokS": None,
+        "prefillTokS": None,
+        "errPerMin": None,
+        "lastStatus": None,
+        "lastRequestAt": None,
+    }
+
+
+def _new_lane(name):
+    return {
+        "id": str(name),
+        "name": str(name),
+        "kind": "inference",
+        "label": str(name),
+        "host": "",
+        "healthy": None,
+        "available": None,
+        "routable": None,
+        "state": "unknown",
+        "source": "gateway",
+        "tier": "",
+        "url": "",
+        "models": [],
+        "aliases": [],
+        "chain": [],
+        "context": 0,
+        "output": 0,
+        "concurrency": 0,
+        "capabilities": [],
+        "vision": False,
+        "tools": False,
+        "prefillTokS": None,
+        "decodeTokS": None,
+        "minerCost": None,
+        "requests": 0,
+        "errors": 0,
+        "decisions": 0,
+        "activity": _blank_activity(),
+    }
+
+
+def _lane_health(lane, value):
+    """Record health: any known-down probe wins; missing stays None (unknown)."""
+    if value is None:
+        return
+    if lane.get("healthy") is None:
+        lane["healthy"] = bool(value)
+    elif value is False:
+        lane["healthy"] = False
+
+
+def finalize_lanes(lanes):
+    """Derive available/state from health + live activity in one place."""
+    for lane in lanes:
+        act = lane.get("activity")
+        if not isinstance(act, dict):
+            act = _blank_activity()
+            lane["activity"] = act
+        in_flight = int(act.get("inFlight") or 0)
+        tok_s = act.get("tokS")
+        req_min = act.get("reqPerMin")
+        active = (
+            in_flight > 0
+            or (isinstance(tok_s, (int, float)) and tok_s > 0)
+            or (isinstance(req_min, (int, float)) and req_min > 0)
+        )
+        act["active"] = bool(active)
+        if lane.get("routable") is False:
+            lane["available"] = False
+            if lane.get("healthy") is None:
+                lane["healthy"] = False
+        elif lane.get("healthy") is not None:
+            lane["available"] = bool(lane["healthy"])
+        else:
+            lane["available"] = None
+        if lane["available"] is False:
+            lane["state"] = "down"
+        elif lane["available"] is True:
+            lane["state"] = "active" if active else "idle"
+        else:
+            lane["state"] = "active" if active else "unknown"
+    return lanes
 
 
 def lanes_from(router):
-    """One row per model-serving router lane.
+    """One normalized row per inference lane.
 
-    The advertised model list mixes three kinds of entry: lane aliases
-    (`qwen4`, `qwen4-auto`), per-lane ids (`qwen4-zephyr`), and the raw
-    backend model id that duplicates a lane. Keying on the upstream collapses
-    them, so a lane never appears twice and an alias never reads as unhealthy.
-
-    Only upstreams named by a model entry are serving lanes. Discovery-only
-    upstreams (the dynamic miner pool) are reported by discovery_from() and
-    must not count as down lanes when idle.
+    Availability comes from configured chains (/healthz, /roster), /metrics
+    health and VM samples, so an unhealthy configured lane stays visible as
+    down instead of disappearing with /v1/models. Activity comes from in-flight
+    /inspect entries, recent request metadata and (later) VM rates. Unknown
+    upstreams seen in metrics or /inspect are added as rows, so new lanes
+    appear without code changes.
     """
     metrics = router.get("metrics") if isinstance(router.get("metrics"), dict) else {}
-    healthy = metrics.get("upstreamHealthy") or {}
+    healthy_metric = metrics.get("upstreamHealthy") or {}
     by_upstream = metrics.get("byUpstream") or {}
+    errors_by_upstream = metrics.get("byUpstreamErrors") or {}
     decisions = metrics.get("routingDecisions") or {}
+    inspect = router.get("inspect") if isinstance(router.get("inspect"), dict) else {}
+    active_entries = inspect.get("active") if isinstance(inspect.get("active"), list) else []
+    recent_entries = inspect.get("entries") if isinstance(inspect.get("entries"), list) else []
+    roster = router.get("roster") if isinstance(router.get("roster"), dict) else {}
 
     lanes = {}
+    serving = set()
+    discovery_names = set()
 
     def lane_for(name):
-        return lanes.setdefault(name, {
-            "name": name,
-            "healthy": healthy.get(name),
-            "requests": by_upstream.get(name, 0),
-            "decisions": sum(value for key, value in decisions.items()
-                             if key.endswith("-> " + name)),
-            "models": [],
-            "chain": [],
-            "context": 0,
-            "output": 0,
-            "concurrency": 0,
-            "capabilities": [],
-            "vision": False,
-            "tools": False,
-            "prefillTokS": None,
-            "decodeTokS": None,
-            "minerCost": None,
-        })
+        name = str(name)
+        if name not in lanes:
+            lanes[name] = _new_lane(name)
+        return lanes[name]
+
+    def apply_chains(group):
+        if not isinstance(group, dict):
+            return
+        for tier, info in group.items():
+            if not isinstance(info, dict):
+                continue
+            aliases = [str(a) for a in (info.get("aliases") or []) if str(a).strip()]
+            entries = info.get("chain") or []
+            names = []
+            for entry in entries:
+                if not isinstance(entry, dict) or not entry.get("name"):
+                    continue
+                name = str(entry["name"])
+                row = lane_for(name)
+                serving.add(name)
+                _lane_health(row, entry.get("healthy"))
+                if entry.get("url") and not row["url"]:
+                    row["url"] = str(entry.get("url"))
+                model = str(entry.get("model") or "")
+                if model and model not in row["models"]:
+                    row["models"].append(model)
+                if tier and not row["tier"]:
+                    row["tier"] = str(tier)
+                if row["source"] == "gateway":
+                    row["source"] = "chain"
+                if name not in names:
+                    names.append(name)
+            for name in names:
+                row = lanes.get(name)
+                if row is None:
+                    continue
+                for other in names:
+                    if other != name and other not in row["chain"]:
+                        row["chain"].append(other)
+                for alias in aliases:
+                    if alias not in row["aliases"]:
+                        row["aliases"].append(alias)
+
+    apply_chains(health_chains(router.get("health")))
+    apply_chains(roster.get("chains"))
+
+    for entry in roster.get("lanes") or []:
+        if not isinstance(entry, dict) or not entry.get("name"):
+            continue
+        name = str(entry["name"])
+        source = str(entry.get("source") or "")
+        if source == "discovery" and name not in serving:
+            discovery_names.add(name)
+            continue
+        row = lane_for(name)
+        serving.add(name)
+        _lane_health(row, entry.get("healthy"))
+        if "routable" in entry and entry.get("routable") is not None:
+            row["routable"] = bool(entry.get("routable"))
+        if entry.get("url") and not row["url"]:
+            row["url"] = str(entry.get("url"))
+        if entry.get("tier") not in (None, ""):
+            row["tier"] = str(entry.get("tier"))
+        if source and row["source"] == "gateway":
+            row["source"] = source
 
     for entry in router.get("models") or []:
         if not isinstance(entry, dict):
             continue
         meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
-        model_id = entry.get("id") or ""
-        upstream = meta.get("upstream") or ""
-        lane = meta.get("lane") or ""
-        chain = meta.get("qwen4_chain") or []
+        model_id = str(entry.get("id") or "")
+        upstream = str(meta.get("upstream") or "")
+        lane = str(meta.get("lane") or "")
+        chain = [str(name) for name in (meta.get("qwen4_chain") or []) if str(name or "").strip()]
+        if not lane and not upstream:
+            for chain_name in chain:
+                row = lane_for(chain_name)
+                serving.add(chain_name)
+                if model_id and model_id not in row["aliases"]:
+                    row["aliases"].append(model_id)
+            continue
         key = lane or upstream
-        if not key:
-            continue  # bare alias with no upstream: nothing to report
         row = lane_for(key)
-        row["models"].append(model_id)
+        serving.add(key)
+        if model_id and model_id not in row["models"]:
+            row["models"].append(model_id)
         if chain and not row["chain"]:
             row["chain"] = chain
         for field, target in (("context", "context"), ("output", "output"),
                               ("concurrency", "concurrency")):
-            value = meta.get(field) or entry.get("context_length" if field == "context" else
-                                              "max_output_tokens" if field == "output" else 0)
+            value = meta.get(field) or entry.get(
+                "context_length" if field == "context" else
+                "max_output_tokens" if field == "output" else 0)
             if value and not row[target]:
                 row[target] = value
         caps = meta.get("capabilities") or []
         if caps and not row["capabilities"]:
-            row["capabilities"] = caps
+            row["capabilities"] = [str(c) for c in caps]
             row["vision"] = bool(meta.get("vision"))
             row["tools"] = bool(meta.get("tools"))
         for source, target in (("prefillTokS", "prefillTokS"),
@@ -998,31 +1248,345 @@ def lanes_from(router):
             if meta.get(source) is not None and row[target] is None:
                 row[target] = meta.get(source)
 
-    return sorted(lanes.values(), key=lambda row: row["name"])
+    for name, healthy in healthy_metric.items():
+        name = str(name or "")
+        if not name or name == "-":
+            continue
+        row = lane_for(name)
+        if row["source"] == "gateway":
+            row["source"] = "metrics"
+        _lane_health(row, bool(healthy))
+    for name in by_upstream:
+        name = str(name or "")
+        if name and name != "-" and name not in lanes:
+            row = lane_for(name)
+            row["source"] = "metrics"
+    for key in decisions:
+        key = str(key or "")
+        upstream = key.rsplit("-> ", 1)[-1] if "-> " in key else ""
+        if upstream and upstream != "-" and upstream not in lanes:
+            row = lane_for(upstream)
+            row["source"] = "routing"
+
+    for entry in active_entries:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("upstream") or "").strip()
+        if not name or name == "-":
+            continue
+        row = lane_for(name)
+        if row["source"] == "gateway":
+            row["source"] = "inspect"
+        row["activity"]["inFlight"] += 1
+
+    for entry in recent_entries:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("upstream") or "").strip()
+        if not name or name == "-":
+            continue
+        row = lane_for(name)
+        if row["source"] == "gateway":
+            row["source"] = "inspect"
+        stamp = _number_or_none(entry.get("epochMs"))
+        if stamp is not None:
+            stamp = int(stamp)
+            if row["activity"]["lastRequestAt"] is None or stamp > row["activity"]["lastRequestAt"]:
+                row["activity"]["lastRequestAt"] = stamp
+        status = _number_or_none(entry.get("status"))
+        if status is not None:
+            row["activity"]["lastStatus"] = int(status)
+
+    for name, row in lanes.items():
+        row["requests"] = int(by_upstream.get(name, 0))
+        row["errors"] = int(errors_by_upstream.get(name, 0))
+        row["decisions"] = sum(value for key, value in decisions.items()
+                               if str(key).endswith("-> " + name))
+
+    rows = [lanes[name] for name in sorted(lanes)
+            if name not in discovery_names]
+    return finalize_lanes(rows)
 
 
 def discovery_from(router, lanes):
-    """Discovery-only upstreams tracked by the router health gauge.
+    """Discovery-only upstreams (the dynamic miner pool).
 
-    They carry no model metadata in /v1/models: they are the dynamic miner
-    pool. Offline discovery cards are normal, so these rows are informational
-    only and never drive lane alerts.
+    They carry no model metadata in /v1/models and are informational only;
+    they never drive lane alerts. The same normalized fields are attached so
+    the UI can render them without special cases.
     """
     metrics = router.get("metrics") if isinstance(router.get("metrics"), dict) else {}
     healthy = metrics.get("upstreamHealthy") or {}
     by_upstream = metrics.get("byUpstream") or {}
     decisions = metrics.get("routingDecisions") or {}
     known = {row["name"] for row in lanes}
+    roster = router.get("roster") if isinstance(router.get("roster"), dict) else {}
+    roster_by_name = {}
+    for entry in roster.get("lanes") or []:
+        if isinstance(entry, dict) and entry.get("name"):
+            roster_by_name[str(entry["name"])] = entry
+    names = set(str(name) for name in healthy if str(name or "") not in ("", "-"))
+    for name, entry in roster_by_name.items():
+        if str(entry.get("source") or "") == "discovery":
+            names.add(name)
     rows = []
-    for name in sorted(set(healthy) - known):
-        rows.append({
-            "name": name,
-            "healthy": healthy.get(name),
-            "requests": by_upstream.get(name, 0),
-            "decisions": sum(value for key, value in decisions.items()
-                             if key.endswith("-> " + name)),
-        })
-    return rows
+    for name in sorted(names - known):
+        entry = roster_by_name.get(name) or {}
+        row = _new_lane(name)
+        row["source"] = "discovery"
+        health = entry.get("healthy") if isinstance(entry, dict) else None
+        if health is None:
+            health = healthy.get(name)
+        _lane_health(row, health)
+        if isinstance(entry, dict):
+            if entry.get("routable") is not None:
+                row["routable"] = bool(entry.get("routable"))
+            if entry.get("url"):
+                row["url"] = str(entry.get("url"))
+        row["requests"] = int(by_upstream.get(name, 0))
+        row["decisions"] = sum(value for key, value in decisions.items()
+                               if str(key).endswith("-> " + name))
+        rows.append(row)
+    return finalize_lanes(rows)
+
+
+# VictoriaMetrics gateway stats. One place lists the PromQL; collectors and
+# tests share VM_QUERIES. Every query is read-only and bounded by a timeout.
+VM_QUERIES = {
+    "decode": "sum(rate(fleet_llm_router_generated_tokens_total[5m]))",
+    "prefill": 'sum(rate(fleet_llm_router_tokens_total{direction="input"}[5m]))',
+    "ttft_p50": ("histogram_quantile(0.5, sum by (le) "
+                 "(rate(fleet_llm_router_time_to_first_token_seconds_bucket[5m])))"),
+    "ttft_p95": ("histogram_quantile(0.95, sum by (le) "
+                 "(rate(fleet_llm_router_time_to_first_token_seconds_bucket[5m])))"),
+    "req_rate": "sum(rate(fleet_llm_router_requests_total[5m]))",
+    "active": "sum(fleet_llm_router_active_requests)",
+    "waiting": "sum(fleet_llm_router_admission_waiting)",
+    "lane_health": "max by (upstream) (fleet_llm_router_upstream_healthy)",
+    "lane_decode": "sum by (upstream) (rate(fleet_llm_router_generated_tokens_total[5m]))",
+    "lane_prefill": ('sum by (upstream) '
+                     '(rate(fleet_llm_router_tokens_total{direction="input"}[5m]))'),
+    "lane_req": "sum by (upstream) (rate(fleet_llm_router_requests_total[5m]))",
+    "lane_err": ('sum by (upstream) '
+                 '(rate(fleet_llm_router_requests_total{status=~"[45].."}[5m]))'),
+}
+
+
+def _vm_query(query_url, query, verify_tls=False, timeout=VM_QUERY_TIMEOUT):
+    separator = "&" if "?" in query_url else "?"
+    url = query_url + separator + urllib.parse.urlencode({"query": query})
+    context = None if verify_tls else ssl._create_unverified_context()
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+        payload = json.loads(response.read(1024 * 1024).decode("utf-8", "replace"))
+    if not isinstance(payload, dict):
+        raise ValueError("telemetry query returned a non-object")
+    if payload.get("status") not in (None, "success"):
+        raise ValueError("telemetry query failed: %s" % (payload.get("error") or "unknown"))
+    return (payload.get("data") or {}).get("result") or []
+
+
+def _vm_scalar(result):
+    value = None
+    stamp = 0.0
+    for series in result or []:
+        try:
+            number = float(series["value"][1])
+            at = float(series["value"][0])
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        if not math.isfinite(number):
+            continue
+        if at >= stamp:
+            value, stamp = number, at
+    return value, stamp
+
+
+def _vm_labeled(result, label="upstream"):
+    values = {}
+    stamps = []
+    for series in result or []:
+        metric = series.get("metric") if isinstance(series.get("metric"), dict) else {}
+        name = str(metric.get(label) or "").strip()
+        if not name or name == "-":
+            continue
+        try:
+            number = float(series["value"][1])
+            at = float(series["value"][0])
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        if not math.isfinite(number):
+            continue
+        values[name] = number
+        if at > 0:
+            stamps.append(at)
+    return values, (max(stamps) if stamps else 0.0)
+
+
+def collect_vm(config):
+    """Read gateway stats and per-lane rates from VictoriaMetrics."""
+    telemetry = (config or {}).get("telemetry")
+    if not isinstance(telemetry, dict):
+        telemetry = {}
+    query_url = str(telemetry.get("queryUrl") or telemetry.get("query_url") or "").strip()
+    try:
+        fresh_seconds = float(telemetry.get("freshSeconds", telemetry.get("fresh_seconds", 0)) or 0)
+    except (TypeError, ValueError):
+        fresh_seconds = 0.0
+    verify = telemetry.get("verifyTls", telemetry.get("verify_tls"))
+    verify = bool(verify) if verify is not None else False
+    result = {
+        "ok": False,
+        "configured": bool(query_url),
+        "error": "",
+        "url": query_url,
+        "windowSeconds": VM_WINDOW_SECONDS,
+        "windowLabel": VM_WINDOW_LABEL,
+        "freshSeconds": fresh_seconds,
+        "stale": False,
+        "observedAt": 0,
+        "decodeTokS": None,
+        "prefillTokS": None,
+        "ttftP50Seconds": None,
+        "ttftP95Seconds": None,
+        "requestsPerMin": None,
+        "activeRequests": None,
+        "waiting": None,
+        "lanes": {},
+        "queryErrors": {},
+    }
+    if not query_url:
+        result["error"] = "telemetry.query_url is not configured"
+        return result
+
+    raw_results = {}
+    errors = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {
+            name: pool.submit(_vm_query, query_url, query, verify)
+            for name, query in VM_QUERIES.items()
+        }
+        for name, future in futures.items():
+            try:
+                raw_results[name] = future.result()
+            except Exception as exc:  # noqa: BLE001 - each query degrades on its own
+                errors[name] = str(exc)
+    if errors:
+        result["queryErrors"] = errors
+    if not raw_results:
+        result["error"] = next(iter(errors.values()), "telemetry query failed")
+        return result
+
+    stamps = []
+    decode, at = _vm_scalar(raw_results.get("decode"))
+    if at > 0:
+        stamps.append(at)
+    prefill, at = _vm_scalar(raw_results.get("prefill"))
+    if at > 0:
+        stamps.append(at)
+    p50, at = _vm_scalar(raw_results.get("ttft_p50"))
+    if at > 0:
+        stamps.append(at)
+    p95, at = _vm_scalar(raw_results.get("ttft_p95"))
+    if at > 0:
+        stamps.append(at)
+    req_rate, at = _vm_scalar(raw_results.get("req_rate"))
+    if at > 0:
+        stamps.append(at)
+    active, at = _vm_scalar(raw_results.get("active"))
+    if at > 0:
+        stamps.append(at)
+    waiting, at = _vm_scalar(raw_results.get("waiting"))
+    if at > 0:
+        stamps.append(at)
+
+    lane_health, at = _vm_labeled(raw_results.get("lane_health"))
+    if at > 0:
+        stamps.append(at)
+    lane_decode, at = _vm_labeled(raw_results.get("lane_decode"))
+    if at > 0:
+        stamps.append(at)
+    lane_prefill, at = _vm_labeled(raw_results.get("lane_prefill"))
+    if at > 0:
+        stamps.append(at)
+    lane_req, at = _vm_labeled(raw_results.get("lane_req"))
+    if at > 0:
+        stamps.append(at)
+    lane_err, at = _vm_labeled(raw_results.get("lane_err"))
+    if at > 0:
+        stamps.append(at)
+
+    if decode is not None:
+        result["decodeTokS"] = round(decode, 3)
+    if prefill is not None:
+        result["prefillTokS"] = round(prefill, 3)
+    if p50 is not None:
+        result["ttftP50Seconds"] = round(p50, 3)
+    if p95 is not None:
+        result["ttftP95Seconds"] = round(p95, 3)
+    if req_rate is not None:
+        result["requestsPerMin"] = round(req_rate * 60.0, 2)
+    if active is not None:
+        result["activeRequests"] = int(round(active))
+    if waiting is not None:
+        result["waiting"] = int(round(waiting))
+
+    lane_names = (set(lane_health) | set(lane_decode) | set(lane_prefill)
+                  | set(lane_req) | set(lane_err))
+    lanes = {}
+    for name in sorted(lane_names):
+        lanes[name] = {
+            "healthy": (bool(lane_health[name] >= 1) if name in lane_health else None),
+            "decodeTokS": round(lane_decode[name], 3) if name in lane_decode else None,
+            "prefillTokS": round(lane_prefill[name], 3) if name in lane_prefill else None,
+            "reqPerMin": round(lane_req[name] * 60.0, 2) if name in lane_req else None,
+            "errPerMin": round(lane_err[name] * 60.0, 2) if name in lane_err else None,
+        }
+    result["lanes"] = lanes
+    if stamps:
+        result["observedAt"] = int(max(stamps) * 1000)
+        age = max(0.0, time.time() - max(stamps))
+        result["stale"] = bool(fresh_seconds > 0 and age > fresh_seconds)
+    result["ok"] = True
+    if errors:
+        result["error"] = "; ".join(sorted(set(errors.values())))[:240]
+    return result
+
+
+def apply_vm_to_lanes(lanes, discovery, vm):
+    """Merge VM rates/health into lanes and derive final availability/state."""
+    vm_lanes = (vm or {}).get("lanes") if isinstance((vm or {}).get("lanes"), dict) else {}
+    existing = {row.get("name") for row in list(lanes) + list(discovery or [])}
+    if (vm or {}).get("ok"):
+        for name in sorted(vm_lanes):
+            if name in existing:
+                continue
+            row = _new_lane(name)
+            row["source"] = "vm"
+            lanes.append(row)
+    for row in list(lanes) + list(discovery or []):
+        stat = vm_lanes.get(row.get("name"))
+        if not isinstance(stat, dict):
+            continue
+        if row.get("healthy") is None and stat.get("healthy") is not None:
+            row["healthy"] = bool(stat["healthy"])
+        act = row.get("activity")
+        if not isinstance(act, dict):
+            act = _blank_activity()
+            row["activity"] = act
+        if stat.get("decodeTokS") is not None:
+            act["tokS"] = stat["decodeTokS"]
+        if stat.get("prefillTokS") is not None:
+            act["prefillTokS"] = stat["prefillTokS"]
+        if stat.get("reqPerMin") is not None:
+            act["reqPerMin"] = stat["reqPerMin"]
+        if stat.get("errPerMin") is not None:
+            act["errPerMin"] = stat["errPerMin"]
+    lanes.sort(key=lambda row: str(row.get("name") or ""))
+    discovery.sort(key=lambda row: str(row.get("name") or ""))
+    finalize_lanes(lanes)
+    finalize_lanes(discovery)
+    return lanes, discovery
 
 
 # --------------------------------------------------------------------------
@@ -1511,6 +2075,9 @@ def collect_ai_fleet(config):
     router = collect_router(router_urls, _router_token(config), _client_token(config))
     raw_metrics = router.pop("_rawMetrics", None) if isinstance(router, dict) else None
     router_lanes = lanes_from(router)
+    discovery_lanes = discovery_from(router, router_lanes)
+    vm = collect_vm(config)
+    apply_vm_to_lanes(router_lanes, discovery_lanes, vm)
     inference = collect_inference(config, router, raw_metrics)
     k8s = collect_k8s(namespaces)
     source_namespaces = config.get("sourceNamespaces") or []
@@ -1528,7 +2095,8 @@ def collect_ai_fleet(config):
         "generatedAt": _now_ms(),
         "router": router,
         "lanes": router_lanes,
-        "discoveryLanes": discovery_from(router, router_lanes),
+        "discoveryLanes": discovery_lanes,
+        "vm": vm,
         "inference": inference,
         "origins": origins,
         "k8s": k8s,

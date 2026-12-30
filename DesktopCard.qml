@@ -492,6 +492,7 @@ Item {
 
             Button {
               text: "Panel"
+              visible: false
               bordered: false
               foreground: Commons.Color.foreground
               accent: root.accent
@@ -834,6 +835,7 @@ Item {
                 + "Click to expand gateway and AI detail"
             }
           }
+
           Column {
             id: summaryColumn
             anchors.left: parent.left
@@ -962,6 +964,7 @@ Item {
 
             Button {
               text: "Open full panel"
+              visible: false
               bordered: false
               foreground: root.foreground
               accent: root.accent

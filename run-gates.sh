@@ -11,7 +11,7 @@ unset OMARCHY_MINERS_HOSTS
 
 echo "== Python syntax =="
 python3 -m py_compile config.py state.py swap.py fleet.py poll.py gpu.py reconcile.py
-for script in reverb-miner-config reverb-miner-mcp reverb-miner-swap prl-revenue xmr-revenue miner-control ai-control; do
+for script in reverb-miner-config reverb-miner-mcp reverb-miner-swap prl-revenue xmr-revenue miner-control ai-control strata-control; do
   python3 -m py_compile "$script"
 done
 

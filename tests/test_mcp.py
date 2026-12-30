@@ -35,7 +35,8 @@ class McpProtocol(unittest.TestCase):
         listing = self.mcp.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         names = [tool["name"] for tool in listing["result"]["tools"]]
         for expected in ("config_summary", "config_get", "fleet_status",
-                         "gpu_status", "reconcile", "miner_control"):
+                         "gpu_status", "reconcile", "miner_control",
+                         "strata_status", "strata_control"):
             self.assertIn(expected, names)
 
     def test_config_tools_are_redacted_and_do_not_need_cluster(self):
@@ -60,6 +61,27 @@ class McpProtocol(unittest.TestCase):
         })
         self.assertTrue(response["result"]["isError"])
         self.assertIn("allow_control", response["result"]["content"][0]["text"])
+
+    def test_strata_control_is_refused_unless_allow_control_is_true(self):
+        response = self.mcp.handle_rpc({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "strata_control", "arguments": {
+                "action": "stop", "host": "winbox"}},
+        })
+        self.assertTrue(response["result"]["isError"])
+        self.assertIn("allow_control", response["result"]["content"][0]["text"])
+
+    def test_strata_status_reports_without_network(self):
+        response = self.mcp.handle_rpc({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": {"name": "strata_status", "arguments": {}},
+        })
+        payload = json.loads(response["result"]["content"][0]["text"])
+        self.assertEqual(payload["configured"], 1)
+        row = payload["rows"][0]
+        self.assertEqual(row["host"], "winbox")
+        self.assertEqual(row["state"], "down")
+        self.assertIn("no ip configured", row["error"])
 
     def test_unknown_method_returns_json_rpc_error(self):
         response = self.mcp.handle_rpc({"jsonrpc": "2.0", "id": 6, "method": "nope"})

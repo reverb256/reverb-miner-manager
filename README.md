@@ -12,14 +12,17 @@ existing installs and pins keep working.
 ## What's here
 
 - **Omarchy plugin** (repo root): `manifest.json`, `BarWidget.qml`, `Panel.qml`,
-  `poll.py`, `gpu.py`, `miner-control`, `ai-control`, `ai-fleet.py`, `reconcile.py`,
-  `swap.py`, `reverb-miner-swap`, `prl-revenue`, `xmr-revenue`.
+  `poll.py`, `gpu.py`, `miner-control`, `ai-control`, `strata-control`,
+  `ai-fleet.py`, `reconcile.py`, `swap.py`, `reverb-miner-swap`, `prl-revenue`,
+  `xmr-revenue`.
 - **Config tooling**: `reverb-miner-config` and `config.example.json`.
 - **MCP**: `reverb-miner-mcp` (Python stdio + optional HTTP JSON-RPC server) and
   `mcp.example.json` for MCP clients. AI fleet state is exposed read-only as
   `ai_fleet_status` (router health, VictoriaMetrics 5m gateway stats, true
   inference lane availability/activity, in-flight seats, and recent/in-flight
-  inference request origins).
+  inference request origins). Strata hosts are exposed read-only as
+  `strata_status` and controlled through `strata_control`
+  (`mcp.allow_control`).
 - **Windows manager**: `windows/ReverbMinerManager/` (WPF, .NET 10, win-x64).
 
 ## Quick start
@@ -69,6 +72,7 @@ Top-level config sections:
 | `gpu` | GPU host probes, CPU power flag, model/workload definitions, optional `cpuPower` |
 | `ai_workloads` | Managed deployments, namespace, host/GPU labels, optional probe and `switchGroup` |
 | `ai_fleet` | Router URLs, optional `clientTokenFile` for authenticated `/v1/models`, optional `routerTokenFile` (operator) for `/metrics` + `/inspect` + `/roster`, AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
+| `strata` | OpenAI-compatible inference endpoints keyed by fleet host name: `port` (default 8080), expected `model` / `context` (`""` / `0` = unchecked), `serveScript` (the Windows start script), optional `apiKey` (bearer) |
 | `k8s` | Namespaces, kubeconfig, endpoints file, optional Secret lookup, broker URL/namespace/service/port/actor/prefix |
 | `telemetry` | Optional VictoriaMetrics/telemetry query URL (also feeds the gateway 5m stats), freshness window, metric names, TLS verify |
 | `paths` | Optional cache directory and audit log path |
@@ -89,7 +93,8 @@ Each workload probe can override the base URL with `baseUrl` or
 `{"health": "/ready", "running": "/api/running"}`); vLLM metric filtering uses
 `metricsRegex`. `state_machines.<name>.observe` maps named boolean signals to a
 state in key order, with `default` as the fallback. `state_machines.miner.actions`
-also gates which control actions the MCP server accepts.
+also gates which control actions the MCP server accepts, and
+`state_machines.workload.actions` gates the Strata start/stop path the same way.
 
 ### Inference request origins
 
@@ -164,6 +169,31 @@ Broker `summary` rows count as telemetry only when they carry GPU data. A
 summary with no `gpus` and 0 hashrate is a miss, so the miner row falls through
 to the SSH/local probe instead of rendering as inactive.
 
+### Strata inference hosts
+
+`strata` maps fleet host names to Strata OpenAI-compatible endpoints
+(`GET /v1/models` on `port`, default 8080). Status is read-only and direct:
+the poller probes each host by its own `ip` — no ssh, and never the router's
+lane health — and the served model, owner, and context are whatever the server
+reports, never config labels. `model` and `context` are expectations: a server
+that answers with something else stays up and reads as a mismatch. `apiKey` is
+optional and sent as a bearer token when set.
+
+Control goes over ssh to the host (the fleet entry owns the ssh target, user,
+and ip; nothing is compiled in). Start runs `serveScript` through WMI
+`Win32_Process Create`, so the server is parented to the Windows process tree
+and survives the ssh disconnect; stop finds the process listening on the port
+and kills it (`taskkill /T /F`). `strata status` and `strata runtime stop`
+cannot see a WMI-spawned server — the HTTP probe and the host's serve logs are
+the verification path. Start is refused without a `serveScript`.
+
+A strata host needs no `gpu` entry: an optional `gpu.<host>` entry adds GPU
+telemetry independently, and a missing entry degrades rather than fails.
+Inference shares the card with mining — the row never implies exclusive GPU
+use. The Strata rows carry `controllable: true` while the k3s AI rows stay
+read-only by policy: the 2026-11-09 read-only rule was k3s GPU arbitration,
+and the broker is Deployment-keyed, so it cannot address a LAN Windows host.
+
 ### Pause modes
 
 For broker-managed k3s miners, pause defaults to HOLD: pause the miner and keep
@@ -235,6 +265,11 @@ Tools:
 - `miner_control` — `status`/`holds` are read-only; control actions require
   `mcp.allow_control: true` in the config and must be allowed by the configured
   `state_machines.miner.actions`.
+- `strata_status` — read-only per-host Strata report (served model, owner,
+  context, up/down, expected-identity mismatches); optional `host` filter
+- `strata_control` — `status` is read-only; `start`/`stop` require
+  `mcp.allow_control: true` and must be allowed by the configured
+  `state_machines.workload.actions`
 
 HTTP binds to `mcp.http.host` (default `127.0.0.1`). If the environment variable
 named by `mcp.http.token_env` (`REVERB_MINER_MCP_TOKEN` by default) is set,

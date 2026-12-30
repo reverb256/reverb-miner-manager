@@ -8,7 +8,7 @@ by `--config` / `$REVERB_MINER_MANAGER_CONFIG`). See `config.example.json` and
 the README for the schema.
 
 Exports kept stable for the panel, CLI tools, and tests:
-  FLEET, GPU_FLEET, AI_WORKLOADS, K8S, TELEMETRY, PATHS, REVENUE, MCP,
+  FLEET, GPU_FLEET, AI_WORKLOADS, STRATA, K8S, TELEMETRY, PATHS, REVENUE, MCP,
   DEFAULTS, STATE_MACHINES, TIMEOUTS, CACHE, PROCESSES, SSH, CONTRACT, SWAP
   SSH_OPTIONS, SSH_BASIC_OPTIONS, switch_siblings(), hosts(), find_miner()
 """
@@ -34,6 +34,7 @@ except _config.ConfigError as exc:
 FLEET = CONFIG["fleet"]
 GPU_FLEET = CONFIG["gpu"]
 AI_WORKLOADS = CONFIG["ai_workloads"]
+STRATA = CONFIG["strata"]
 K8S = CONFIG["k8s"]
 TELEMETRY = CONFIG["telemetry"]
 PATHS = CONFIG["paths"]

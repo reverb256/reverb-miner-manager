@@ -341,7 +341,8 @@ DEFAULT_STATE_MACHINES = {
         },
     },
     "workload": {
-        "description": "Observed k3s Deployment state for miners and AI workloads.",
+        "description": "Observed k3s Deployment state for miners and AI workloads; "
+                       "start/stop also gate the Strata inference hosts.",
         "initial": "unknown",
         "states": ["unknown", "active", "paused", "inactive"],
         "transitions": {
@@ -349,6 +350,13 @@ DEFAULT_STATE_MACHINES = {
             "active": ["paused", "inactive", "unknown"],
             "paused": ["active", "inactive", "unknown"],
             "inactive": ["active", "paused", "unknown"],
+        },
+        # Strata actions map onto this machine (no third machine): start brings
+        # an endpoint up, stop brings it down. `strata-control` and the MCP
+        # `strata_control` tool gate through `action_target(..., "workload", …)`.
+        "actions": {
+            "start": {"from": ["inactive", "paused", "unknown"], "to": "active"},
+            "stop": {"from": ["active", "paused", "unknown"], "to": "inactive"},
         },
         "observe": {
             "paused": "paused",

@@ -94,6 +94,7 @@ Panel {
   property bool aiExpanded: false
   property bool inferenceLoadExpanded: false
   property bool lanesExpanded: false
+  property bool strataExpanded: false
   property bool inferenceSourcesExpanded: false
   property bool revenueExpanded: false
   property bool k8sExpanded: false
@@ -362,6 +363,35 @@ Panel {
     if (root.aiCounts.inactive > 0) parts.push(root.aiCounts.inactive + " inactive")
     if (root.aiCounts.unknown > 0) parts.push(root.aiCounts.unknown + " unknown")
     return parts.join("  ·  ")
+  }
+
+  // ---- Strata section: OpenAI-compatible inference endpoints -------------
+  readonly property var strataList: root.fleet ? root.fleet.strataRows : []
+
+  // serving = up and as configured; mismatch = up but not as configured;
+  // down = unreachable, key-rejected, or misconfigured.
+  readonly property var strataCounts: {
+    var out = { serving: 0, mismatch: 0, down: 0 }
+    for (var i = 0; i < root.strataList.length; i++) {
+      var row = root.strataList[i]
+      if (String(row.state || "") !== "up") out.down++
+      else if (String(row.error || "") !== "") out.mismatch++
+      else out.serving++
+    }
+    return out
+  }
+
+  readonly property string strataSummaryText: {
+    if (!root.fleet || !root.fleet.initialized) return "—"
+    var parts = [root.strataCounts.serving + " serving"]
+    if (root.strataCounts.mismatch > 0) parts.push(root.strataCounts.mismatch + " mismatched")
+    if (root.strataCounts.down > 0) parts.push(root.strataCounts.down + " down")
+    return parts.join("  ·  ")
+  }
+
+  function strataBusy(host) {
+    if (!root.fleet) return false
+    return root.fleet.busyRevision >= 0 && root.fleet.isBusy("strata:" + String(host))
   }
 
   // ---- Inference request origins ------------------------------------------
@@ -1530,6 +1560,68 @@ Panel {
               foreground: root.foreground
               urgent: root.urgent
               fontFamily: root.fontFamily
+            }
+          }
+        }
+
+        // ---- Strata: OpenAI-compatible inference endpoints --------------
+        // One row per configured Strata host. Status is the poller's direct
+        // /v1/models probe; control goes over ssh (strata-control): start
+        // runs the host's serve script through WMI so it survives the
+        // disconnect, stop kills the process owning the Strata port.
+        // Inference and mining share the card — the row never implies
+        // exclusive GPU use.
+        PanelSeparator {
+          visible: root.strataList.length > 0
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.strataList.length > 0
+          width: parent.width
+          label: "Strata"
+          summaryText: root.strataSummaryText
+          expanded: root.strataExpanded
+          alarming: root.strataError !== ""
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.strataExpanded = !root.strataExpanded
+        }
+
+        Column {
+          id: strataColumn
+          visible: root.strataExpanded && root.strataList.length > 0
+          width: parent.width
+          spacing: Style.spacing.md
+
+          Text {
+            visible: root.strataError !== ""
+            width: parent.width
+            leftPadding: Style.space(10)
+            rightPadding: Style.space(10)
+            text: root.strataError
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+          }
+
+          Repeater {
+            model: root.strataList
+
+            StrataRow {
+              // Not parent.width: a Repeater delegate's parent is null while
+              // it is being created, and the list is rebuilt on every poll.
+              width: strataColumn.width
+              strata: modelData
+              foreground: root.foreground
+              urgent: root.urgent
+              fontFamily: root.fontFamily
+              busy: root.strataBusy(modelData ? modelData.host : "")
+              pendingText: root.fleet ? root.fleet.strataPending(modelData ? modelData.host : "") : ""
+              onToggleRequested: if (root.fleet && modelData) root.fleet.strataToggle(modelData)
             }
           }
         }

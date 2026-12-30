@@ -906,7 +906,7 @@ class InferenceUiWiring(unittest.TestCase):
 
 
 class CardOverviewHierarchyWiring(unittest.TestCase):
-    def test_card_is_overview_only_and_summary_opens_the_panel(self):
+    def test_card_is_overview_only_and_clicks_slide_shelves_in_place(self):
         desktop = (ROOT / "DesktopCard.qml").read_text(encoding="utf-8")
         panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
         self.assertIn("gatewaySummaryShort", desktop)
@@ -914,8 +914,16 @@ class CardOverviewHierarchyWiring(unittest.TestCase):
         self.assertIn("readonly property bool gatewayAlarm", desktop)
         self.assertIn('text: "GATEWAY"', desktop)
         self.assertIn('text: "Machines"', desktop)
-        self.assertIn("root.openPanel()", desktop)
-        self.assertIn("Click for the fleet panel", desktop)
+        # Card clicks slide shelves open in place; they never open the panel.
+        self.assertNotIn("root.openPanel()", desktop)
+        self.assertNotIn("openPanelForMiner", desktop)
+        self.assertNotIn("root.hostWidget.togglePanel", desktop)
+        self.assertIn("summaryExpanded", desktop)
+        self.assertIn("toggleGpuDetail", desktop)
+        self.assertIn("selectedGpuKey", desktop)
+        self.assertIn("GpuDetail", desktop)
+        self.assertIn("engineForMiner", desktop)
+        self.assertIn("Click to expand gateway and AI detail", desktop)
         for needle in ("InferenceEngineCard", "LaneChip", "LaneDetail",
                        "StatCell", "inferenceFlow", "engineColumn",
                        "aiGatewayPrefillText", "aiInferenceSessionLine"):
@@ -1261,8 +1269,9 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn("root.fleet.aiEngines", desktop)
         self.assertIn("engineSummaryText", desktop)
         self.assertIn("gatewaySummaryShort", desktop)
-        self.assertIn("root.hostWidget.togglePanel", desktop)
-        self.assertIn("root.openPanel()", desktop)
+        self.assertNotIn("root.hostWidget.togglePanel", desktop)
+        self.assertNotIn("root.openPanel()", desktop)
+        self.assertIn("root.hostWidget.open()", desktop)
         self.assertNotIn("InferenceEngineCard", desktop)
         self.assertNotIn("LaneChip", desktop)
         self.assertNotIn("LaneDetail", desktop)
@@ -1397,7 +1406,7 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn('"host": str(item.get("host") or "").strip()', mcp)
         self.assertIn('"host": str(item.get("host") or "").strip()', (ROOT / "ai-fleet.py").read_text(encoding="utf-8"))
         self.assertIn("collapse: root.selectedGpuKey", panel) if False else None
-        self.assertIn('"version": "2.16.1"', manifest)
+        self.assertIn('"version": "2.16.2"', manifest)
         self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
         self.assertIn('"engineMetrics": [', mcp)
         self.assertIn("engineMetrics", desktop + engine_card + mcp)

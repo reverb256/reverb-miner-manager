@@ -95,6 +95,7 @@ Panel {
   property bool gatewayExpanded: false
   property bool inferenceLoadExpanded: false
   property bool lanesExpanded: false
+  property bool engineExpanded: false
   property bool strataExpanded: false
   property bool inferenceSourcesExpanded: false
   property bool revenueExpanded: false
@@ -449,6 +450,8 @@ Panel {
   // per-client totals from the router's Prometheus counters. The HUD shows
   // aggregate figures first, then one dense row per gateway client (session).
   readonly property var inferenceLoadData: {
+    var live = root.fleet ? root.fleet.aiInference : null
+    if (live && live.ok !== undefined) return live
     var f = root.fleet ? root.fleet.aiFleet : null
     return f && f.inference ? f.inference : null
   }
@@ -546,8 +549,9 @@ Panel {
   // when the shelf is expanded. Each fact is omitted when the gateway has no
   // sample rather than shown as zero, so an idle or disabled check never
   // reads as a healthy one.
-  readonly property var gatewayRouter: root.fleet && root.fleet.aiFleet && root.fleet.aiFleet.router
-    ? root.fleet.aiFleet.router : null
+  readonly property var gatewayRouter: root.fleet && root.fleet.aiRouter
+    ? root.fleet.aiRouter
+    : (root.fleet && root.fleet.aiFleet && root.fleet.aiFleet.router ? root.fleet.aiFleet.router : null)
   readonly property bool gatewayVisible: root.gatewayRouter !== null
   readonly property var gatewayMetrics: root.gatewayRouter && root.gatewayRouter.metrics
     ? root.gatewayRouter.metrics : ({})
@@ -669,6 +673,31 @@ Panel {
     bits.push(Number(active.requests || 0) + " active")
     if (Number(active.waiting || 0) > 0) bits.push(Number(active.waiting) + " wait")
     return bits.join("  ·  ")
+  }
+
+  // ---- Inference engine: direct /metrics detail (click to expand) --------
+  readonly property var engineRows: {
+    if (root.fleet && Array.isArray(root.fleet.aiEngines) && root.fleet.aiEngines.length > 0)
+      return root.fleet.aiEngines
+    var f = root.fleet ? root.fleet.aiFleet : null
+    return f && Array.isArray(f.engines) ? f.engines : []
+  }
+  readonly property string engineSummaryText: {
+    var rows = root.engineRows || []
+    if (rows.length === 0) return ""
+    var ok = 0
+    var running = 0
+    var parallel = 0
+    for (var i = 0; i < rows.length; i++) {
+      if (!rows[i] || rows[i].ok !== true) continue
+      ok++
+      running += Number(rows[i].live && rows[i].live.running || 0)
+      parallel += Number(rows[i].live && rows[i].live.parallel || 0)
+    }
+    var up = ok === rows.length
+      ? rows.length + (rows.length === 1 ? " engine" : " engines")
+      : ok + "/" + rows.length + " up"
+    return up + (parallel > 0 ? "  ·  " + running + "/" + parallel + " slots" : "")
   }
 
   // ---- Lanes: inference availability and activity -------------------------
@@ -1565,13 +1594,15 @@ Panel {
           }
 
           Repeater {
-            model: root.inferenceLoadError ? [] : root.inferenceSessions
+            // Index-keyed: live inference ticks update a session in place
+            // instead of rebuilding every row twice a second.
+            model: root.inferenceLoadError ? 0 : root.inferenceSessions.length
 
             InferenceSessionRow {
-              required property var modelData
+              required property int index
 
               width: inferenceLoadColumn.width
-              session: modelData
+              session: root.inferenceSessions[index] || ({})
               foreground: root.foreground
               urgent: root.urgent
               fontFamily: root.fontFamily
@@ -1616,22 +1647,23 @@ Panel {
           spacing: Style.space(6)
 
           Repeater {
-            model: root.lanesVisible && root.lanesExpanded ? root.laneSlots : []
+            model: root.lanesVisible && root.lanesExpanded ? root.laneSlots.length : 0
 
             LaneChip {
-              required property var modelData
+              required property int index
+              readonly property var slot: root.laneSlots[index] || ({})
 
-              width: modelData.full === true
+              width: slot.full === true
                 ? lanesFlow.width
                 : Math.max(0, Math.floor((lanesFlow.width - lanesFlow.spacing) / 2))
-              layout: String(modelData.layout || "compact")
-              lane: modelData.lane
+              layout: String(slot.layout || "compact")
+              lane: slot.lane
               interactive: true
-              selected: root.selectedLaneId === String(modelData.lane.id || "")
+              selected: root.selectedLaneId === String((slot.lane || ({})).id || "")
               foreground: root.foreground
               urgent: root.urgent
               fontFamily: root.fontFamily
-              onClicked: root.toggleLane(modelData.lane)
+              onClicked: root.toggleLane(slot.lane)
             }
           }
         }
@@ -1646,6 +1678,45 @@ Panel {
           urgent: root.urgent
           fontFamily: root.fontFamily
           onCloseRequested: root.selectedLaneId = ""
+        }
+
+        // ---- Inference engine: direct /metrics detail, click to expand -----
+        PanelSeparator {
+          visible: root.engineRows.length > 0
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.engineRows.length > 0
+          width: parent.width
+          label: "Inference engine"
+          summaryText: root.engineSummaryText
+          expanded: root.engineExpanded
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.engineExpanded = !root.engineExpanded
+        }
+
+        Column {
+          id: engineColumn
+          visible: root.engineRows.length > 0 && root.engineExpanded
+          width: parent.width
+          spacing: Style.space(6)
+
+          Repeater {
+            model: root.engineRows.length
+
+            InferenceEngineCard {
+              required property int index
+
+              width: engineColumn.width
+              engine: root.engineRows[index] || null
+              foreground: root.foreground
+              urgent: root.urgent
+              fontFamily: root.fontFamily
+            }
+          }
         }
 
         // ---- Strata: OpenAI-compatible inference endpoints --------------

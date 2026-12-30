@@ -144,8 +144,8 @@ Item {
   // wall-clock deltas from a local snapshot history; TTFT falls back to the
   // lifetime histogram until the rolling window has samples.
   readonly property var aiInference: {
-    var f = root.fleet ? root.fleet.aiFleet : null
-    return f && f.inference ? f.inference : null
+    var inf = root.fleet ? root.fleet.aiInference : null
+    return inf && inf.ok !== undefined ? inf : null
   }
   readonly property bool aiInferenceVisible: root.aiInference !== null && root.aiInference.ok === true
   // Gateway 5m rollups from VictoriaMetrics (telemetry.query_url). Preferred
@@ -157,6 +157,8 @@ Item {
   readonly property bool aiVmVisible: root.aiVm !== null && root.aiVm.ok === true
   // Direct engine /metrics rows configured under ai_fleet.engineMetrics.
   readonly property var engineRows: {
+    if (root.fleet && Array.isArray(root.fleet.aiEngines) && root.fleet.aiEngines.length > 0)
+      return root.fleet.aiEngines
     var f = root.fleet ? root.fleet.aiFleet : null
     return f && Array.isArray(f.engines) ? f.engines : []
   }
@@ -324,8 +326,8 @@ Item {
   // the first ai-fleet poll lands; never shows a stale number as current.
   readonly property string aiFleetText: {
     var f = root.fleet ? root.fleet.aiFleet : null
-    if (!f || !f.router) return ""
-    var r = f.router
+    var r = root.fleet && root.fleet.aiRouter ? root.fleet.aiRouter : (f ? f.router : null)
+    if (!r) return ""
     var gateway = r.gateway || ({})
     var status = r.ok === true ? "ok" : "down"
     if (r.ok === true && gateway.ready === false) status = "not ready"
@@ -351,6 +353,13 @@ Item {
       if (activeText !== "") parts.push("active " + activeText)
     }
     return parts.join("  ·  ")
+  }
+
+  // Click through from the card to the panel for the deeper shelves (gateway
+  // facts, engine detail, lane drill-down, origins).
+  function openPanel() {
+    if (root.hostWidget && typeof root.hostWidget.togglePanel === "function")
+      root.hostWidget.togglePanel()
   }
 
   readonly property var rows: {
@@ -905,6 +914,13 @@ Item {
               width: parent.width
               implicitHeight: Math.max(gatewayTag.implicitHeight, gatewayText.implicitHeight, vmBadge.implicitHeight)
 
+              MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.openPanel()
+              }
+
               BorderSurface {
                 id: gatewayTag
                 anchors.left: parent.left
@@ -1071,16 +1087,19 @@ Item {
               spacing: Style.space(6)
 
               Repeater {
-                model: root.laneSlots
+                // Index-keyed so live updates change chip values in place
+                // instead of rebuilding every delegate.
+                model: root.laneSlots.length
 
                 LaneChip {
-                  required property var modelData
+                  required property int index
+                  readonly property var slot: root.laneSlots[index] || ({})
 
-                  width: modelData.full === true
+                  width: slot.full === true
                     ? inferenceFlow.width
                     : Math.max(0, Math.floor((inferenceFlow.width - inferenceFlow.spacing) / 2))
-                  layout: String(modelData.layout || "compact")
-                  lane: modelData.lane
+                  layout: String(slot.layout || "compact")
+                  lane: slot.lane
                   foreground: root.foreground
                   urgent: root.urgent
                   fontFamily: root.fontFamily
@@ -1104,13 +1123,15 @@ Item {
               spacing: Style.space(6)
 
               Repeater {
-                model: root.engineRows
+                // Index-keyed: the engine card updates in place every live
+                // tick without losing its hover state or restarting effects.
+                model: root.engineRows.length
 
                 InferenceEngineCard {
-                  required property var modelData
+                  required property int index
 
                   width: engineColumn.width
-                  engine: modelData
+                  engine: root.engineRows[index] || null
                   foreground: root.foreground
                   urgent: root.urgent
                   fontFamily: root.fontFamily

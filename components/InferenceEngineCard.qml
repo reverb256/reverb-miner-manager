@@ -559,12 +559,15 @@ Item {
               ? Math.max(1, (width - spacing * Math.max(0, count - 1)) / count) : 1
 
             Repeater {
-              model: root.historyBars
+              // Index-keyed and animation-free: a live tick redraws the 24
+              // bars in place instead of rebuilding delegates and animating
+              // height (layout) on the GUI thread every two seconds.
+              model: root.historyBars.length
 
               Item {
                 id: sparkSlot
                 required property int index
-                required property var modelData
+                readonly property var bar: root.historyBars[index] || ({})
 
                 width: sparkRow.barWidth
                 height: sparkRow.height
@@ -572,12 +575,11 @@ Item {
                 Rectangle {
                   anchors.bottom: parent.bottom
                   width: parent.width
-                  height: Math.max(Style.space(1), parent.height * (Number(sparkSlot.modelData.value || 0) / root.historyMax))
+                  height: Math.max(Style.space(1), parent.height * (Number(sparkSlot.bar.value || 0) / root.historyMax))
                   radius: Math.min(1, width / 2)
                   color: sparkSlot.index === root.historyBars.length - 1
                     ? root.accent
                     : root.alpha(root.accent, root.ok ? 0.55 : 0.18)
-                  Behavior on height { NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
                 }
               }
             }
@@ -643,13 +645,18 @@ Item {
           color: root.alpha(root.foreground, 0.09)
 
           Rectangle {
+            // Scaled from the left so the fill animates on the render thread
+            // instead of relaying out the track every frame.
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: root.parallel > 0 ? Math.max(root.load > 0 ? Style.space(2) : 0, occupancyTrack.width * root.load) : 0
+            width: occupancyTrack.width
             radius: height / 2
+            transformOrigin: Item.Left
+            scale: root.parallel > 0 ? Math.max(0, Math.min(1, root.load)) : 0
+            visible: root.parallel > 0 && root.load > 0
             color: root.active ? root.accent : root.alpha(root.foreground, 0.30)
-            Behavior on width { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+            Behavior on scale { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
             Behavior on color { ColorAnimation { duration: Style.duration(220) } }
           }
         }

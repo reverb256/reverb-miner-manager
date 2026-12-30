@@ -150,13 +150,17 @@ Item {
     color: root.alpha(root.foreground, 0.07)
 
     Rectangle {
+      // Render-thread fill: scaleY from the bottom edge, no height relayout.
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.bottom: parent.bottom
-      height: root.load > 0 ? Math.max(Style.space(2), parent.height * root.load) : 0
+      height: parent.height
       radius: width / 2
+      transformOrigin: Item.Bottom
+      scale: root.load > 0 ? Math.max(0.02, Math.min(1, root.load)) : 0
+      visible: root.load > 0
       color: root.toneColor
-      Behavior on height { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+      Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
     }
   }
 
@@ -551,13 +555,17 @@ Item {
       color: root.alpha(root.foreground, 0.07)
 
       Rectangle {
+        // Render-thread fill: scaleX from the left edge (no width relayout).
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: root.load > 0 ? Math.max(height, parent.width * root.load) : 0
+        width: parent.width
         radius: height / 2
+        transformOrigin: Item.Left
+        scale: root.load > 0 ? Math.max(0, Math.min(1, root.load)) : 0
+        visible: root.load > 0
         color: root.toneColor
-        Behavior on width { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
       }
     }
   }

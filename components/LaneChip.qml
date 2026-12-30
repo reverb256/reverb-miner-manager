@@ -31,6 +31,7 @@ Item {
   readonly property string detailText: root.lane ? String(root.lane.detailText || "") : ""
   readonly property string tipText: root.lane ? String(root.lane.tooltip || "") : ""
   readonly property real load: root.lane ? Model.laneLoad(root.lane) : 0
+  readonly property bool liveMotion: Style.duration(1) > 0
 
   function alpha(color, amount) {
     return Qt.rgba(color.r, color.g, color.b, amount)
@@ -75,17 +76,17 @@ Item {
           height: width
           radius: width / 2
           color: root.alpha(root.toneColor, 0.28)
-          visible: root.live
+          visible: root.live && root.liveMotion
           SequentialAnimation on scale {
-            running: root.live && root.visible
+            running: root.live && root.visible && root.liveMotion
             loops: Animation.Infinite
-            NumberAnimation { from: 0.65; to: 1.7; duration: 1400; easing.type: Easing.OutCubic }
-            NumberAnimation { from: 1.7; to: 0.65; duration: 0 }
+            NumberAnimation { from: 0.65; to: 1.7; duration: Style.duration(1400); easing.type: Easing.OutCubic }
+            NumberAnimation { from: 1.7; to: 0.65; duration: Style.duration(1) }
           }
           SequentialAnimation on opacity {
-            running: root.live && root.visible
+            running: root.live && root.visible && root.liveMotion
             loops: Animation.Infinite
-            NumberAnimation { from: 0.65; to: 0.0; duration: 1400; easing.type: Easing.OutCubic }
+            NumberAnimation { from: 0.65; to: 0.0; duration: Style.duration(1400); easing.type: Easing.OutCubic }
           }
         }
 
@@ -96,6 +97,7 @@ Item {
           height: width
           radius: width / 2
           color: root.toneColor
+          Behavior on color { ColorAnimation { duration: Style.duration(160) } }
         }
       }
 

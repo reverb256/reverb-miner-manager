@@ -12,6 +12,9 @@ One JSON object on stdout, nothing else. Sources, in order of importance:
   vm        VictoriaMetrics (telemetry.query_url) 5m gateway rates, TTFT,
             request/error rates and per-upstream samples; optional, degrades
             to ok:false when no query_url is configured
+  engines   direct inference-engine /metrics JSON (Tundra or compatible) per
+            configured endpoint: slots, queue, prefill/decode rates, totals,
+            cache, hardware and bounded history/recent requests
   lanes     normalized inference-lane rows (kind/available/state/activity)
             assembled from health chains, /roster, /v1/models, /metrics,
             /inspect and VM series; unknown upstreams become rows at runtime
@@ -72,6 +75,12 @@ VM_WINDOW_SECONDS = 300
 VM_WINDOW_LABEL = "5m"
 VM_QUERY_TIMEOUT = 4.0
 
+# Direct engine metrics bounds: payloads are summarized and lists are capped so
+# a busy engine cannot grow the poll response without limit.
+ENGINE_MAX_SLOTS = 64
+ENGINE_MAX_RECENT = 8
+ENGINE_MAX_HISTORY = 60
+
 # No private defaults: every value comes from the config file. An absent
 # section means an empty list, and each collector degrades on its own.
 AI_FLEET_ENV = "AI_FLEET_CONFIG"
@@ -120,6 +129,16 @@ def _config():
         "modelDirs": [str(d) for d in (section.get("modelDirs") or []) if str(d).strip()],
         "routerTokenFile": str(section.get("routerTokenFile") or "").strip(),
         "clientTokenFile": str(section.get("clientTokenFile") or "").strip(),
+        "engineMetrics": [
+            {
+                "name": str(item.get("name") or "").strip(),
+                "url": str(item.get("url") or "").strip(),
+                "tokenFile": str(item.get("tokenFile") or "").strip(),
+                "lane": str(item.get("lane") or "").strip(),
+            }
+            for item in (section.get("engineMetrics") or [])
+            if isinstance(item, dict)
+        ],
         "sourceNamespaces": [str(n) for n in (section.get("sourceNamespaces") or []) if str(n).strip()],
         "cacheDir": str((data.get("paths") or {}).get("cache_dir") or "").strip(),
         "telemetry": {
@@ -2054,6 +2073,290 @@ def collect_models(directories):
 
 
 # --------------------------------------------------------------------------
+# direct inference engine metrics
+# --------------------------------------------------------------------------
+
+
+def _engine_token(entry):
+    """Read an engine bearer token from its configured token file.
+
+    The token is used for the request header only and never included in the
+    payload. Missing or unreadable files return empty so the engine degrades
+    with its HTTP error instead of crashing the whole poll.
+    """
+    path = str((entry or {}).get("tokenFile") or "").strip()
+    if not path:
+        return ""
+    try:
+        return Path(path).expanduser().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _bounded_text(value, limit=160):
+    if value is None:
+        return ""
+    return str(value).strip()[:limit]
+
+
+def _number(value, default=None):
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _integer(value, default=None):
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _map_number(raw, source, target, out, as_int=False):
+    value = _number(raw.get(source)) if isinstance(raw, dict) else None
+    if value is None:
+        return
+    out[target] = int(value) if as_int else value
+
+
+def _map_bool(raw, source, target, out):
+    if isinstance(raw, dict) and isinstance(raw.get(source), bool):
+        out[target] = raw[source]
+
+
+def sanitize_engine_slots(raw):
+    items = raw.get("slots")
+    if not isinstance(items, list):
+        live = raw.get("live")
+        items = live.get("slots") if isinstance(live, dict) and isinstance(live.get("slots"), list) else []
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        slot = _integer(item.get("slot"))
+        if slot is None:
+            continue
+        clean = {"slot": max(0, min(4096, slot)),
+                 "state": _bounded_text(item.get("state"), 24)}
+        _map_number(item, "tok_s", "tokS", clean)
+        _map_number(item, "generated", "generated", clean, as_int=True)
+        _map_number(item, "elapsed_s", "elapsedS", clean)
+        _map_number(item, "prompt_tokens", "promptTokens", clean, as_int=True)
+        _map_number(item, "prompt_read", "promptRead", clean, as_int=True)
+        _map_number(item, "held_tokens", "heldTokens", clean, as_int=True)
+        out.append(clean)
+        if len(out) >= ENGINE_MAX_SLOTS:
+            break
+    return out
+
+
+def sanitize_engine_history(raw):
+    source = raw.get("history") if isinstance(raw.get("history"), dict) else {}
+    out = {}
+    for src, dst in (("tok_s", "tokS"), ("gpu_util", "gpuUtil"),
+                     ("gpu_mem_used", "gpuMemUsed"), ("gpu_power", "gpuPower"),
+                     ("gpu_temp", "gpuTemp"), ("prefill_tok_s_mean", "prefillTokSMean")):
+        values = source.get(src)
+        if not isinstance(values, list):
+            continue
+        out[dst] = [_number(value) for value in values[-ENGINE_MAX_HISTORY:]]
+    return out
+
+
+def sanitize_engine_recent(raw):
+    items = raw.get("requests")
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items[:ENGINE_MAX_RECENT]:
+        if not isinstance(item, dict):
+            continue
+        clean = {"finish": _bounded_text(item.get("finish"), 24)}
+        for src, dst, as_int in (
+            ("time", "time", False), ("duration_s", "durationS", False),
+            ("prompt_tokens", "promptTokens", True), ("reused", "reused", True),
+            ("output_tokens", "outputTokens", True),
+            ("first_engine_token_s", "firstEngineTokenS", False),
+            ("decode_tok_s", "decodeTokS", False), ("prompt_ms", "promptMs", False),
+            ("decode_ms", "decodeMs", False),
+            ("drafts_offered", "draftsOffered", True),
+            ("drafts_accepted", "draftsAccepted", True),
+            ("reasoning_recoveries", "reasoningRecoveries", True),
+            ("reasoning_repeat_coverage", "reasoningRepeatCoverage", False),
+        ):
+            _map_number(item, src, dst, clean, as_int=as_int)
+        out.append(clean)
+    return out
+
+
+def sanitize_engine_metrics(raw, name="", lane="", endpoint=""):
+    """Reduce one engine /metrics payload to allowlisted, bounded fields.
+
+    Request ids, prompt bodies, tokens and arbitrary extra keys are dropped at
+    ingestion. The card and MCP tool only ever see this normalized shape.
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    eng = raw.get("engine") if isinstance(raw.get("engine"), dict) else {}
+    live_raw = raw.get("live") if isinstance(raw.get("live"), dict) else {}
+    totals_raw = raw.get("totals") if isinstance(raw.get("totals"), dict) else {}
+    hw_raw = raw.get("hardware") if isinstance(raw.get("hardware"), dict) else {}
+    static_raw = raw.get("hardware_static") if isinstance(raw.get("hardware_static"), dict) else {}
+    cache_raw = raw.get("conversation_cache") if isinstance(raw.get("conversation_cache"), dict) else {}
+    slots = sanitize_engine_slots(raw)
+
+    live = {"state": _bounded_text(live_raw.get("state"), 32) or "unknown",
+            "phase": _bounded_text(live_raw.get("phase"), 32)}
+    for src, dst, as_int in (
+        ("queued", "queued", True), ("running", "running", True),
+        ("parallel", "parallel", True), ("waiting", "waiting", True),
+        ("admitting", "admitting", True), ("outside_slots", "outsideSlots", True),
+        ("tok_s", "tokS", False), ("tok_s_mean", "tokSMean", False),
+        ("prefill_tok_s_mean", "prefillTokSMean", False),
+        ("tok_s_window_s", "tokSWindowS", False),
+        ("prompt_tokens", "promptTokens", True), ("prompt_read", "promptRead", True),
+        ("prompt_total", "promptTotal", True), ("generated", "generated", True),
+        ("max_tokens", "maxTokens", True), ("elapsed_s", "elapsedS", False),
+        ("reused", "reused", True),
+    ):
+        _map_number(live_raw, src, dst, live, as_int=as_int)
+    if live.get("running") is None:
+        live["running"] = sum(1 for slot in slots if slot.get("state") in ("decoding", "reading"))
+    if live.get("parallel") is None and slots:
+        live["parallel"] = len(slots)
+
+    totals = {}
+    for src, dst, as_int in (
+        ("since", "since", False), ("requests", "requests", True),
+        ("prompt_tokens", "promptTokens", True), ("reused", "reused", True),
+        ("output_tokens", "outputTokens", True), ("prompt_ms", "promptMs", False),
+        ("wrapup_ms", "wrapupMs", False), ("decode_ms", "decodeMs", False),
+        ("drafts_offered", "draftsOffered", True),
+        ("drafts_accepted", "draftsAccepted", True),
+        ("tool_calls_missing_required", "toolCallsMissingRequired", True),
+    ):
+        _map_number(totals_raw, src, dst, totals, as_int=as_int)
+
+    hardware = {}
+    for src, dst, as_int in (
+        ("gpu_util", "gpuUtil", False), ("gpu_mem_used", "gpuMemUsed", False),
+        ("gpu_mem_total", "gpuMemTotal", False), ("gpu_temp", "gpuTemp", False),
+        ("gpu_power", "gpuPower", False), ("gpu_power_limit", "gpuPowerLimit", False),
+        ("gpu_pcie_gen", "gpuPcieGen", True), ("gpu_pcie_gen_max", "gpuPcieGenMax", True),
+        ("gpu_pcie_width", "gpuPcieWidth", True), ("gpu_pcie_width_max", "gpuPcieWidthMax", True),
+        ("gpu_pcie_rx_mb", "gpuPcieRxMb", False), ("gpu_pcie_tx_mb", "gpuPcieTxMb", False),
+        ("cpu", "cpu", False), ("ram_used", "ramUsed", False), ("ram_total", "ramTotal", False),
+        ("disk_read_mb", "diskReadMb", False), ("disk_write_mb", "diskWriteMb", False),
+        ("tok_s", "tokS", False), ("tok_s_mean", "tokSMean", False),
+        ("prefill_tok_s_mean", "prefillTokSMean", False),
+    ):
+        _map_number(hw_raw, src, dst, hardware, as_int=as_int)
+    _map_bool(hw_raw, "gpu_pcie_bottleneck", "gpuPcieBottleneck", hardware)
+    for src, dst in (("gpu_name", "gpuName"), ("cpu_name", "cpuName")):
+        value = _bounded_text(static_raw.get(src), 96)
+        if value:
+            hardware[dst] = value
+    for src, dst in (("gpu_count", "gpuCount"), ("cores", "cores"), ("threads", "threads"),
+                     ("sockets", "sockets"), ("numa_nodes", "numaNodes")):
+        _map_number(static_raw, src, dst, hardware, as_int=True)
+
+    cache = {}
+    for src, dst in (("enabled", "enabled"), ("disk_on", "diskOn")):
+        _map_bool(cache_raw, src, dst, cache)
+    for src, dst, as_int in (
+        ("budget_mib", "budgetMib", False), ("slots", "slots", True),
+        ("requests", "requests", True), ("requests_reused", "requestsReused", True),
+        ("reused_tokens", "reusedTokens", True), ("prompt_tokens", "promptTokens", True),
+        ("disk_files", "diskFiles", True), ("disk_mib", "diskMib", False),
+        ("disk_reads", "diskReads", True), ("disk_writes", "diskWrites", True),
+        ("evictions", "evictions", True), ("restores", "restores", True),
+        ("parks", "parks", True), ("refused_total", "refusedTotal", True),
+    ):
+        _map_number(cache_raw, src, dst, cache, as_int=as_int)
+
+    engine = {"model": _bounded_text(eng.get("model") or raw.get("model"), 120)}
+    for src, dst in (("version", "version"), ("kv", "kv"), ("cvec", "cvec"),
+                     ("drafting", "drafting"), ("pcie_frac", "pcieFrac"),
+                     ("vision_backend", "visionBackend")):
+        value = _bounded_text(eng.get(src), 48)
+        if value:
+            engine[dst] = value
+    for src, dst, as_int in (
+        ("max_context", "maxContext", True), ("context", "context", True),
+        ("kv_resident", "kvResident", True), ("expert_slots", "expertSlots", True),
+        ("experts", "experts", True), ("expert_cache_mib", "expertCacheMib", False),
+        ("spec", "spec", True), ("mtp_max", "mtpMax", True), ("lookup", "lookup", True),
+        ("vram_free_mib", "vramFreeMib", True), ("prefill_cap", "prefillCap", True),
+        ("prefill_stages", "prefillStages", True), ("batch_slots", "batchSlots", True),
+        ("batch_groups", "batchGroups", True), ("slot_cache", "slotCache", True),
+        ("pool_workers", "poolWorkers", True), ("gen", "gen", True),
+    ):
+        _map_number(eng, src, dst, engine, as_int=as_int)
+    for src, dst in (("images", "images"), ("vision_loaded", "visionLoaded")):
+        _map_bool(eng, src, dst, engine)
+
+    return {
+        "name": _bounded_text(name, 64) or endpoint,
+        "lane": _bounded_text(lane, 64),
+        "url": endpoint,
+        "product": _bounded_text(raw.get("product"), 48),
+        "productVersion": _bounded_text(raw.get("product_version"), 48),
+        "engineTime": _number(raw.get("time")),
+        "model": engine["model"],
+        "live": live,
+        "slots": slots,
+        "totals": totals,
+        "hardware": hardware,
+        "cache": cache,
+        "engine": engine,
+        "history": sanitize_engine_history(raw),
+        "recent": sanitize_engine_recent(raw),
+    }
+
+
+def collect_engines(entries):
+    """Fetch each configured engine /metrics endpoint independently.
+
+    One bad endpoint becomes an ok:false row with its error; the rest still
+    load. Tokens are read from tokenFile at request time and are not emitted.
+    """
+    out = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        url = str(entry.get("url") or "").strip().rstrip("/")
+        if not url:
+            continue
+        endpoint = url if url.endswith("/metrics") else url + "/metrics"
+        name = str(entry.get("name") or "").strip() or endpoint
+        lane = str(entry.get("lane") or "").strip()
+        base = {"name": _bounded_text(name, 64), "lane": _bounded_text(lane, 64),
+                "url": endpoint, "ok": False, "error": "", "collectedAt": _now_ms(),
+                "product": "", "productVersion": "", "engineTime": None, "model": "",
+                "live": {}, "slots": [], "totals": {}, "hardware": {},
+                "cache": {}, "engine": {}, "history": {}, "recent": []}
+        try:
+            raw = _get_json(endpoint, token=_engine_token(entry))
+            if not isinstance(raw, dict):
+                raise ValueError("engine metrics payload is not a JSON object")
+            clean = sanitize_engine_metrics(raw, name=name, lane=lane, endpoint=endpoint)
+            clean["ok"] = True
+            clean["error"] = ""
+            clean["collectedAt"] = _now_ms()
+            out.append(clean)
+        except Exception as exc:  # degrade one engine, never blank the fleet
+            base["error"] = _bounded_text(exc, 160) or "engine metrics unavailable"
+            base["collectedAt"] = _now_ms()
+            out.append(base)
+    return out
+
+
+# --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
 
@@ -2089,6 +2392,7 @@ def collect_ai_fleet(config):
     origins["indexError"] = str(source_pods.get("error") or "")
     gpus = collect_gpus(hosts)
     models = collect_models(model_dirs)
+    engines = collect_engines(config.get("engineMetrics") or [])
 
     return {
         "initialized": True,
@@ -2098,6 +2402,7 @@ def collect_ai_fleet(config):
         "discoveryLanes": discovery_lanes,
         "vm": vm,
         "inference": inference,
+        "engines": engines,
         "origins": origins,
         "k8s": k8s,
         "gpus": gpus,

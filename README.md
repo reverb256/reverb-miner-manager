@@ -71,7 +71,7 @@ Top-level config sections:
 | `fleet` | Hosts, SSH/IP/local flags, miners (port, unit, label, power limit, baseline alert band, optional `k8s.ns`/`k8s.deploy`, optional `pauseMode`) |
 | `gpu` | GPU host probes, CPU power flag, model/workload definitions, optional `cpuPower` |
 | `ai_workloads` | Managed deployments, namespace, host/GPU labels, optional probe and `switchGroup` |
-| `ai_fleet` | Router URLs, optional `clientTokenFile` for authenticated `/v1/models`, optional `routerTokenFile` (operator) for `/metrics` + `/inspect` + `/roster`, AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
+| `ai_fleet` | Router URLs, optional `clientTokenFile` for authenticated `/v1/models`, optional `routerTokenFile` (operator) for `/metrics` + `/inspect` + `/roster`, optional `engineMetrics` for direct inference-engine `/metrics` JSON (`name`, `url`, `tokenFile`, optional `lane`), AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
 | `strata` | OpenAI-compatible inference endpoints keyed by fleet host name: `port` (default 8080), expected `model` / `context` (`""` / `0` = unchecked), `serveScript` (the Windows start script), optional `apiKey` (bearer) |
 | `k8s` | Namespaces, kubeconfig, endpoints file, optional Secret lookup, broker URL/namespace/service/port/actor/prefix |
 | `telemetry` | Optional VictoriaMetrics/telemetry query URL (also feeds the gateway 5m stats), freshness window, metric names, TLS verify |
@@ -134,6 +134,35 @@ HUD falls back to the lifetime output/stream average and the lifetime TTFT
 histogram instead of showing a stale number. The panel's **Inference load**
 section, the desktop card HUD strip, and the bar tooltip and bar text surface
 these figures.
+
+### Direct engine metrics
+
+`ai_fleet.engineMetrics` points the collector at inference-engine `/metrics`
+JSON endpoints directly, independent of the router. Each entry takes a display
+`name`, `url` (base URL or full `/metrics`), optional `tokenFile` for a bearer
+token, and optional `lane`. For each endpoint `ai-fleet.py` emits an `engines`
+row with allowlisted fields: live state/phase, running/parallel slots and
+per-slot rates, queue/waiting counts, decode and prefill rates, lifetime
+requests/tokens/reuse/drafts, conversation cache, GPU and host hardware, engine
+configuration, a bounded history and the last recent requests. Request ids,
+prompt bodies, arbitrary extra keys and bearer tokens are dropped at ingestion.
+An unreachable endpoint becomes `ok: false` with its error without hiding the
+other engines. The desktop card's **Inference engine** block shows the live
+rate, decode sparkline, slot occupancy bar, totals, hardware, config line and
+recent requests, with the full allowlisted payload on hover.
+
+```json
+"ai_fleet": {
+  "engineMetrics": [
+    {
+      "name": "gpu-box-engine",
+      "url": "http://127.0.0.1:8080/metrics",
+      "tokenFile": "~/.config/reverb-miner-manager/engine-token",
+      "lane": "main"
+    }
+  ]
+}
+```
 
 ### Gateway VM telemetry and lanes
 
@@ -261,7 +290,8 @@ Tools:
 - `fleet_status` (`poll.py` data), `gpu_status` (`gpu.py` data), `reconcile`
 - `ai_fleet_status` — router health, lanes, recent and in-flight inference
   request origins (pod/node/host/IP, models, tools, status, duration, phase,
-  elapsed; no prompt previews)
+  elapsed; no prompt previews), and direct engine metrics when
+  `ai_fleet.engineMetrics` is configured
 - `miner_control` — `status`/`holds` are read-only; control actions require
   `mcp.allow_control: true` in the config and must be allowed by the configured
   `state_machines.miner.actions`.

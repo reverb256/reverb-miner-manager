@@ -163,6 +163,7 @@
     "namespaces": [],
     "modelDirs": [],
     "routerTokenFile": "",
+    "engineMetrics": [],
     "sourceNamespaces": []
   },
   "strata": {

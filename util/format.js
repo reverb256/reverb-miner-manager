@@ -92,3 +92,40 @@ function formatStorage(bytes) {
 function formatMiB(mib) {
   return formatStorage(Number(mib) * 1048576)
 }
+
+// Generation/prefill token rate in tok/s. Keeps two significant decimals
+// below 10 so slow lanes do not collapse to a flat "0".
+function formatRate(value) {
+  var rate = Number(value)
+  if (!isFinite(rate) || rate < 0) return "—"
+  if (rate === 0) return "0"
+  if (rate >= 1000) return (rate / 1000).toFixed(2) + "k"
+  if (rate >= 100) return rate.toFixed(0)
+  if (rate >= 10) return rate.toFixed(1)
+  if (rate >= 1) return rate.toFixed(1)
+  return rate.toFixed(2)
+}
+
+// Compact duration for live HUD cells: ms, s, m, h.
+function formatSeconds(value) {
+  var seconds = Number(value)
+  if (!isFinite(seconds) || seconds < 0) return "—"
+  if (seconds === 0) return "0s"
+  if (seconds < 1) return Math.round(seconds * 1000) + "ms"
+  if (seconds < 120) return Math.round(seconds) + "s"
+  if (seconds < 3600) {
+    var minutes = seconds / 60
+    return (minutes < 10 ? minutes.toFixed(1) : Math.round(minutes)) + "m"
+  }
+  return (seconds / 3600).toFixed(1) + "h"
+}
+
+// Token counters in the HUD footer: 163k, 2.51M, 1.20B.
+function formatTokens(value) {
+  var count = Number(value)
+  if (!isFinite(count) || count <= 0) return "0"
+  if (count >= 1e9) return (count / 1e9).toFixed(2) + "B"
+  if (count >= 1e6) return (count / 1e6).toFixed(2) + "M"
+  if (count >= 1e3) return (count / 1e3).toFixed(count < 1e4 ? 1 : 0) + "k"
+  return String(Math.round(count))
+}

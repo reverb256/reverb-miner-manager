@@ -21,6 +21,9 @@ FIXTURE = ROOT / "tests" / "fixtures" / "config.json"
 
 def load_ai_fleet():
     os.environ["REVERB_MINER_MANAGER_CONFIG"] = str(FIXTURE)
+    history = Path(tempfile.gettempdir()) / ("ai-fleet-test-history-%d.json" % os.getpid())
+    history.unlink(missing_ok=True)
+    os.environ["AI_FLEET_HISTORY_FILE"] = str(history)
     loader = importlib.machinery.SourceFileLoader("ai_fleet_test", str(ROOT / "ai-fleet.py"))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
@@ -50,12 +53,53 @@ fleet_llm_router_upstream_healthy{upstream="lane-a"} 1
 fleet_llm_router_upstream_healthy{upstream="lane-b"} 0
 fleet_llm_router_routing_decisions_total{selected_upstream="lane-a",model="qwen4"} 10
 """
+RICH_METRICS_TEXT = """fleet_llm_router_active_requests 5
+fleet_llm_router_admission_active 5
+fleet_llm_router_admission_waiting 2
+fleet_llm_router_admission_wait_seconds_bucket{priority="interactive",client="zephyr",le="1"} 1
+fleet_llm_router_admission_wait_seconds_bucket{priority="interactive",client="zephyr",le="5"} 3
+fleet_llm_router_admission_wait_seconds_bucket{priority="interactive",client="zephyr",le="+Inf"} 4
+fleet_llm_router_admission_wait_seconds_sum{priority="interactive",client="zephyr"} 4.0
+fleet_llm_router_admission_wait_seconds_count{priority="interactive",client="zephyr"} 4
+fleet_llm_router_tokens_total{model="qwen4",upstream="qwen4-zephyr",direction="input",client="zephyr"} 1000000
+fleet_llm_router_tokens_total{model="qwen4",upstream="qwen4-zephyr",direction="output",client="zephyr"} 50000
+fleet_llm_router_tokens_total{model="qwen4-auto",upstream="qwen4-zephyr",direction="input",client="hermes-crew"} 200000
+fleet_llm_router_tokens_total{model="qwen4-auto",upstream="qwen4-zephyr",direction="output",client="hermes-crew"} 4000
+fleet_llm_router_generated_tokens_total{model="qwen4",upstream="qwen4-zephyr",client="zephyr"} 50000
+fleet_llm_router_generated_tokens_total{model="qwen4-auto",upstream="qwen4-zephyr",client="hermes-crew"} 4000
+fleet_llm_router_requests_total{method="POST",endpoint="/v1/chat/completions",status="200",upstream="qwen4-zephyr",client="zephyr"} 90
+fleet_llm_router_requests_total{method="POST",endpoint="/v1/chat/completions",status="499",upstream="qwen4-zephyr",client="zephyr"} 5
+fleet_llm_router_requests_total{method="POST",endpoint="/v1/chat/completions",status="200",upstream="qwen4-zephyr",client="hermes-crew"} 20
+fleet_llm_router_requests_total{method="POST",endpoint="/v1/chat/completions",status="502",upstream="qwen4-zephyr",client="hermes-crew"} 2
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4",upstream="qwen4-zephyr",client="zephyr",stream="true",le="1"} 0
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4",upstream="qwen4-zephyr",client="zephyr",stream="true",le="10"} 5
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4",upstream="qwen4-zephyr",client="zephyr",stream="true",le="30"} 8
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4",upstream="qwen4-zephyr",client="zephyr",stream="true",le="60"} 10
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4",upstream="qwen4-zephyr",client="zephyr",stream="true",le="300"} 10
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4",upstream="qwen4-zephyr",client="zephyr",stream="true",le="+Inf"} 10
+fleet_llm_router_time_to_first_token_seconds_sum{model="qwen4",upstream="qwen4-zephyr",client="zephyr",stream="true"} 250
+fleet_llm_router_time_to_first_token_seconds_count{model="qwen4",upstream="qwen4-zephyr",client="zephyr",stream="true"} 10
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4-auto",upstream="qwen4-zephyr",client="hermes-crew",stream="true",le="1"} 0
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4-auto",upstream="qwen4-zephyr",client="hermes-crew",stream="true",le="10"} 0
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4-auto",upstream="qwen4-zephyr",client="hermes-crew",stream="true",le="30"} 0
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4-auto",upstream="qwen4-zephyr",client="hermes-crew",stream="true",le="60"} 1
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4-auto",upstream="qwen4-zephyr",client="hermes-crew",stream="true",le="300"} 2
+fleet_llm_router_time_to_first_token_seconds_bucket{model="qwen4-auto",upstream="qwen4-zephyr",client="hermes-crew",stream="true",le="+Inf"} 2
+fleet_llm_router_time_to_first_token_seconds_sum{model="qwen4-auto",upstream="qwen4-zephyr",client="hermes-crew",stream="true"} 360
+fleet_llm_router_time_to_first_token_seconds_count{model="qwen4-auto",upstream="qwen4-zephyr",client="hermes-crew",stream="true"} 2
+fleet_llm_router_stream_seconds_sum{model="qwen4",upstream="qwen4-zephyr"} 500
+fleet_llm_router_stream_seconds_count{model="qwen4",upstream="qwen4-zephyr"} 10
+fleet_llm_router_stream_seconds_sum{model="qwen4-auto",upstream="qwen4-zephyr"} 30
+fleet_llm_router_stream_seconds_count{model="qwen4-auto",upstream="qwen4-zephyr"} 2
+fleet_llm_router_upstream_healthy{upstream="qwen4-zephyr"} 1
+"""
 
 
-def fake_transport(module, seen=None, inspect_entries=None, inspect_active=None):
+def fake_transport(module, seen=None, inspect_entries=None, inspect_active=None, metrics_text=None):
     """Point every network helper at canned responses."""
     inspect_entries = [] if inspect_entries is None else inspect_entries
     inspect_active = [] if inspect_active is None else inspect_active
+    metrics_text = METRICS_TEXT if metrics_text is None else metrics_text
 
     def record(url, token):
         if seen is not None:
@@ -76,7 +120,7 @@ def fake_transport(module, seen=None, inspect_entries=None, inspect_active=None)
     def fake_get_text(url, timeout=None, token=""):
         record(url, token)
         if url.endswith("/metrics"):
-            return METRICS_TEXT
+            return metrics_text
         raise AssertionError(f"unexpected text url {url}")
 
     module._get_json = fake_get_json
@@ -453,6 +497,163 @@ class McpSurface(unittest.TestCase):
         self.assertIn("router", result)
         self.assertIn("lanes", result)
         self.assertIn("origins", result)
+
+
+def rate_metrics(zephyr_gen, hermes_gen, prompt_in, zephyr_ttft_sum, zephyr_ttft_count,
+                 hermes_ttft_sum, hermes_ttft_count):
+    """Minimal raw gateway counters for rolling-rate tests."""
+    z_le10 = zephyr_ttft_count * 0.5
+    z_le60 = zephyr_ttft_count
+    h_le60 = hermes_ttft_count
+    return {
+        "fleet_llm_router_generated_tokens_total": [
+            ({"client": "zephyr"}, zephyr_gen),
+            ({"client": "hermes-crew"}, hermes_gen),
+        ],
+        "fleet_llm_router_tokens_total": [
+            ({"client": "zephyr", "direction": "input"}, prompt_in),
+            ({"client": "hermes-crew", "direction": "input"}, 200.0),
+        ],
+        "fleet_llm_router_time_to_first_token_seconds_bucket": [
+            ({"client": "zephyr", "le": "10"}, z_le10),
+            ({"client": "zephyr", "le": "60"}, z_le60),
+            ({"client": "zephyr", "le": "300"}, z_le60),
+            ({"client": "hermes-crew", "le": "10"}, 0.0),
+            ({"client": "hermes-crew", "le": "60"}, h_le60),
+            ({"client": "hermes-crew", "le": "300"}, h_le60),
+        ],
+        "fleet_llm_router_time_to_first_token_seconds_sum": [
+            ({"client": "zephyr"}, zephyr_ttft_sum),
+            ({"client": "hermes-crew"}, hermes_ttft_sum),
+        ],
+        "fleet_llm_router_time_to_first_token_seconds_count": [
+            ({"client": "zephyr"}, zephyr_ttft_count),
+            ({"client": "hermes-crew"}, hermes_ttft_count),
+        ],
+    }
+
+
+class InferenceMetrics(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_ai_fleet()
+
+    def test_summarize_metrics_reads_tokens_ttft_and_streams(self):
+        summary = self.mod.summarize_metrics(self.mod.parse_prometheus(RICH_METRICS_TEXT))
+        tokens = summary["tokens"]
+        self.assertEqual(tokens["input"], 1200000)
+        self.assertEqual(tokens["output"], 54000)
+        self.assertEqual(tokens["generated"], 54000)
+        zephyr = tokens["byClient"]["zephyr"]
+        self.assertEqual(zephyr["tokensIn"], 1000000)
+        self.assertEqual(zephyr["tokensOut"], 50000)
+        self.assertEqual(zephyr["requests"], 95)
+        self.assertEqual(zephyr["errors"], 5)
+        self.assertEqual(zephyr["models"], ["qwen4"])
+        hermes = tokens["byClient"]["hermes-crew"]
+        self.assertEqual(hermes["requests"], 22)
+        self.assertEqual(hermes["errors"], 2)
+        self.assertEqual(summary["ttft"]["count"], 12)
+        self.assertEqual(summary["ttft"]["meanSeconds"], 50.833)
+        self.assertEqual(summary["ttft"]["p50Seconds"], 16.667)
+        self.assertEqual(summary["ttft"]["p95Seconds"], 156.0)
+        self.assertEqual(summary["ttft"]["byClient"]["zephyr"]["p95Seconds"], 52.5)
+        self.assertEqual(summary["ttft"]["byClient"]["hermes-crew"]["p50Seconds"], 60.0)
+        self.assertEqual(summary["ttft"]["byClient"]["hermes-crew"]["p95Seconds"], 276.0)
+        self.assertEqual(summary["stream"]["count"], 12)
+        self.assertEqual(summary["stream"]["meanSeconds"], 44.167)
+        self.assertEqual(summary["lifetimeTokS"], 101.887)
+        self.assertEqual(summary["admissionWaitP50Seconds"], 3.0)
+        self.assertEqual(summary["admissionWaitP95Seconds"], 5.0)
+
+    def test_rolling_rates_and_ttft_from_snapshot_history(self):
+        base_raw = rate_metrics(50000.0, 4000.0, 1000000.0, 250.0, 10.0, 360.0, 2.0)
+        cur_raw = rate_metrics(50300.0, 4015.0, 1003000.0, 280.0, 12.0, 400.0, 3.0)
+        base = self.mod.snapshot_from_metrics(base_raw, 1000.0, "http://router.test:8088")
+        cur = self.mod.snapshot_from_metrics(cur_raw, 1030.0, "http://router.test:8088")
+        summary = self.mod.summarize_metrics(self.mod.parse_prometheus(RICH_METRICS_TEXT))
+        out = self.mod.build_inference_summary(summary, cur, [base])
+        self.assertAlmostEqual(out["tokS"], 315.0 / 30.0, places=3)
+        self.assertEqual(out["tokSWindowSeconds"], 30.0)
+        self.assertIsNone(out["tokS5m"])
+        self.assertAlmostEqual(out["prefillTokS"], 3000.0 / 30.0, places=3)
+        ttft = out["ttft"]
+        self.assertTrue(ttft["rolling"])
+        self.assertEqual(ttft["windowSeconds"], 30.0)
+        self.assertEqual(ttft["count"], 3)
+        self.assertEqual(ttft["p50Seconds"], 22.5)
+        self.assertEqual(ttft["p95Seconds"], 56.25)
+        sessions = {row["client"]: row for row in out["sessions"]}
+        self.assertAlmostEqual(sessions["zephyr"]["tokS"], 10.0, places=3)
+        self.assertAlmostEqual(sessions["hermes-crew"]["tokS"], 0.5, places=3)
+        self.assertEqual(sessions["zephyr"]["ttftP50Seconds"], 10.0)
+        self.assertEqual(sessions["zephyr"]["ttftP95Seconds"], 55.0)
+        self.assertTrue(sessions["zephyr"]["ttftRolling"])
+        self.assertEqual(sessions["zephyr"]["ttftWindowSeconds"], 30.0)
+        self.assertEqual(sessions["hermes-crew"]["ttftP50Seconds"], 35.0)
+        self.assertEqual(out["sessions"][0]["client"], "zephyr")
+        self.assertEqual(out["active"]["requests"], 5)
+        self.assertEqual(out["active"]["waiting"], 2)
+
+    def test_rolling_rates_fall_back_cleanly_on_first_sample_and_counter_reset(self):
+        raw = rate_metrics(50000.0, 4000.0, 1000000.0, 250.0, 10.0, 360.0, 2.0)
+        cur = self.mod.snapshot_from_metrics(raw, 1000.0, "http://router.test:8088")
+        summary = self.mod.summarize_metrics(self.mod.parse_prometheus(RICH_METRICS_TEXT))
+        first = self.mod.build_inference_summary(summary, cur, [])
+        self.assertIsNone(first["tokS"])
+        self.assertEqual(first["tokSAvg"], 101.887)
+        self.assertFalse(first["ttft"]["rolling"])
+        self.assertEqual(first["ttft"]["p50Seconds"], 16.667)
+        reset_raw = rate_metrics(100.0, 5.0, 1000000.0, 250.0, 10.0, 360.0, 2.0)
+        reset = self.mod.snapshot_from_metrics(reset_raw, 1030.0, "http://router.test:8088")
+        out = self.mod.build_inference_summary(summary, reset, [cur])
+        self.assertIsNone(out["tokS"])
+        self.assertIsNone(out["sessions"][0]["tokS"])
+
+    def test_collect_inference_persists_history_and_reports_ok(self):
+        summary = self.mod.summarize_metrics(self.mod.parse_prometheus(RICH_METRICS_TEXT))
+        router = {"ok": True, "url": "http://router.test:8088", "metrics": summary}
+        raw0 = rate_metrics(50000.0, 4000.0, 1000000.0, 250.0, 10.0, 360.0, 2.0)
+        raw1 = rate_metrics(50100.0, 4005.0, 1000500.0, 260.0, 11.0, 360.0, 2.0)
+        first = self.mod.collect_inference({}, router, raw0, now=2000.0)
+        self.assertTrue(first["ok"])
+        self.assertIsNone(first["tokS"])
+        self.assertIn("sessions", first)
+        second = self.mod.collect_inference({}, router, raw1, now=2030.0)
+        self.assertTrue(second["ok"])
+        self.assertAlmostEqual(second["tokS"], 105.0 / 30.0, places=3)
+        self.assertEqual(second["sessions"][0]["client"], "zephyr")
+        # The router response itself never carries the internal raw-metrics key.
+        self.assertNotIn("_rawMetrics", self.mod.collect_ai_fleet({
+            "routerUrls": ["http://router.test:8088"], "namespaces": [],
+            "modelDirs": [], "hosts": {},
+        })["router"])
+
+    def test_missing_metrics_degrades_to_unavailable(self):
+        out = self.mod.collect_inference({}, {"ok": True, "url": "x",
+                                              "metrics": {}, "metricsError": "no token"}, None)
+        self.assertFalse(out["ok"])
+        self.assertIn("no token", out["error"])
+
+
+class InferenceUiWiring(unittest.TestCase):
+    def test_panel_card_and_bar_surface_live_inference_metrics(self):
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        main = (ROOT / "Main.qml").read_text(encoding="utf-8")
+        desktop = (ROOT / "DesktopCard.qml").read_text(encoding="utf-8")
+        bar = (ROOT / "BarWidget.qml").read_text(encoding="utf-8")
+        self.assertIn('label: "Inference load"', panel)
+        self.assertIn("root.inferenceLoadSummary", panel)
+        self.assertIn("InferenceSessionRow", panel)
+        self.assertIn("StatCell", panel)
+        self.assertIn('text: "By session"', panel)
+        self.assertIn("aiInference", main)
+        self.assertIn('label: "Decode tok/s"', desktop)
+        self.assertIn('label: "TTFT p50 / p95"', desktop)
+        self.assertIn("aiInferenceSessionLine", desktop)
+        self.assertIn("Inference load", bar)
+        self.assertIn("tok/s", bar)
+        self.assertIn("formatRate", (ROOT / "util" / "format.js").read_text(encoding="utf-8"))
+        self.assertIn("formatSeconds", (ROOT / "util" / "format.js").read_text(encoding="utf-8"))
 
 
 class OriginUiWiring(unittest.TestCase):

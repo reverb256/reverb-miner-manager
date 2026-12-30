@@ -6,6 +6,9 @@ One JSON object on stdout, nothing else. Sources, in order of importance:
   router    ai-fleet-gateway /healthz, /v1/models, /metrics, /inspect
             (/metrics and /inspect only when a router token file is configured;
             /inspect is reduced to request metadata — prompt previews are dropped)
+  inference live decode/prefill tok/s, TTFT percentiles, queue and per-client
+            totals derived from the gateway counters with a small rolling
+            history file so rates work without a separate metrics backend
   k8s       the AI namespaces' pods and deployments, plus the IP-to-origin
             index (pod, node, configured host) for recent inference requests
   gpus      nvidia-smi, locally and over ssh for the rest of the fleet
@@ -38,6 +41,22 @@ from pathlib import Path
 HTTP_SECONDS = 4
 SSH_SECONDS = 5
 KUBECTL_SECONDS = 8
+
+# Rolling inference history. Snapshots of the gateway's cumulative counters
+# let the collector compute rates from wall-clock deltas; the file is local to
+# the desktop and never stores prompts, tokens, or response content.
+HISTORY_ENV = "AI_FLEET_HISTORY_FILE"
+HISTORY_MAX_AGE_SECONDS = 1200
+HISTORY_MAX_POINTS = 240
+NOW_WINDOW_SECONDS = 45
+NOW_MIN_BASELINE_AGE = 15
+NOW_MAX_BASELINE_AGE = 180
+SMOOTH_WINDOW_SECONDS = 300
+SMOOTH_MIN_BASELINE_AGE = 60
+SMOOTH_MAX_BASELINE_AGE = 900
+TTFT_WINDOW_SECONDS = 300
+TTFT_MIN_BASELINE_AGE = 20
+TTFT_MAX_BASELINE_AGE = 900
 
 # No private defaults: every value comes from the config file. An absent
 # section means an empty list, and each collector degrades on its own.
@@ -87,6 +106,7 @@ def _config():
         "routerTokenFile": str(section.get("routerTokenFile") or "").strip(),
         "clientTokenFile": str(section.get("clientTokenFile") or "").strip(),
         "sourceNamespaces": [str(n) for n in (section.get("sourceNamespaces") or []) if str(n).strip()],
+        "cacheDir": str((data.get("paths") or {}).get("cache_dir") or "").strip(),
         "hosts": hosts,
     }, path, ""
 
@@ -275,7 +295,477 @@ def summarize_metrics(metrics):
                 entry[name + "Seconds"] = hit if hit is not None else 0.0
         summary["latency"]["%s %s" % key] = entry
 
+    # Token, TTFT, streaming and queue-wait telemetry. Everything here comes
+    # from the router's own Prometheus families; no prompt or response content
+    # is ever read.
+    tokens = {"input": 0, "output": 0, "generated": 0, "byClient": {}}
+
+    def client_bucket(client):
+        return tokens["byClient"].setdefault(client, {
+            "tokensIn": 0, "tokensOut": 0, "generated": 0,
+            "requests": 0, "errors": 0, "models": [],
+        })
+
+    for labels, value in metrics.get("fleet_llm_router_tokens_total", []):
+        client = str(labels.get("client") or "-")
+        entry = client_bucket(client)
+        model = str(labels.get("model") or "")
+        if model and model not in entry["models"]:
+            entry["models"].append(model)
+        direction = str(labels.get("direction") or "")
+        if direction == "input":
+            tokens["input"] += value
+            entry["tokensIn"] += value
+        elif direction == "output":
+            tokens["output"] += value
+            entry["tokensOut"] += value
+
+    for labels, value in metrics.get("fleet_llm_router_generated_tokens_total", []):
+        client = str(labels.get("client") or "-")
+        entry = client_bucket(client)
+        model = str(labels.get("model") or "")
+        if model and model not in entry["models"]:
+            entry["models"].append(model)
+        tokens["generated"] += value
+        entry["generated"] += value
+
+    for labels, value in metrics.get("fleet_llm_router_requests_total", []):
+        client = str(labels.get("client") or "-")
+        entry = client_bucket(client)
+        count = int(round(value))
+        entry["requests"] += count
+        status = str(labels.get("status") or "")
+        try:
+            if int(status) >= 400:
+                entry["errors"] += count
+        except ValueError:
+            pass
+
+    for entry in tokens["byClient"].values():
+        entry["models"] = sorted(entry["models"])
+        for key in ("tokensIn", "tokensOut", "generated"):
+            entry[key] = int(round(entry[key]))
+    for key in ("input", "output", "generated"):
+        tokens[key] = int(round(tokens[key]))
+    summary["tokens"] = tokens
+
+    ttft_buckets, ttft_sums, ttft_counts = _hist_buckets_from_series(
+        metrics, "fleet_llm_router_time_to_first_token_seconds", by_client=True)
+    ttft_by_client = {}
+    overall_ttft_buckets = {}
+    for client, bucket_map in ttft_buckets.items():
+        for edge, count in bucket_map.items():
+            overall_ttft_buckets[edge] = overall_ttft_buckets.get(edge, 0.0) + count
+        ttft_by_client[client] = _hist_stats(
+            bucket_map, ttft_sums.get(client, 0.0), ttft_counts.get(client, 0.0))
+    ttft = _hist_stats(overall_ttft_buckets, sum(ttft_sums.values()),
+                       sum(ttft_counts.values()))
+    ttft["byClient"] = ttft_by_client
+    summary["ttft"] = ttft
+
+    stream_buckets, stream_sums, stream_counts = _hist_buckets_from_series(
+        metrics, "fleet_llm_router_stream_seconds", by_client=False)
+    stream_count = sum(stream_counts.values())
+    stream_sum = sum(stream_sums.values())
+    summary["stream"] = {
+        "count": int(round(stream_count)),
+        "sumSeconds": round(stream_sum, 3),
+        "meanSeconds": round(stream_sum / stream_count, 3) if stream_count > 0 else None,
+    }
+    generated_total = tokens["generated"]
+    summary["lifetimeTokS"] = (round(generated_total / stream_sum, 3)
+                               if stream_sum > 0 and generated_total > 0 else None)
+
+    wait_buckets, wait_sums, wait_counts = _hist_buckets_from_series(
+        metrics, "fleet_llm_router_admission_wait_seconds", by_client=False)
+    wait_stats = _hist_stats(wait_buckets.get("", {}), sum(wait_sums.values()),
+                             sum(wait_counts.values()))
+    summary["admissionWaitP50Seconds"] = wait_stats["p50Seconds"]
+    summary["admissionWaitP95Seconds"] = wait_stats["p95Seconds"]
+
     return summary
+
+
+def _hist_buckets_from_series(metrics, prefix, by_client=False):
+    """Aggregate cumulative histogram buckets and sum/count by series key."""
+    buckets = {}
+    sums = {}
+    counts = {}
+
+    def key_for(labels):
+        return str(labels.get("client") or "-") if by_client else ""
+
+    for labels, value in metrics.get(prefix + "_bucket", []):
+        le = labels.get("le")
+        if le is None or le == "+Inf":
+            continue
+        try:
+            edge = float(le)
+        except (TypeError, ValueError):
+            continue
+        key = key_for(labels)
+        bucket_map = buckets.setdefault(key, {})
+        bucket_map[edge] = bucket_map.get(edge, 0.0) + float(value)
+    for labels, value in metrics.get(prefix + "_sum", []):
+        key = key_for(labels)
+        sums[key] = sums.get(key, 0.0) + float(value)
+    for labels, value in metrics.get(prefix + "_count", []):
+        key = key_for(labels)
+        counts[key] = counts.get(key, 0.0) + float(value)
+    return buckets, sums, counts
+
+
+def _hist_quantile(buckets, count, fraction):
+    """Linear-interpolated quantile from cumulative histogram buckets."""
+    if not buckets or count <= 0:
+        return None
+    ordered = []
+    for edge, cumulative in buckets.items():
+        if str(edge) == "+Inf":
+            continue
+        try:
+            ordered.append((float(edge), float(cumulative)))
+        except (TypeError, ValueError):
+            continue
+    if not ordered:
+        return None
+    ordered.sort()
+    target = count * fraction
+    prev_edge, prev_count = 0.0, 0.0
+    for edge, cumulative in ordered:
+        if cumulative >= target:
+            if cumulative <= prev_count:
+                return round(edge, 3)
+            span = cumulative - prev_count
+            frac = max(0.0, min(1.0, (target - prev_count) / span))
+            return round(prev_edge + (edge - prev_edge) * frac, 3)
+        prev_edge, prev_count = edge, cumulative
+    return round(prev_edge, 3)
+
+
+def _hist_stats(buckets, sum_value, count):
+    try:
+        count_f = float(count or 0)
+    except (TypeError, ValueError):
+        count_f = 0.0
+    try:
+        sum_f = float(sum_value or 0)
+    except (TypeError, ValueError):
+        sum_f = 0.0
+    if count_f <= 0:
+        return {"count": 0, "meanSeconds": None, "p50Seconds": None, "p95Seconds": None}
+    return {
+        "count": int(round(count_f)),
+        "meanSeconds": round(sum_f / count_f, 3),
+        "p50Seconds": _hist_quantile(buckets, count_f, 0.50),
+        "p95Seconds": _hist_quantile(buckets, count_f, 0.95),
+    }
+
+
+def _snapshot_hist(metrics, prefix):
+    """Compact cumulative histogram snapshot for rolling TTFT deltas."""
+    buckets_by_client, sums, counts = _hist_buckets_from_series(
+        metrics, prefix, by_client=True)
+    overall_buckets = {}
+    for bucket_map in buckets_by_client.values():
+        for edge, count in bucket_map.items():
+            overall_buckets[edge] = overall_buckets.get(edge, 0.0) + count
+    clients = set(buckets_by_client) | set(sums) | set(counts)
+    by_client = {}
+    for client in clients:
+        bucket_map = buckets_by_client.get(client) or {}
+        by_client[client] = {
+            "buckets": {str(edge): round(float(count), 6)
+                        for edge, count in bucket_map.items()},
+            "sum": round(float(sums.get(client, 0.0)), 6),
+            "count": round(float(counts.get(client, 0.0)), 6),
+        }
+    return {
+        "buckets": {str(edge): round(float(count), 6)
+                    for edge, count in overall_buckets.items()},
+        "sum": round(float(sum(sums.values())), 6),
+        "count": round(float(sum(counts.values())), 6),
+        "byClient": by_client,
+    }
+
+
+def snapshot_from_metrics(metrics, ts, url=""):
+    """Persistable view of the gateway counters needed for rolling rates."""
+    gen_total = 0.0
+    gen_by_client = {}
+    for labels, value in metrics.get("fleet_llm_router_generated_tokens_total", []):
+        client = str(labels.get("client") or "-")
+        gen_by_client[client] = gen_by_client.get(client, 0.0) + float(value)
+        gen_total += float(value)
+    prompt_total = 0.0
+    prompt_by_client = {}
+    for labels, value in metrics.get("fleet_llm_router_tokens_total", []):
+        if str(labels.get("direction") or "") != "input":
+            continue
+        client = str(labels.get("client") or "-")
+        prompt_by_client[client] = prompt_by_client.get(client, 0.0) + float(value)
+        prompt_total += float(value)
+    return {
+        "t": float(ts),
+        "url": str(url or ""),
+        "gen": gen_total,
+        "genByClient": gen_by_client,
+        "prompt": prompt_total,
+        "promptByClient": prompt_by_client,
+        "ttft": _snapshot_hist(metrics, "fleet_llm_router_time_to_first_token_seconds"),
+    }
+
+
+def _history_path(config):
+    override = os.environ.get(HISTORY_ENV)
+    if override:
+        return Path(override).expanduser()
+    cache_dir = str((config or {}).get("cacheDir") or "").strip()
+    base = (Path(cache_dir).expanduser() if cache_dir
+            else Path.home() / ".cache" / "reverb-miner-manager")
+    return base / "ai-fleet-history.json"
+
+
+def _load_history(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    snapshots = data.get("snapshots") if isinstance(data, dict) else None
+    if not isinstance(snapshots, list):
+        return []
+    return [item for item in snapshots if isinstance(item, dict)]
+
+
+def _save_history(path, snapshots):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"version": 1, "snapshots": snapshots},
+                                  separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        return
+
+
+def _pick_baseline(prior, now_t, target_age, min_age, max_age):
+    best = None
+    best_score = None
+    for snap in prior or []:
+        try:
+            age = now_t - float(snap.get("t") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if age < min_age or age > max_age:
+            continue
+        score = abs(age - target_age)
+        if best is None or score < best_score:
+            best = snap
+            best_score = score
+    return best
+
+
+def _rate_pair(current, baseline, seconds):
+    if seconds <= 0:
+        return None
+    try:
+        delta = float(current) - float(baseline)
+    except (TypeError, ValueError):
+        return None
+    if delta < 0:
+        return None  # a gateway restart resets counters; do not invent a rate
+    return delta / seconds
+
+
+def _client_rate(current_by, baseline_by, client, seconds):
+    if not isinstance(current_by, dict) or not isinstance(baseline_by, dict):
+        return None
+    if client not in current_by or client not in baseline_by:
+        return None
+    return _rate_pair(current_by.get(client), baseline_by.get(client), seconds)
+
+
+def _hist_delta(current, baseline):
+    if not isinstance(current, dict) or not isinstance(baseline, dict):
+        return None
+    cur_buckets = current.get("buckets") if isinstance(current.get("buckets"), dict) else {}
+    base_buckets = baseline.get("buckets") if isinstance(baseline.get("buckets"), dict) else {}
+    buckets = {}
+    for key in set(cur_buckets) | set(base_buckets):
+        try:
+            delta = float(cur_buckets.get(key, 0.0) or 0.0) - float(base_buckets.get(key, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return None
+        if delta < -1e-6:
+            return None
+        buckets[key] = max(0.0, delta)
+    try:
+        delta_sum = float(current.get("sum") or 0.0) - float(baseline.get("sum") or 0.0)
+        delta_count = float(current.get("count") or 0.0) - float(baseline.get("count") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if delta_sum < -1e-6 or delta_count < -1e-6:
+        return None
+    return {"buckets": buckets, "sum": max(0.0, delta_sum), "count": max(0.0, delta_count)}
+
+
+def build_inference_summary(summary, snapshot, prior_snapshots):
+    """Rolling decode/prefill rates and TTFT plus per-client session rows."""
+    summary = summary if isinstance(summary, dict) else {}
+    tokens = summary.get("tokens") if isinstance(summary.get("tokens"), dict) else {}
+    ttft_summary = summary.get("ttft") if isinstance(summary.get("ttft"), dict) else {}
+    now_t = float(snapshot.get("t") or 0.0)
+    base_now = _pick_baseline(prior_snapshots, now_t, NOW_WINDOW_SECONDS,
+                              NOW_MIN_BASELINE_AGE, NOW_MAX_BASELINE_AGE)
+    base_smooth = _pick_baseline(prior_snapshots, now_t, SMOOTH_WINDOW_SECONDS,
+                                 SMOOTH_MIN_BASELINE_AGE, SMOOTH_MAX_BASELINE_AGE)
+    base_ttft = _pick_baseline(prior_snapshots, now_t, TTFT_WINDOW_SECONDS,
+                               TTFT_MIN_BASELINE_AGE, TTFT_MAX_BASELINE_AGE)
+    dt_now = (now_t - float(base_now.get("t") or 0.0)) if base_now else 0.0
+    dt_smooth = (now_t - float(base_smooth.get("t") or 0.0)) if base_smooth else 0.0
+    dt_ttft = (now_t - float(base_ttft.get("t") or 0.0)) if base_ttft else 0.0
+    tok_now = _rate_pair(snapshot.get("gen"), base_now.get("gen"), dt_now) if base_now else None
+    tok_smooth = (_rate_pair(snapshot.get("gen"), base_smooth.get("gen"), dt_smooth)
+                  if base_smooth else None)
+    prefill_now = (_rate_pair(snapshot.get("prompt"), base_now.get("prompt"), dt_now)
+                   if base_now else None)
+    prefill_smooth = (_rate_pair(snapshot.get("prompt"), base_smooth.get("prompt"), dt_smooth)
+                      if base_smooth else None)
+
+    ttft_stats = {
+        "count": int(ttft_summary.get("count") or 0),
+        "meanSeconds": ttft_summary.get("meanSeconds"),
+        "p50Seconds": ttft_summary.get("p50Seconds"),
+        "p95Seconds": ttft_summary.get("p95Seconds"),
+    }
+    ttft_window = 0.0
+    ttft_rolling = False
+    if base_ttft is not None:
+        delta_hist = _hist_delta(snapshot.get("ttft"), base_ttft.get("ttft"))
+        if delta_hist and delta_hist["count"] > 0:
+            stats = _hist_stats(delta_hist["buckets"], delta_hist["sum"], delta_hist["count"])
+            if stats["count"] > 0:
+                ttft_stats = stats
+                ttft_window = dt_ttft
+                ttft_rolling = True
+
+    by_client_tokens = (tokens.get("byClient")
+                        if isinstance(tokens.get("byClient"), dict) else {})
+    by_client_ttft = (ttft_summary.get("byClient")
+                      if isinstance(ttft_summary.get("byClient"), dict) else {})
+    client_names = set(by_client_tokens) | set(by_client_ttft)
+    client_names |= set((snapshot.get("genByClient") or {}).keys())
+    sessions = []
+    for client in client_names:
+        entry = by_client_tokens.get(client) if isinstance(by_client_tokens.get(client), dict) else {}
+        life_ttft = by_client_ttft.get(client) if isinstance(by_client_ttft.get(client), dict) else {}
+        client_now = (_client_rate(snapshot.get("genByClient"),
+                                   base_now.get("genByClient"), client, dt_now)
+                      if base_now else None)
+        client_smooth = (_client_rate(snapshot.get("genByClient"),
+                                      base_smooth.get("genByClient"), client, dt_smooth)
+                         if base_smooth else None)
+        client_ttft = {
+            "count": int(life_ttft.get("count") or 0),
+            "meanSeconds": life_ttft.get("meanSeconds"),
+            "p50Seconds": life_ttft.get("p50Seconds"),
+            "p95Seconds": life_ttft.get("p95Seconds"),
+        }
+        client_ttft_rolling = False
+        client_ttft_window = 0.0
+        if base_ttft is not None:
+            cur_hist = ((snapshot.get("ttft") or {}).get("byClient") or {}).get(client)
+            base_hist = ((base_ttft.get("ttft") or {}).get("byClient") or {}).get(client)
+            delta_hist = _hist_delta(cur_hist, base_hist)
+            if delta_hist and delta_hist["count"] > 0:
+                stats = _hist_stats(delta_hist["buckets"], delta_hist["sum"], delta_hist["count"])
+                if stats["count"] > 0:
+                    client_ttft = stats
+                    client_ttft_rolling = True
+                    client_ttft_window = dt_ttft
+        sessions.append({
+            "client": str(client),
+            "tokS": round(client_now, 3) if client_now is not None else None,
+            "tokS5m": round(client_smooth, 3) if client_smooth is not None else None,
+            "ttftP50Seconds": client_ttft["p50Seconds"],
+            "ttftP95Seconds": client_ttft["p95Seconds"],
+            "ttftMeanSeconds": client_ttft["meanSeconds"],
+            "ttftCount": client_ttft["count"],
+            "ttftRolling": client_ttft_rolling,
+            "ttftWindowSeconds": round(client_ttft_window, 1),
+            "tokensIn": int(entry.get("tokensIn") or 0),
+            "tokensOut": int(entry.get("tokensOut") or 0),
+            "requests": int(entry.get("requests") or 0),
+            "errors": int(entry.get("errors") or 0),
+            "models": list(entry.get("models") or []),
+        })
+    sessions.sort(key=lambda row: (
+        row["tokS"] if row["tokS"] is not None else -1.0,
+        row["tokensOut"], row["requests"]), reverse=True)
+
+    stream = summary.get("stream") if isinstance(summary.get("stream"), dict) else {}
+    return {
+        "tokS": round(tok_now, 3) if tok_now is not None else None,
+        "tokSWindowSeconds": round(dt_now, 1) if tok_now is not None else 0.0,
+        "tokS5m": round(tok_smooth, 3) if tok_smooth is not None else None,
+        "tokS5mWindowSeconds": round(dt_smooth, 1) if tok_smooth is not None else 0.0,
+        "tokSAvg": summary.get("lifetimeTokS"),
+        "prefillTokS": round(prefill_now, 3) if prefill_now is not None else None,
+        "prefillTokS5m": round(prefill_smooth, 3) if prefill_smooth is not None else None,
+        "ttft": {
+            "p50Seconds": ttft_stats["p50Seconds"],
+            "p95Seconds": ttft_stats["p95Seconds"],
+            "meanSeconds": ttft_stats["meanSeconds"],
+            "count": ttft_stats["count"],
+            "windowSeconds": round(ttft_window, 1),
+            "rolling": ttft_rolling,
+        },
+        "active": {
+            "requests": int(summary.get("activeRequests") or 0),
+            "waiting": int(summary.get("admissionWaiting") or 0),
+            "admissionActive": int(summary.get("admissionActive") or 0),
+        },
+        "tokens": {
+            "input": int(tokens.get("input") or 0),
+            "output": int(tokens.get("output") or 0),
+            "generated": int(tokens.get("generated") or 0),
+            "requests": int(summary.get("requestsTotal") or 0),
+        },
+        "stream": stream,
+        "sessions": sessions,
+    }
+
+
+def collect_inference(config, router, raw_metrics, now=None):
+    """Build the `inference` payload from one gateway /metrics scrape."""
+    if not isinstance(router, dict) or router.get("ok") is not True:
+        return {"ok": False, "error": str((router or {}).get("error") or "router unavailable"),
+                "sessions": []}
+    if not isinstance(raw_metrics, dict) or not raw_metrics:
+        return {"ok": False,
+                "error": str(router.get("metricsError") or "router metrics unavailable"),
+                "sessions": []}
+    try:
+        now_t = time.time() if now is None else float(now)
+        summary = router.get("metrics") if isinstance(router.get("metrics"), dict) else {}
+        url = str(router.get("url") or "")
+        snapshot = snapshot_from_metrics(raw_metrics, now_t, url)
+        path = _history_path(config)
+        history = _load_history(path)
+        history = [item for item in history
+                   if str(item.get("url") or "") == url
+                   and 0 <= now_t - float(item.get("t") or 0.0) <= HISTORY_MAX_AGE_SECONDS]
+        result = build_inference_summary(summary, snapshot, history)
+        history.append(snapshot)
+        history.sort(key=lambda item: float(item.get("t") or 0.0))
+        _save_history(path, history[-HISTORY_MAX_POINTS:])
+        result["ok"] = True
+        result["error"] = ""
+        result["url"] = url
+        result["updatedAt"] = int(now_t * 1000)
+        return result
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "sessions": []}
 
 
 def _number_or_none(value):
@@ -380,8 +870,9 @@ def collect_router(urls, token="", client_token=""):
             result["modelsError"] = str(exc)
         if token:
             try:
-                result["metrics"] = summarize_metrics(parse_prometheus(
-                    _get_text(base + "/metrics", token=token)))
+                raw_metrics = parse_prometheus(_get_text(base + "/metrics", token=token))
+                result["metrics"] = summarize_metrics(raw_metrics)
+                result["_rawMetrics"] = raw_metrics
             except Exception as exc:
                 result["metricsError"] = str(exc)
         else:
@@ -1018,7 +1509,9 @@ def collect_ai_fleet(config):
     model_dirs = config.get("modelDirs") or []
 
     router = collect_router(router_urls, _router_token(config), _client_token(config))
+    raw_metrics = router.pop("_rawMetrics", None) if isinstance(router, dict) else None
     router_lanes = lanes_from(router)
+    inference = collect_inference(config, router, raw_metrics)
     k8s = collect_k8s(namespaces)
     source_namespaces = config.get("sourceNamespaces") or []
     if source_namespaces and source_namespaces != namespaces:
@@ -1036,6 +1529,7 @@ def collect_ai_fleet(config):
         "router": router,
         "lanes": router_lanes,
         "discoveryLanes": discovery_from(router, router_lanes),
+        "inference": inference,
         "origins": origins,
         "k8s": k8s,
         "gpus": gpus,

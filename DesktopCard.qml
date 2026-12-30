@@ -801,26 +801,8 @@ Item {
             ? summaryColumn.implicitHeight + summaryShelf.implicitHeight + Style.space(22)
             : summaryColumn.implicitHeight + Style.space(16))
           radius: Style.cornerRadius + Style.space(4)
-          color: root.alpha(root.foreground, summaryHover.containsMouse ? 0.055 : 0.032)
           borderSpec: Border.none()
-
-          Behavior on color { ColorAnimation { duration: Style.duration(120) } }
-
-          MouseArea {
-            id: summaryHover
-            anchors.fill: parent
-            hoverEnabled: true
-            acceptedButtons: Qt.LeftButton
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.summaryExpanded = !root.summaryExpanded
-
-            PanelToolTip {
-              visible: summaryHover.containsMouse
-              fontFamily: root.fontFamily
-              text: (root.aiFleetText !== "" ? root.aiFleetText + "\n" : "")
-                + "Click to expand gateway and AI detail"
-            }
-          }
+          color: root.alpha(root.foreground, 0.032)
 
           Column {
             id: summaryColumn

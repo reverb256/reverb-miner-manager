@@ -1031,7 +1031,6 @@ Item {
                   foreground: root.foreground
                   urgent: root.urgent
                   fontFamily: root.fontFamily
-                  clockTick: root.clockTick
                 }
               }
             }

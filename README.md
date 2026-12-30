@@ -147,9 +147,11 @@ requests/tokens/reuse/drafts, conversation cache, GPU and host hardware, engine
 configuration, a bounded history and the last recent requests. Request ids,
 prompt bodies, arbitrary extra keys and bearer tokens are dropped at ingestion.
 An unreachable endpoint becomes `ok: false` with its error without hiding the
-other engines. The desktop card's **Inference engine** block shows the live
-rate, decode sparkline, slot occupancy bar, totals, hardware, config line and
-recent requests, with the full allowlisted payload on hover.
+other engines. The desktop card's **Inference engine** block is compact: it
+shows the live rate, decode sparkline, slot occupancy and slot rates, plus one
+Requests / Reuse / GPU / VRAM row. Product and model, engine config, cache,
+lifetime totals, drafts, slots and recent requests stay in the hover tooltip
+with the full allowlisted payload.
 
 ```json
 "ai_fleet": {

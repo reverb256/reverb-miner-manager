@@ -7,11 +7,11 @@ import qs.Ui
 import "../util/format.js" as Format
 
 // Inference engine card: direct /metrics detail for one configured engine
-// (Tundra-compatible JSON). The card shows live decode rate, a rolling decode
-// history, slot occupancy and per-slot rates, lifetime totals, hardware and a
-// compact config/recent-request summary. Hover shows the full allowlisted
-// payload (hardware, cache, engine config, every slot and recent request).
-// Motion is limited to the live pulse and smooth value transitions; all
+// (Tundra-compatible JSON). The compact card shows the live decode rate, a
+// rolling decode history, slot occupancy and per-slot rates, plus one row of
+// Requests, Reuse, GPU and VRAM. Hover shows the rest of the allowlisted
+// payload (product, hardware, engine config, cache, every slot, recent
+// requests). Motion is limited to the live pulse and value transitions; all
 // durations go through Style.duration and loops stop under reduce-motion.
 Item {
   id: root
@@ -20,7 +20,6 @@ Item {
   property color foreground: Commons.Color.foreground
   property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
-  property int clockTick: 0
 
   readonly property color dim: Qt.darker(root.foreground, 1.55)
   readonly property color accent: Commons.Color.accent
@@ -62,6 +61,7 @@ Item {
   readonly property bool liveMotion: Style.duration(1) > 0
   readonly property var historyBars: {
     var values = root.toList(root.history ? root.history.tokS : null)
+    if (values.length > 24) values = values.slice(values.length - 24)
     var out = []
     for (var i = 0; i < values.length; i++) {
       var v = root.num(values[i])
@@ -84,9 +84,8 @@ Item {
     if (root.active) return "warming up"
     return "idle"
   }
-  readonly property string recentHeader: root.recent.length > 0
-    ? "RECENT REQUESTS  ·  LAST " + Math.min(3, root.recent.length) + " OF " + root.recent.length : ""
-  readonly property string tipText: root.buildTooltip()
+  // Built only while hovered so polls do not format the full payload.
+  readonly property string tipText: hover.containsMouse ? root.buildTooltip() : ""
 
   function num(value) {
     if (value === null || value === undefined || value === "") return null
@@ -137,11 +136,6 @@ Item {
     return v === null ? "" : Format.formatTokens(v) + " reused"
   }
 
-  function outputText() {
-    var v = root.num(root.totals.outputTokens)
-    return v === null ? "—" : Format.formatTokens(v)
-  }
-
   function decodeMeanText() {
     var out = root.num(root.totals.outputTokens)
     var ms = root.num(root.totals.decodeMs)
@@ -151,25 +145,6 @@ Item {
 
   function draftsText() {
     return root.ok ? root.pctText(root.totals.draftsAccepted, root.totals.draftsOffered) : "—"
-  }
-
-  function draftsSub() {
-    var a = root.num(root.totals.draftsAccepted)
-    var b = root.num(root.totals.draftsOffered)
-    if (a === null || b === null || b <= 0) return ""
-    return Format.formatTokens(a) + " / " + Format.formatTokens(b)
-  }
-
-  function prefillText() {
-    var v = root.num(root.live.prefillTokSMean)
-    return v === null ? "—" : Format.formatRate(v) + " tok/s"
-  }
-
-  function prefillSub() {
-    var phase = String(root.live.phase || "")
-    if (phase !== "" && root.active) return "phase " + phase
-    var cap = root.num(root.spec.prefillCap)
-    return cap === null ? "prefill mean" : "cap " + Math.round(cap)
   }
 
   function gpuText() {
@@ -199,17 +174,6 @@ Item {
     return Format.formatStorage(free) + " free"
   }
 
-  function hostText() {
-    var used = root.num(root.hw.ramUsed)
-    return used === null ? "—" : Format.formatStorage(used)
-  }
-
-  function hostSub() {
-    var cpu = root.num(root.hw.cpu)
-    if (cpu === null) return "host RAM"
-    return "CPU " + cpu.toFixed(1) + "%"
-  }
-
   function slotLine() {
     if (!root.ok) return ""
     var parts = []
@@ -226,37 +190,6 @@ Item {
       return root.parallel > 0 ? String(root.parallel) + " slot capacity" : ""
     }
     return parts.join("  ·  ")
-  }
-
-  function configLine() {
-    if (!root.ok) return ""
-    var bits = []
-    var ctx = root.num(root.spec.context || root.spec.maxContext)
-    if (ctx !== null && ctx > 0) bits.push("ctx " + Format.formatTokens(ctx))
-    var kv = String(root.spec.kv || "")
-    if (kv !== "") bits.push("kv " + kv)
-    var drafting = String(root.spec.drafting || "")
-    if (drafting !== "") {
-      var draft = "draft " + drafting
-      var mtp = root.num(root.spec.mtpMax)
-      var sp = root.num(root.spec.spec)
-      if (mtp !== null || sp !== null) {
-        var nums = []
-        if (sp !== null && sp > 0) nums.push("spec " + Math.round(sp))
-        if (mtp !== null && mtp > 0) nums.push("mtp " + Math.round(mtp))
-        if (nums.length > 0) draft += " (" + nums.join(", ") + ")"
-      }
-      bits.push(draft)
-    }
-    var batch = root.num(root.spec.batchSlots)
-    if (batch !== null && batch > 0) bits.push("batch " + Math.round(batch))
-    var prefillCap = root.num(root.spec.prefillCap)
-    if (prefillCap !== null && prefillCap > 0) bits.push("prefill cap " + Math.round(prefillCap))
-    var workers = root.num(root.spec.poolWorkers)
-    if (workers !== null && workers > 0) bits.push("workers " + Math.round(workers))
-    var vramFree = root.num(root.spec.vramFreeMib)
-    if (vramFree !== null) bits.push("VRAM free " + Math.round(vramFree) + " MiB")
-    return bits.join("  ·  ")
   }
 
   function recentLine(row) {
@@ -611,7 +544,6 @@ Item {
                     ? root.accent
                     : root.alpha(root.accent, root.ok ? 0.55 : 0.18)
                   Behavior on height { NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
-                  Behavior on color { ColorAnimation { duration: Style.duration(180) } }
                 }
               }
             }
@@ -702,14 +634,14 @@ Item {
     }
 
     Row {
-      id: hudRowA
+      id: hudRow
       visible: root.ok
       width: parent.width
       spacing: 0
       readonly property real cellWidth: Math.max(0, Math.floor((width - 3) / 4))
 
       StatCell {
-        width: hudRowA.cellWidth
+        width: hudRow.cellWidth
         label: "Requests"
         value: root.ok && root.num(root.totals.requests) !== null ? String(Math.round(Number(root.totals.requests))) : "—"
         sub: root.ok ? root.promptText() : ""
@@ -725,7 +657,7 @@ Item {
       }
 
       StatCell {
-        width: hudRowA.cellWidth
+        width: hudRow.cellWidth
         label: "Reuse"
         value: root.ok ? root.reuseText() : "—"
         sub: root.ok ? root.reuseSub() : ""
@@ -742,56 +674,7 @@ Item {
       }
 
       StatCell {
-        width: hudRowA.cellWidth
-        label: "Output"
-        value: root.ok ? root.outputText() : "—"
-        sub: root.ok ? root.decodeMeanText() : ""
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-      }
-
-      Rectangle {
-        width: 1
-        height: Style.space(24)
-        anchors.verticalCenter: parent.verticalCenter
-        color: root.alpha(root.foreground, 0.07)
-      }
-
-      StatCell {
-        width: hudRowA.cellWidth
-        label: "Drafts"
-        value: root.ok ? root.draftsText() : "—"
-        sub: root.ok ? root.draftsSub() : ""
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-      }
-    }
-
-    Row {
-      id: hudRowB
-      visible: root.ok
-      width: parent.width
-      spacing: 0
-      readonly property real cellWidth: Math.max(0, Math.floor((width - 3) / 4))
-
-      StatCell {
-        width: hudRowB.cellWidth
-        label: "Prefill"
-        value: root.ok ? root.prefillText() : "—"
-        sub: root.ok ? root.prefillSub() : ""
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-      }
-
-      Rectangle {
-        width: 1
-        height: Style.space(24)
-        anchors.verticalCenter: parent.verticalCenter
-        color: root.alpha(root.foreground, 0.07)
-      }
-
-      StatCell {
-        width: hudRowB.cellWidth
+        width: hudRow.cellWidth
         label: "GPU"
         value: root.ok ? root.gpuText() : "—"
         sub: root.ok ? root.gpuSub() : ""
@@ -808,74 +691,12 @@ Item {
       }
 
       StatCell {
-        width: hudRowB.cellWidth
+        width: hudRow.cellWidth
         label: "VRAM"
         value: root.ok ? root.vramText() : "—"
         sub: root.ok ? root.vramSub() : ""
         foreground: root.foreground
         fontFamily: root.fontFamily
-      }
-
-      Rectangle {
-        width: 1
-        height: Style.space(24)
-        anchors.verticalCenter: parent.verticalCenter
-        color: root.alpha(root.foreground, 0.07)
-      }
-
-      StatCell {
-        width: hudRowB.cellWidth
-        label: "Host"
-        value: root.ok ? root.hostText() : "—"
-        sub: root.ok ? root.hostSub() : ""
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-      }
-    }
-
-    Text {
-      visible: root.ok && root.configLine() !== ""
-      width: parent.width
-      text: root.configLine()
-      color: root.dim
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.caption
-      elide: Text.ElideRight
-      maximumLineCount: 2
-      wrapMode: Text.WordWrap
-      textFormat: Text.PlainText
-    }
-
-    Column {
-      visible: root.ok && root.recent.length > 0
-      width: parent.width
-      spacing: Style.space(2)
-
-      Text {
-        width: parent.width
-        text: root.recentHeader
-        color: root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        font.bold: true
-        font.letterSpacing: 1.0
-        textFormat: Text.PlainText
-      }
-
-      Repeater {
-        model: root.recent.slice(0, 3)
-
-        Text {
-          required property var modelData
-
-          width: layout.width
-          text: { root.clockTick; return root.recentLine(modelData) }
-          color: root.dim
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          elide: Text.ElideRight
-          textFormat: Text.PlainText
-        }
       }
     }
   }

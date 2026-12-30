@@ -4,12 +4,12 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../Model.js" as Model
 
-// One lane chip: kind tag (INF / GPU / future), lane name, true state word
-// and a compact activity line. Colour is never the only cue — the state word
-// carries it and the dot/tone only reinforces it. The lane object is the
-// unified row from Model.laneRows, so a new lane kind renders with no view
-// change beyond a kind label.
+// One lane chip: kind tag (INF), lane name, true state word and a compact
+// activity line. Colour is never the only cue — the state word carries it and
+// the dot/tone only reinforces it. The lane object is the inference row from
+// Model.laneRows.
 Item {
   id: root
 
@@ -30,6 +30,7 @@ Item {
   readonly property string stateLabel: root.lane ? String(root.lane.stateLabel || root.lane.state || "unknown") : ""
   readonly property string detailText: root.lane ? String(root.lane.detailText || "") : ""
   readonly property string tipText: root.lane ? String(root.lane.tooltip || "") : ""
+  readonly property real load: root.lane ? Model.laneLoad(root.lane) : 0
 
   function alpha(color, amount) {
     return Qt.rgba(color.r, color.g, color.b, amount)
@@ -60,20 +61,48 @@ Item {
       width: parent.width
       implicitHeight: Math.max(statusDot.height, kindTag.implicitHeight, laneNameText.implicitHeight)
 
-      Rectangle {
-        id: statusDot
+      Item {
+        id: dotWrap
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
-        width: Style.space(5)
+        width: Style.space(7)
         height: width
-        radius: width / 2
-        color: root.toneColor
+
+        Rectangle {
+          id: pulseRing
+          anchors.centerIn: parent
+          width: parent.width
+          height: width
+          radius: width / 2
+          color: root.alpha(root.toneColor, 0.28)
+          visible: root.live
+          SequentialAnimation on scale {
+            running: root.live && root.visible
+            loops: Animation.Infinite
+            NumberAnimation { from: 0.65; to: 1.7; duration: 1400; easing.type: Easing.OutCubic }
+            NumberAnimation { from: 1.7; to: 0.65; duration: 0 }
+          }
+          SequentialAnimation on opacity {
+            running: root.live && root.visible
+            loops: Animation.Infinite
+            NumberAnimation { from: 0.65; to: 0.0; duration: 1400; easing.type: Easing.OutCubic }
+          }
+        }
+
+        Rectangle {
+          id: statusDot
+          anchors.centerIn: parent
+          width: Style.space(5)
+          height: width
+          radius: width / 2
+          color: root.toneColor
+        }
       }
 
       Text {
         id: kindTag
-        anchors.left: statusDot.right
-        anchors.leftMargin: Style.space(5)
+        anchors.left: dotWrap.right
+        anchors.leftMargin: Style.space(4)
         anchors.verticalCenter: parent.verticalCenter
         text: root.kindLabel
         color: root.dim
@@ -120,6 +149,26 @@ Item {
       font.pixelSize: Style.font.caption
       elide: Text.ElideRight
       textFormat: Text.PlainText
+    }
+
+    // Slim activity meter: load is in-flight seats over concurrency (inference)
+    // or a live mining/AI state (GPU lane). The track stays visible so an empty
+    // lane reads as idle, not as a missing widget.
+    Rectangle {
+      width: parent.width
+      height: Style.space(2)
+      radius: height / 2
+      color: root.alpha(root.foreground, 0.07)
+
+      Rectangle {
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: root.load > 0 ? Math.max(height, parent.width * root.load) : 0
+        radius: height / 2
+        color: root.toneColor
+        Behavior on width { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+      }
     }
   }
 

@@ -48,10 +48,14 @@ Reverb's explicit yes.
   `AI_WORKLOADS`, `K8S`, `TELEMETRY`, `PATHS`, `REVENUE`, `MCP`, `DEFAULTS`,
   `STATE_MACHINES`, `TIMEOUTS`, `CACHE`, `PROCESSES`, `SSH`, `CONTRACT`, `SWAP`,
   `SSH_OPTIONS`, `switch_siblings`, `hosts`, `find_miner`.
-- `poll.py` / `gpu.py` — read-only fleet and GPU probes. `reconcile.py` compares
-  configured AI workloads with live deployments (exit 2 when live state is
-  unknown); `reconcile.py --contract` checks the configured broker registry and
-  resident/renderer namespaces against the local inventory files.
+- `poll.py` / `gpu.py` — read-only fleet and GPU probes. `poll.py` treats a
+  broker summary with no GPU data (no `gpus`, 0 hashrate) as a miss so the row
+  falls back to SSH/local probing, and retries the miner API key Secret read
+  through live peer apiservers when the pinned kubeconfig endpoint fails.
+  `reconcile.py` compares configured AI workloads with live deployments (exit 2
+  when live state is unknown); `reconcile.py --contract` checks the configured
+  broker registry and resident/renderer namespaces against the local inventory
+  files.
 - `miner-control` / `ai-control` — control entry points; broker/k8s/NSSM paths
   are config-driven. `ai-control` is read-only (status only).
 - `prl-revenue` / `xmr-revenue` — keyless earnings estimates using

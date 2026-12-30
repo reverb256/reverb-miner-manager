@@ -822,14 +822,21 @@ class LaneAndVmUiWiring(unittest.TestCase):
         row = (ROOT / "components" / "DesktopRow.qml").read_text(encoding="utf-8")
         model = (ROOT / "Model.js").read_text(encoding="utf-8")
         lane_chip = (ROOT / "components" / "LaneChip.qml").read_text(encoding="utf-8")
+        lane_tile = (ROOT / "components" / "InferenceLaneTile.qml").read_text(encoding="utf-8")
         manifest = (ROOT / "manifest.json").read_text(encoding="utf-8")
         mcp = (ROOT / "reverb-miner-mcp").read_text(encoding="utf-8")
         self.assertIn("property var aiVm:", desktop)
         self.assertIn("aiVmVisible", desktop)
         self.assertIn('label: "Prefill tok/s"', desktop)
-        self.assertIn("LaneChip", desktop)
+        self.assertIn("InferenceLaneTile", desktop)
         self.assertIn("root.laneRows", desktop)
+        self.assertIn("root.inferenceLanes", desktop)
+        self.assertNotIn("gpuLanes", desktop)
+        self.assertNotIn("GPU lanes", desktop)
         self.assertIn("laneSummaryText", desktop)
+        self.assertIn("property var lane: null", lane_tile)
+        self.assertIn("seats", lane_tile)
+        self.assertIn("laneLoad", lane_chip)
         self.assertIn('label: "Lanes"', panel)
         self.assertIn("root.laneSummary", panel)
         self.assertIn("LaneChip", panel)
@@ -839,12 +846,13 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn("Lanes", bar)
         self.assertIn("AI using GPU", row)
         for name in ("function laneRows(", "function inferenceLanes(",
-                     "function peakminerLanes(", "function normalizeLane("):
+                     "function normalizeLane(", "function laneLoad("):
             self.assertIn(name, model)
+        self.assertNotIn("function peakminerLanes(", model)
         # Item.data is a read-only children list; never declare a `data` prop.
         self.assertNotIn("property var data", lane_chip)
         self.assertIn("property var lane: null", lane_chip)
-        self.assertIn('"version": "2.12.0"', manifest)
+        self.assertIn('"version": "2.12.3"', manifest)
         self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
         self.assertIn('"telemetry": {', mcp)
 

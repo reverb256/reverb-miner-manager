@@ -151,13 +151,26 @@ Item {
     return f && f.vm ? f.vm : null
   }
   readonly property bool aiVmVisible: root.aiVm !== null && root.aiVm.ok === true
-  // True lane rows: inference gateway lanes plus peakminer GPU lanes, in one
-  // normalized shape. New lane kinds need no card change.
-  readonly property var laneRows: Model.laneRows(
-    root.fleet ? root.fleet.aiFleet : null,
-    root.fleet ? root.fleet.miners : [],
-    root.fleet ? root.fleet.aiRows : [])
-  readonly property string laneSummaryText: Model.laneSummaryText(root.laneRows)
+  // Inference lane rows: gateway lanes in one normalized shape, sorted with
+  // working lanes first, then urgent ones, then the rest. Miners stay in the
+  // miner rows, not in the lane tiles.
+  readonly property var laneRows: Model.laneRows(root.fleet ? root.fleet.aiFleet : null)
+  readonly property var inferenceLanes: {
+    var out = []
+    var rows = root.laneRows || []
+    for (var i = 0; i < rows.length; i++) out.push(rows[i])
+    out.sort(function(a, b) { return root.laneRank(a) - root.laneRank(b) })
+    return out
+  }
+  readonly property string inferenceLaneSummaryText: Model.laneSummaryText(root.inferenceLanes)
+  readonly property string laneSummaryText: root.inferenceLaneSummaryText
+  function laneRank(lane) {
+    if (!lane) return 3
+    if (lane.active === true) return 0
+    if (String(lane.tone || "") === "urgent") return 1
+    if (lane.available === true) return 2
+    return 3
+  }
   readonly property bool aiGatewayVisible: root.aiFleetText !== ""
     || root.aiInferenceVisible || root.aiVmVisible || root.laneRows.length > 0
   function aiInferenceRate(data) {
@@ -936,30 +949,29 @@ Item {
             }
 
             SectionLabel {
-              visible: root.laneRows.length > 0
+              visible: root.inferenceLanes.length > 0
               width: parent.width
-              text: "Lanes"
-              rightText: root.laneSummaryText
+              text: "Inference lanes"
+              rightText: root.inferenceLaneSummaryText
               foreground: root.foreground
               fontFamily: root.fontFamily
             }
 
             Flow {
-              id: lanesFlow
-              visible: root.laneRows.length > 0
+              id: inferenceFlow
+              visible: root.inferenceLanes.length > 0
               width: parent.width
-              spacing: Style.space(5)
-              readonly property real chipWidth: Math.max(0, Math.floor((width - spacing * 2) / 3))
+              spacing: Style.space(6)
+              readonly property real tileWidth: Math.max(0, Math.floor((width - spacing) / 2))
 
               Repeater {
-                model: root.laneRows
+                model: root.inferenceLanes
 
-                LaneChip {
+                InferenceLaneTile {
                   required property var modelData
 
-                  width: lanesFlow.chipWidth
+                  width: inferenceFlow.tileWidth
                   lane: modelData
-                  compact: true
                   foreground: root.foreground
                   urgent: root.urgent
                   fontFamily: root.fontFamily

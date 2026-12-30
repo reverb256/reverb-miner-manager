@@ -533,14 +533,12 @@ Panel {
     return bits.join("  ·  ")
   }
 
-  // ---- Lanes: true availability and activity for every lane kind ---------
-  // ai-fleet.py emits inference lanes; Model.laneRows adds peakminer GPU lanes
-  // and keeps one normalized shape, so a new kind needs no view change.
+  // ---- Lanes: inference availability and activity -------------------------
+  // ai-fleet.py emits inference lanes; Model.laneRows keeps one normalized
+  // shape. Miners stay in the miner rows, not in the lane chips.
   readonly property var laneRows: {
     if (root.fleet && Array.isArray(root.fleet.laneRows)) return root.fleet.laneRows
-    return Model.laneRows(root.fleet ? root.fleet.aiFleet : null,
-      root.fleet ? root.fleet.miners : [],
-      root.fleet ? root.fleet.aiRows : [])
+    return Model.laneRows(root.fleet ? root.fleet.aiFleet : null)
   }
   readonly property string laneSummary: Model.laneSummaryText(root.laneRows)
   readonly property bool lanesVisible: root.laneRows.length > 0
@@ -1496,7 +1494,7 @@ Panel {
           }
         }
 
-        // ---- Lanes: availability + activity (inference + peakminer) -------
+        // ---- Lanes: inference availability + activity ----------------------
         PanelSeparator {
           visible: root.lanesVisible
           foreground: root.foreground

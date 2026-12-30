@@ -20,6 +20,7 @@ has no power, fall back to nvidia-smi when available.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -114,19 +115,42 @@ def _k8s_miner_api_key():
         if kubectl and secret_ns and secret_name:
             env = dict(os.environ)
             env.setdefault("KUBECONFIG", _expand(K8S.get("kubeconfig") or "~/.kube/config"))
-            try:
-                completed = subprocess.run(
-                    [kubectl, "-n", secret_ns, "get", "secret", secret_name,
-                     "-o", "json", "--request-timeout=4s"],
-                    capture_output=True, text=True, timeout=5, check=False, env=env,
-                )
-                if completed.returncode == 0:
+
+            def _read(server=None):
+                command = [kubectl]
+                if server:
+                    command += ["--server", "https://%s" % server]
+                command += ["-n", secret_ns, "get", "secret", secret_name,
+                            "-o", "json", "--request-timeout=4s"]
+                try:
+                    completed = subprocess.run(
+                        command, capture_output=True, text=True,
+                        timeout=5, check=False, env=env,
+                    )
+                except Exception:  # noqa: BLE001 - timeout/OSError reads as no key
+                    return ""
+                if completed.returncode != 0:
+                    return ""
+                try:
                     data = (json.loads(completed.stdout) or {}).get("data") or {}
                     encoded = data.get(secret_key) or ""
                     if isinstance(encoded, str) and encoded:
-                        key = base64.b64decode(encoded).decode("utf-8").strip()
-            except Exception:  # noqa: BLE001 - missing Secret leaves the row offline
-                key = ""
+                        return base64.b64decode(encoded).decode("utf-8").strip()
+                except Exception:  # noqa: BLE001 - malformed Secret reads as no key
+                    return ""
+                return ""
+
+            key = _read()
+            if not key:
+                # A stalled pinned endpoint must not make the SSH probe send
+                # no API key (401 -> row looks inactive). Retry through the
+                # configured peer apiservers, same as the deployment read.
+                for endpoint in _load_k8s_endpoints():
+                    if not _k8s_endpoints_alive(endpoint):
+                        continue
+                    key = _read(server=endpoint)
+                    if key:
+                        break
         _MINER_API_KEY_FROM_K8S = key
         return key
 
@@ -899,7 +923,17 @@ def broker_covered(vm_summaries, deploy_replicas):
             if k8s and deploy_replicas.get(k8s.get("deploy", "")) == 0:
                 continue  # paused: no live data required
             if (host, miner["port"]) in vm_summaries:
-                live_ports[miner["port"]] = vm_summaries[(host, miner["port"])]
+                vm_summary = vm_summaries[(host, miner["port"])]
+                # A broker row that carries no GPU data (hashrate 0 and
+                # empty gpus list) is not real telemetry — treat it as a
+                # miss so the row falls through to the ssh/local probe
+                # instead of rendering as inactive/0.
+                if not (isinstance(vm_summary, dict) and (
+                        vm_summary.get("gpus") or vm_summary.get("hashrate")
+                )):
+                    complete = False
+                    continue
+                live_ports[miner["port"]] = vm_summary
             else:
                 complete = False
         if complete:

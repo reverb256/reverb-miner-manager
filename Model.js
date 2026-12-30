@@ -295,14 +295,12 @@ function matchGpu(miner, gpus, claimed) {
   return fallback
 }
 // ---------------------------------------------------------------- lanes
-// One normalized shape for every lane kind the card and panel show:
-// inference gateway lanes and peakminer GPU lanes today. Another kind is
-// added later by returning the same fields from a normalizer or by passing
-// raw rows to laneRows(). Availability and activity stay separate: an active
-// lane is still available, an AI-held GPU is busy without looking broken, and
-// a failed health probe stays visible as down instead of disappearing.
+// One normalized shape for every inference lane the card, panel and bar show.
+// Availability and activity stay separate: an active lane is still available,
+// and a failed health probe stays visible as down instead of disappearing.
+// Miners are not lanes — they stay in the miner rows.
 
-var laneKindLabels = { inference: "INF", peakminer: "GPU" }
+var laneKindLabels = { inference: "INF" }
 
 function laneKindLabel(kind) {
   var key = String(kind || "")
@@ -313,25 +311,34 @@ function laneKindLabel(kind) {
 
 function laneStateLabel(state) {
   var s = String(state || "unknown")
-  if (s === "ai") return "AI using GPU"
-  if (s === "mining") return "mining"
-  if (s === "active") return "active"
-  if (s === "idle") return "idle"
-  if (s === "down") return "down"
-  if (s === "offline") return "offline"
-  if (s === "held") return "held"
-  if (s === "paused") return "paused"
+  if (s === "active" || s === "idle" || s === "down" || s === "offline") return s
   return "unknown"
 }
 
 function laneTone(state, available) {
   var s = String(state || "")
-  if (s === "active" || s === "mining" || s === "ai") return "accent"
-  if (s === "idle" || s === "paused" || s === "unknown") return "muted"
-  if (s === "down" || s === "offline" || s === "held") return "urgent"
+  if (s === "active") return "accent"
+  if (s === "idle" || s === "unknown") return "muted"
+  if (s === "down" || s === "offline") return "urgent"
   if (available === true) return "accent"
   if (available === false) return "urgent"
   return "muted"
+}
+
+// How busy an inference lane is right now, 0..1: in-flight seats over
+// concurrency, or a live throughput reading when concurrency is unknown.
+// Down/offline lanes never report load.
+function laneLoad(lane) {
+  if (!lane) return 0
+  var state = String(lane.state || "")
+  if (state === "down" || state === "offline") return 0
+  var act = lane.activity && typeof lane.activity === "object" ? lane.activity : ({})
+  var concurrency = Number(lane.concurrency || 0)
+  var inFlight = Number(act.inFlight || 0)
+  if (concurrency > 0) return Math.max(0, Math.min(1, inFlight / concurrency))
+  if (Number(act.tokS || 0) > 0 || Number(act.prefillTokS || 0) > 0) return 1
+  if (lane.active === true) return 1
+  return 0
 }
 
 function shortRate(value) {
@@ -427,14 +434,14 @@ function normalizeLane(raw, fallbackKind) {
   if (available === undefined || available === null) {
     if (src.healthy === true) available = true
     else if (src.healthy === false) available = false
-    else if (state === "active" || state === "idle" || state === "mining") available = true
-    else if (state === "down" || state === "offline" || state === "held" || state === "paused" || state === "ai") available = false
+    else if (state === "active" || state === "idle") available = true
+    else if (state === "down" || state === "offline") available = false
     else available = null
   } else {
     available = !!available
   }
   var act = src.activity && typeof src.activity === "object" ? src.activity : ({})
-  var active = act.active === true || state === "active" || state === "mining" || state === "ai"
+  var active = act.active === true || state === "active"
   var name = String(src.label || src.name || src.id || "")
   var row = {
     id: String(src.id || (kind + ":" + name)),
@@ -477,7 +484,7 @@ function inferenceLanes(aiFleet) {
 
 // The AI workload resident on a miner's GPU: exact broker id first, then a
 // kind/model match on the same host and card. Shared by the card row and the
-// peakminer lane so both agree on which AI work is holding the GPU.
+// panel miner row so both agree on which AI work is holding the GPU.
 function residentForMiner(miner, aiRows) {
   if (!miner) return null
   var rows = aiRows || []
@@ -498,102 +505,11 @@ function residentForMiner(miner, aiRows) {
   return null
 }
 
-function peakminerLanes(miners, aiRows) {
-  var list = miners || []
-  var out = []
-  for (var i = 0; i < list.length; i++) {
-    var miner = list[i]
-    if (!miner) continue
-    var host = String(miner.host || "")
-    var unit = String(miner.unit || (miner.k8s && miner.k8s.deploy) || "")
-    var rawLabel = String(miner.label || unit || host)
-    var name = gpuShortName(rawLabel)
-    if (name === "") name = rawLabel
-    var online = miner.online === true
-    var paused = miner.paused === true
-    var hashrate = Number(miner.hashrate || 0)
-    var shareRate = Number(miner.shareRatePerHour || 0)
-    var companion = residentForMiner(miner, aiRows)
-    var aiBusy = online && hashrate <= 0
-      && (miner.brokerActivityPaused === true
-          || (!!companion && String(companion.state || "") === "active"))
-    var state = "offline"
-    if (paused) state = String(miner.pausedBy || "") !== "" ? "held" : "paused"
-    else if (!online) state = miner.hostReachable === false ? "unknown" : "offline"
-    else if (aiBusy) state = "ai"
-    else if (hashrate > 0) state = "mining"
-    else state = "idle"
-    var available = online && !paused && !aiBusy
-    var detail = ""
-    if (state === "mining") {
-      detail = shortHashrate(hashrate)
-      if (shareRate > 0) detail += " · " + Math.round(shareRate) + " sh/h"
-    } else if (state === "ai") {
-      var who = companion ? String(companion.label || companion.id || "") : ""
-      var cut = who.indexOf(" · ")
-      if (cut > 0) who = who.slice(0, cut)
-      detail = who !== "" ? "AI " + who : "AI workload active"
-    } else if (state === "idle") {
-      detail = "0 H/s · ready"
-    } else if (state === "held") {
-      detail = "by " + String(miner.pausedBy || "another actor")
-      if (String(miner.pausedReason || "") !== "") detail += " · " + String(miner.pausedReason)
-    } else if (state === "paused") {
-      detail = "paused"
-    } else if (state === "unknown") {
-      detail = "host unreachable"
-    } else {
-      detail = "unit not running"
-    }
-    if (detail.length > 42) detail = detail.slice(0, 39) + "..."
-    var tip = []
-    tip.push("GPU  " + name + (host !== "" ? "  ·  " + host : ""))
-    tip.push("state " + laneStateLabel(state) + "  ·  " + (available ? "available" : "unavailable"))
-    if (unit !== "") tip.push("unit " + unit)
-    var readings = [shortHashrate(hashrate)]
-    if (shareRate > 0) readings.push(Math.round(shareRate) + " sh/h")
-    if (Number(miner.power || 0) > 0) readings.push(Number(miner.power).toFixed(0) + " W")
-    if (Number(miner.temp || 0) > 0) readings.push(Number(miner.temp).toFixed(0) + " °C")
-    tip.push(readings.join("  ·  "))
-    if (companion) tip.push("resident AI " + String(companion.label || companion.id || "")
-      + " · " + String(companion.state || "unknown"))
-    if (miner.brokerActivityPaused === true) tip.push("broker activity paused: AI holds the GPU")
-    if (String(miner.brokerResident || "") !== "") tip.push("resident " + String(miner.brokerResident))
-    if (String(miner.pausedReason || "") !== "") tip.push("reason " + String(miner.pausedReason))
-    out.push(normalizeLane({
-      id: "peakminer:" + (unit || rawLabel),
-      kind: "peakminer",
-      label: name,
-      host: host,
-      source: "peakminer",
-      state: state,
-      available: available,
-      detailText: detail,
-      activity: {
-        active: state === "mining" || state === "ai",
-        hashrate: hashrate,
-        shareRatePerHour: shareRate,
-        brokerActivityPaused: miner.brokerActivityPaused === true
-      },
-      tooltip: tip.join("\n")
-    }, "peakminer"))
-  }
-  return out
-}
-
-// Unified lane list for every view: inference lanes, peakminer GPU lanes and
-// any extra lane rows a future source supplies in the same shape.
-function laneRows(aiFleet, miners, aiRows, extra) {
-  var out = inferenceLanes(aiFleet)
-  var peak = peakminerLanes(miners, aiRows)
-  for (var i = 0; i < peak.length; i++) out.push(peak[i])
-  if (Array.isArray(extra)) {
-    for (var j = 0; j < extra.length; j++) {
-      if (!extra[j]) continue
-      out.push(normalizeLane(extra[j], extra[j].kind || "lane"))
-    }
-  }
-  return out
+// Lane list for every view: inference gateway lanes only. Miners stay in
+// the miner rows; a GPU that mines or hosts an AI workload is not an
+// inference lane.
+function laneRows(aiFleet) {
+  return inferenceLanes(aiFleet)
 }
 
 function laneSummary(lanes) {

@@ -490,20 +490,6 @@ Item {
               onClicked: if (root.fleet) root.fleet.refresh()
             }
 
-            Button {
-              text: "Panel"
-              visible: false
-              bordered: false
-              foreground: Commons.Color.foreground
-              accent: root.accent
-              background: root.alpha(root.foreground, 0.055)
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              horizontalPadding: Style.space(9)
-              verticalPadding: Style.space(4)
-              tooltipText: "Open the full fleet panel"
-              onClicked: if (root.hostWidget) root.hostWidget.open()
-            }
           }
         }
 
@@ -962,19 +948,6 @@ Item {
               textFormat: Text.PlainText
             }
 
-            Button {
-              text: "Open full panel"
-              visible: false
-              bordered: false
-              foreground: root.foreground
-              accent: root.accent
-              background: root.alpha(root.foreground, 0.055)
-              fontFamily: root.fontFamily
-              fontSize: Style.font.caption
-              horizontalPadding: Style.space(8)
-              verticalPadding: Style.space(3)
-              onClicked: if (root.hostWidget) root.hostWidget.open()
-            }
           }
 
           Text {

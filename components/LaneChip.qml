@@ -89,13 +89,15 @@ Item {
   readonly property string activitySub: {
     if (!root.lane) return ""
     if (root.down) return ""
+    // Non-breaking spaces keep a value with its unit, and the separator with the
+    // part before it, when the sub line wraps in a narrow column.
     var parts = []
     if (root.tokS > 0 && root.prefillTokS > 0)
-      parts.push("prefill " + Format.formatRate(root.prefillTokS))
-    if (root.reqPerMin > 0) parts.push(Format.formatRate(root.reqPerMin) + " req/min")
-    if (root.errPerMin > 0) parts.push(Format.formatRate(root.errPerMin) + " err/min")
-    if (root.inFlight > 0 && root.seatCount <= 0) parts.push(root.inFlight + " in flight")
-    if (parts.length > 0) return parts.join("  ·  ")
+      parts.push("prefill\u00a0" + Format.formatRate(root.prefillTokS))
+    if (root.reqPerMin > 0) parts.push(Format.formatRate(root.reqPerMin) + "\u00a0req/\u2060min")
+    if (root.errPerMin > 0) parts.push(Format.formatRate(root.errPerMin) + "\u00a0err/\u2060min")
+    if (root.inFlight > 0 && root.seatCount <= 0) parts.push(root.inFlight + "\u00a0in\u00a0flight")
+    if (parts.length > 0) return parts.join("\u00a0· ")
     var detail = root.detailText
     if (detail !== "" && detail !== root.activityValue) return detail
     if (root.stateKey === "idle") return "ready"
@@ -161,8 +163,8 @@ Item {
     implicitHeight: wideBody.implicitHeight
     height: implicitHeight
 
-    readonly property real seatsWidth: root.seatCount > 0 ? Style.space(86) : 0
-    readonly property real activityWidth: Math.min(Style.space(204), Math.max(Style.space(92), root.width * 0.44))
+    readonly property real seatsWidth: root.seatCount > 0 ? Style.space(78) : 0
+    readonly property real activityWidth: Math.min(Style.space(190), Math.max(Style.space(92), root.width * 0.40))
 
     Item {
       id: wideBody
@@ -292,6 +294,9 @@ Item {
         spacing: Style.space(1)
 
         Text {
+          // The state word already sits in the identity column; hide the
+          // primary line when it would only repeat that word.
+          visible: root.activityValue !== "" && root.activityValue !== root.stateLabel
           width: parent.width
           horizontalAlignment: Text.AlignRight
           text: root.activityValue
@@ -311,7 +316,7 @@ Item {
           color: root.activitySubColor
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
-          wrapMode: Text.Wrap
+          wrapMode: Text.WordWrap
           maximumLineCount: 2
           elide: Text.ElideRight
           textFormat: Text.PlainText

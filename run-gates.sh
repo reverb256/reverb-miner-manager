@@ -23,6 +23,13 @@ echo "== MCP tool surface =="
 python3 reverb-miner-mcp --config "$REVERB_MINER_MANAGER_CONFIG" --list-tools >/dev/null
 echo "mcp tools ok"
 
+echo "== Model.js lane model tests =="
+if command -v node >/dev/null 2>&1; then
+  node --test tests/model_lanes.test.mjs
+else
+  echo "node not found; skipped"
+fi
+
 echo "== Unit tests =="
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 

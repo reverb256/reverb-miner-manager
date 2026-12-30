@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.reverb256.miners",
   "name": "Reverb Miner Manager",
-  "version": "2.14.3",
+  "version": "2.14.4",
   "author": "reverb256",
   "license": "MIT",
   "description": "Fleet-wide GPU work management in the Omarchy bar: per-GPU utilization, VRAM, power, temperature, clocks and owning workload; miners with hashrate, power, pause/resume and estimated PRL/XMR earnings, with an independent LLM load/unload control when the broker declares a resident model lane; LLM, image/audio and transcode workloads; k3s GPU pods; on-disk model inventory; AI inference fleet - router health, per-lane concurrency, in-flight seats, admission waits, live decode/prefill tok/s, TTFT percentiles, per-session token rates, VictoriaMetrics 5m gateway stats, true inference lane availability/activity with layout-aware chips (wide activity rows for busy lanes, compact chips for idle/down lanes), and recent/in-flight request origins resolved to pods, nodes and configured hosts; Strata inference hosts - served model, owner and context read directly over /v1/models, with start/stop control over ssh (the WMI start survives the disconnect). All hosts, miners, namespaces and endpoints come from one JSON config. Read-only by default; control needs an explicit click plus confirmation.",

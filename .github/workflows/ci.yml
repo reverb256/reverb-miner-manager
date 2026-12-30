@@ -44,6 +44,11 @@ jobs:
           python3 reverb-miner-config validate --config config.example.json >/dev/null
           python3 reverb-miner-config validate --config tests/fixtures/config.json >/dev/null
           python3 reverb-miner-mcp --config tests/fixtures/config.json --list-tools >/dev/null
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Model.js lane model tests (Node)
+        run: node --test tests/model_lanes.test.mjs
       - name: Unit tests (no cluster needed)
         env:
           REVERB_MINER_MANAGER_CONFIG: tests/fixtures/config.json

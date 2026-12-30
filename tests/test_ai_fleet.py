@@ -918,12 +918,12 @@ class CardOverviewHierarchyWiring(unittest.TestCase):
         self.assertNotIn("root.openPanel()", desktop)
         self.assertNotIn("openPanelForMiner", desktop)
         self.assertNotIn("root.hostWidget.togglePanel", desktop)
+        self.assertNotIn("root.hostWidget.open()", desktop)
         self.assertIn("summaryExpanded", desktop)
         self.assertIn("toggleGpuDetail", desktop)
         self.assertIn("selectedGpuKey", desktop)
         self.assertIn("GpuDetail", desktop)
         self.assertIn("engineForMiner", desktop)
-        self.assertIn("Click to expand gateway and AI detail", desktop)
         for needle in ("InferenceEngineCard", "LaneChip", "LaneDetail",
                        "StatCell", "inferenceFlow", "engineColumn",
                        "aiGatewayPrefillText", "aiInferenceSessionLine"):
@@ -1271,7 +1271,7 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn("gatewaySummaryShort", desktop)
         self.assertNotIn("root.hostWidget.togglePanel", desktop)
         self.assertNotIn("root.openPanel()", desktop)
-        self.assertIn("root.hostWidget.open()", desktop)
+        self.assertNotIn("root.hostWidget.open()", desktop)
         self.assertNotIn("InferenceEngineCard", desktop)
         self.assertNotIn("LaneChip", desktop)
         self.assertNotIn("LaneDetail", desktop)

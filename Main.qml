@@ -744,7 +744,7 @@ Item {
     return vm && typeof vm === "object" ? vm : ({})
   }
   readonly property bool aiVmOk: root.aiVm.ok === true
-  readonly property var laneRows: Model.laneRows(root.aiFleet, root.miners, root.aiRows)
+  readonly property var laneRows: Model.laneRows(root.aiFleet)
   readonly property string laneSummaryText: Model.laneSummaryText(root.laneRows)
   readonly property var aiMetrics: aiRouter.metrics || ({})
   readonly property var aiInference: {

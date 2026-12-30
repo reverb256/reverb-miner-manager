@@ -19,10 +19,10 @@ existing installs and pins keep working.
 - **MCP**: `reverb-miner-mcp` (Python stdio + optional HTTP JSON-RPC server) and
   `mcp.example.json` for MCP clients. AI fleet state is exposed read-only as
   `ai_fleet_status` (router health, VictoriaMetrics 5m gateway stats, true
-  lane availability/activity for inference and peakminer lanes, in-flight
-  seats, and recent/in-flight inference request origins). Strata hosts are
-  exposed read-only as `strata_status` and controlled through
-  `strata_control` (`mcp.allow_control`).
+  inference lane availability/activity, in-flight seats, and recent/in-flight
+  inference request origins). Strata hosts are exposed read-only as
+  `strata_status` and controlled through `strata_control`
+  (`mcp.allow_control`).
 - **Windows manager**: `windows/ReverbMinerManager/` (WPF, .NET 10, win-x64).
 
 ## Quick start
@@ -148,15 +148,26 @@ to the local rolling inference snapshot instead of showing stale numbers.
 Lanes are normalized to one shape (`kind`, `available`, `state`, `activity`)
 assembled from `/healthz` chains, `/roster`, `/v1/models`, `/metrics` and
 `/inspect`; VM samples are merged in afterwards. Configured lanes that fail
-health stay visible as `down` instead of disappearing with `/v1/models`,
-unknown upstreams seen in metrics or inspect become rows at runtime, and
-`Model.js` adds `peakminer` GPU lanes from the miner poll with true activity:
-`mining`, `AI using GPU` (online, zero hashrate while the broker reports
-activity paused or a resident AI workload is active), `idle`, `paused`, `held`
-or `offline`. `Model.laneRows()` also accepts extra lane rows in the same shape,
-so a new lane kind needs no view change. The desktop card gateway strip (VM
-stats plus lane chips), the panel's **Lanes** section and the bar tooltip
-surface both kinds.
+health stay visible as `down` instead of disappearing with `/v1/models`, and
+unknown upstreams seen in metrics or inspect become rows at runtime. Lanes are
+for inference only — miners stay in the miner rows, which keep their own `AI
+using GPU`, `mining`, `idle`, `paused`, `held` and `offline` states. The
+desktop card shows inference lanes as activity tiles — decode/prefill rate,
+in-flight seat pips over concurrency, a live pulse and a load spine. The
+panel's **Lanes** section and the bar tooltip surface the same inference lanes.
+
+### Miner API key and broker fallback
+
+`poll.py` reads the miner API key from the Kubernetes Secret named by
+`k8s.miner_api_key` (`secret_namespace`, `secret_name`, `secret_key`) through
+the configured kubeconfig endpoint. When that read fails or stalls, it retries
+through live peer apiservers from `k8s.endpoints_file` (a reachable HTTPS probe
+picks the peers; each read has a short request timeout), then caches the key
+for the poll. Keep the key in the Secret, not in the user config.
+
+Broker `summary` rows count as telemetry only when they carry GPU data. A
+summary with no `gpus` and 0 hashrate is a miss, so the miner row falls through
+to the SSH/local probe instead of rendering as inactive.
 
 ### Strata inference hosts
 

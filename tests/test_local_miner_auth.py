@@ -42,6 +42,9 @@ class LocalMinerAuth(unittest.TestCase):
     def setUp(self):
         self.poll.MINER_API_KEY = ""
         self.poll._MINER_API_KEY_FROM_K8S = None
+        endpoints = mock.patch.object(self.poll, "_load_k8s_endpoints", return_value=())
+        endpoints.start()
+        self.addCleanup(endpoints.stop)
 
     def test_k8s_secret_supplies_and_caches_api_key(self):
         payload = base64.b64encode(b"secret-key").decode("ascii")
@@ -54,6 +57,31 @@ class LocalMinerAuth(unittest.TestCase):
         args = run.call_args[0][0]
         self.assertEqual(args[:8], ["/usr/bin/kubectl", "-n", "mining", "get", "secret",
                                     "miner-api-key", "-o", "json"])
+
+    def test_endpoints_alive_probe_uses_http_client(self):
+        response = mock.Mock(status=401)
+        connection = mock.Mock()
+        connection.getresponse.return_value = response
+        with mock.patch.object(self.poll.http.client, "HTTPSConnection",
+                               return_value=connection):
+            self.assertTrue(self.poll._k8s_endpoints_alive("10.0.0.2:6443"))
+
+    def test_k8s_secret_lookup_fails_over_to_peer_apiserver(self):
+        payload = base64.b64encode(b"secret-key").decode("ascii")
+        failed = mock.Mock(returncode=1, stdout="")
+        completed = mock.Mock(returncode=0, stdout=json.dumps({"data": {"api-key": payload}}))
+        with mock.patch.object(self.poll, "kubectl_bin", return_value="/usr/bin/kubectl"), \
+                mock.patch.object(self.poll, "_load_k8s_endpoints",
+                                  return_value=("10.0.0.2:6443",)), \
+                mock.patch.object(self.poll, "_k8s_endpoints_alive", return_value=True), \
+                mock.patch.object(self.poll.subprocess, "run",
+                                  side_effect=[failed, completed]) as run:
+            self.assertEqual(self.poll._k8s_miner_api_key(), "secret-key")
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args[0][0][:7], [
+            "/usr/bin/kubectl", "--server", "https://10.0.0.2:6443",
+            "-n", "mining", "get", "secret",
+        ])
 
     def test_concurrent_lookup_fetches_key_once(self):
         payload = base64.b64encode(b"secret-key").decode("ascii")

@@ -101,6 +101,17 @@ class ConfigAndFleet(unittest.TestCase):
         redacted = self.cfgmod.redact({"apiToken": "secret", "nested": {"password": "x"}, "host": "alpha"})
         self.assertEqual(redacted, {"apiToken": "***", "nested": {"password": "***"}, "host": "alpha"})
 
+    def test_broker_covered_ignores_empty_gpu_summary(self):
+        empty = {"hashrate": 0, "power_w": 0, "gpus": []}
+        self.assertEqual(
+            self.poll.broker_covered({("alpha", 4069): empty}, {}), {}
+        )
+        real = {"hashrate": 1e13, "power_w": 100,
+                "gpus": [{"id": 0, "hashrate": 1e13}]}
+        covered = self.poll.broker_covered({("alpha", 4069): real}, {})
+        self.assertIn("alpha", covered)
+        self.assertEqual(covered["alpha"][4069], real)
+
     def test_fleet_exports_and_helpers(self):
         fleet = self.fleet
         self.assertEqual(fleet.hosts(), ["alpha", "beta", "winbox"])

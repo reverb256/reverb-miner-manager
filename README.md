@@ -148,10 +148,13 @@ configuration, a bounded history and the last recent requests. Request ids,
 prompt bodies, arbitrary extra keys and bearer tokens are dropped at ingestion.
 An unreachable endpoint becomes `ok: false` with its error without hiding the
 other engines. The desktop card's **Inference engine** block is compact: it
-shows the live rate, decode sparkline, slot occupancy and slot rates, plus one
-Requests / Reuse / GPU / VRAM row. Product and model, engine config, cache,
-lifetime totals, drafts, slots and recent requests stay in the hover tooltip
-with the full allowlisted payload.
+shows the live decode aggregate across its active slots, the request average
+since first token (`tok_s_mean`), a decode sparkline, slot occupancy and slot
+rates, plus one Requests / Reuse / GPU / VRAM row. When the engine omits
+`live.tok_s` while a new request reads its prompt, the card sums the decoding
+slots; when only prompt reading is active, the hero shows the prefill rate.
+Product and model, engine config, cache, lifetime totals, drafts, slots and
+recent requests stay in the hover tooltip with the full allowlisted payload.
 
 ```json
 "ai_fleet": {

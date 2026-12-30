@@ -844,7 +844,7 @@ class LaneAndVmUiWiring(unittest.TestCase):
         # Item.data is a read-only children list; never declare a `data` prop.
         self.assertNotIn("property var data", lane_chip)
         self.assertIn("property var lane: null", lane_chip)
-        self.assertIn('"version": "2.12.0"', manifest)
+        self.assertIn('"version": "2.13.0"', manifest)
         self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
         self.assertIn('"telemetry": {', mcp)
 

@@ -492,6 +492,7 @@ Item {
 
             Button {
               text: "Panel"
+              visible: false
               bordered: false
               foreground: Commons.Color.foreground
               accent: root.accent
@@ -805,7 +806,7 @@ Item {
           }
         }
 
-        // ---- Gateway and AI summary: one quiet line each, click for depth ---
+        // ---- Gateway and AI summary: one quiet line each, no click ---
         BorderSurface {
           id: summaryTile
           visible: root.aiSummaryText !== "" || root.gatewayVisible
@@ -814,26 +815,10 @@ Item {
             ? summaryColumn.implicitHeight + summaryShelf.implicitHeight + Style.space(22)
             : summaryColumn.implicitHeight + Style.space(16))
           radius: Style.cornerRadius + Style.space(4)
-          color: root.alpha(root.foreground, summaryHover.containsMouse ? 0.055 : 0.032)
+          color: root.alpha(root.foreground, 0.032)
           borderSpec: Border.none()
 
           Behavior on color { ColorAnimation { duration: Style.duration(120) } }
-
-          MouseArea {
-            id: summaryHover
-            anchors.fill: parent
-            hoverEnabled: true
-            acceptedButtons: Qt.LeftButton
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.summaryExpanded = !root.summaryExpanded
-
-            PanelToolTip {
-              visible: summaryHover.containsMouse
-              fontFamily: root.fontFamily
-              text: (root.aiFleetText !== "" ? root.aiFleetText + "\n" : "")
-                + "Click to expand gateway and AI detail"
-            }
-          }
           Column {
             id: summaryColumn
             anchors.left: parent.left
@@ -962,6 +947,7 @@ Item {
 
             Button {
               text: "Open full panel"
+              visible: false
               bordered: false
               foreground: root.foreground
               accent: root.accent

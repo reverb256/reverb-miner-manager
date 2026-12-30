@@ -572,7 +572,12 @@ Item {
   function pause(miner) { runAction("pause", miner) }
   function resume(miner) { runAction("resume", miner) }
   // EVICT mode: pause the miner AND evict its resident model (extra RAM/VRAM).
+  // Kept for scripts/MCP; the row's second control drives the resident alone.
   function evict(miner) { runAction("evict", miner) }
+  // LLM load/unload: broker resident-only path. The miner's own pause/resume
+  // stays on the checkbox and is not changed by these two actions.
+  function llmLoad(miner) { runAction("llm-load", miner) }
+  function llmUnload(miner) { runAction("llm-unload", miner) }
 
   // Switch mining software: `miner-control set <host> <unit> <binary>` writes
   // the new NSSM Application binary, then starts the service.

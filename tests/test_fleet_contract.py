@@ -163,6 +163,10 @@ class ConfigAndFleet(unittest.TestCase):
         self.assertIn('"POST", "/start"', control_src)
         self.assertIn('"POST", "/hold"', control_src)
         self.assertIn('"POST", "/force-release"', control_src)
+        self.assertIn('"POST", "/preempt"', control_src)
+        self.assertIn('"POST", "/release"', control_src)
+        self.assertIn('"residentOnly": True', control_src)
+        self.assertIn('"llm-unload"', control_src)
         self.assertNotIn("start = POST /release", control_src)
 
     def test_qml_layout_and_model_contract(self):
@@ -215,10 +219,13 @@ class ConfigAndFleet(unittest.TestCase):
         self.assertIn("companionText", miner_row)
         self.assertIn("probe down", miner_row)
         self.assertIn("activityText", ai_row)
-        self.assertIn("canEvict", miner_row)
+        self.assertIn("hasLlm", miner_row)
+        self.assertIn("llmLoaded", miner_row)
         self.assertIn("brokerHoldMode", miner_row)
-        self.assertIn("onEvictRequested", panel)
-        self.assertIn('runAction("evict"', main_qml)
+        self.assertIn("onLlmUnloadRequested", panel)
+        self.assertIn("onLlmLoadRequested", panel)
+        self.assertIn('runAction("llm-unload"', main_qml)
+        self.assertIn('runAction("llm-load"', main_qml)
 
     def test_inference_origin_observability_is_wired_into_the_panel(self):
         panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")

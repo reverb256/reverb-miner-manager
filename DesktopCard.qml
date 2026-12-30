@@ -797,7 +797,8 @@ Item {
               companion: root.residentForMiner(modelData.miner)
               fleet: root.fleet
               onToggleRequested: if (root.fleet && modelData.miner) root.fleet.toggle(modelData.miner)
-              onEvictRequested: if (root.fleet && modelData.miner) root.fleet.evict(modelData.miner)
+              onLlmLoadRequested: if (root.fleet && modelData.miner) root.fleet.llmLoad(modelData.miner)
+              onLlmUnloadRequested: if (root.fleet && modelData.miner) root.fleet.llmUnload(modelData.miner)
             }
           }
         }

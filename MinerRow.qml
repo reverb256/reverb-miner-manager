@@ -98,17 +98,25 @@ Item {
     && !!root.miner.softwareOptions && root.miner.softwareOptions.length > 1
 
   // Two pause modes for a broker-managed card with a resident model:
-  // HOLD (checkbox) pauses the miner and keeps the resident; EVICT (RAM button)
+  // HOLD (checkbox) pauses the miner and keeps the resident; the LLM button
   // also scales the resident to 0 when extra RAM/VRAM is needed.
   readonly property bool evictHeld: !!root.miner && root.paused
     && root.miner.brokerHeld === true
     && (String(root.miner.brokerHoldMode || "") === "evict"
         || root.miner.brokerResidentEvicted === true)
-  readonly property bool canEvict: !root.unknown && root.controllable
-    && !!root.miner && String(root.miner.brokerResident || "") !== ""
+  // Independent LLM load/unload control: shown only on a card whose broker
+  // entry advertises a resident model lane. Loaded means the resident is not
+  // evicted and its companion workload (when known) is not paused.
+  readonly property bool hasLlm: !!root.miner
+    && String(root.miner.brokerResident || "") !== ""
+  readonly property bool llmLoaded: root.hasLlm
     && root.miner.brokerResidentEvicted !== true
-    && String(root.miner.brokerHoldMode || "") !== "evict"
-    && root.pausedBy === ""
+    && !(root.companion && root.companion.managed === true
+         && root.companion.state === "paused")
+  readonly property bool canToggleLlm: !root.unknown && root.controllable
+    && root.hasLlm && root.pausedBy === ""
+  readonly property string llmName: root.miner
+    ? String(root.miner.brokerResident || "resident") : "resident"
 
   // Fixed two-slot control lane. Both slots are reserved on every row, even
   // when only one is populated, so the meter column and the identity column
@@ -186,7 +194,7 @@ Item {
   }
 
   // One-line mode detail for a user-owned pause: the default HOLD keeps the
-  // resident model, EVICT frees it as well.
+  // resident model, the LLM button loads/unloads it independently.
   readonly property string modeDetailText: {
     if (!root.miner || !root.paused) return ""
     if (root.evictHeld) return "resident evicted"
@@ -259,13 +267,15 @@ Item {
   }
 
   signal toggleRequested()
-  signal evictRequested()
+  signal llmLoadRequested()
+  signal llmUnloadRequested()
 
   // Stopping a miner is deliberate: the first click ARMS this row (the box
   // turns urgent and shows "!"), a second click within 5 s commits, and the
   // arm expiring cancels. Resuming needs a single click. Nothing in this
   // panel can stop a miner without the explicit click-plus-confirm pair.
   property bool stopConfirm: false
+  property bool llmConfirm: false
 
   function wouldStop() {
     if (!root.miner) return false
@@ -283,9 +293,16 @@ Item {
     root.toggleRequested()
   }
 
-  function requestEvict() {
-    if (root.busy || !root.canEvict) return
-    root.evictRequested()
+  function requestLlmToggle() {
+    if (root.busy || !root.canToggleLlm) return
+    if (root.llmLoaded && !root.llmConfirm) {
+      root.llmConfirm = true
+      llmConfirmTimer.restart()
+      return
+    }
+    root.llmConfirm = false
+    if (root.llmLoaded) root.llmUnloadRequested()
+    else root.llmLoadRequested()
   }
 
   Timer {
@@ -293,6 +310,13 @@ Item {
     interval: 5000
     repeat: false
     onTriggered: root.stopConfirm = false
+  }
+
+  Timer {
+    id: llmConfirmTimer
+    interval: 5000
+    repeat: false
+    onTriggered: root.llmConfirm = false
   }
 
   function alpha(color, amount) {
@@ -509,30 +533,40 @@ Item {
           }
         }
 
-        // EVICT mode: second slot when another actor is not holding the card.
-        // Pauses the miner AND evicts its resident model to free extra RAM.
+        // LLM load/unload: the second slot works the card's resident model on
+        // its own through the broker's resident-only path. The checkbox stays
+        // the miner's pause/resume; this control appears only when the broker
+        // reports a resident lane for this GPU.
         Item {
-          id: evictControl
+          id: llmControl
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
-          visible: root.canEvict
+          visible: root.canToggleLlm
           width: root.controlBoxSize
           height: root.controlBoxSize
 
           BorderSurface {
-            id: evictBox
+            id: llmBox
             anchors.fill: parent
             radius: Style.cornerRadius + Style.space(2)
-            color: root.alpha(root.foreground, evictMouse.containsMouse ? 0.11 : 0.035)
-            borderSpec: Border.flat(root.alpha(root.foreground, 0.22), 1)
+            color: root.llmLoaded
+              ? root.alpha(root.accent, llmMouse.containsMouse ? 0.28 : 0.20)
+              : root.alpha(root.foreground, llmMouse.containsMouse ? 0.10 : 0.035)
+            borderSpec: root.llmConfirm
+              ? Border.flat(root.alpha(root.urgent, 0.75), 1)
+              : root.llmLoaded
+                ? Border.flat(root.alpha(root.accent, 0.62), 1)
+                : Border.flat(root.alpha(root.foreground, 0.22), 1)
             opacity: root.busy ? 0.55 : 1
 
             Behavior on color { ColorAnimation { duration: Style.duration(120) } }
 
             Text {
               anchors.centerIn: parent
-              text: "RAM"
-              color: evictMouse.containsMouse ? root.foreground : root.dim
+              text: root.busy ? "…" : (root.llmConfirm ? "!" : "LLM")
+              color: root.busy ? root.dim
+                : (root.llmConfirm ? root.urgent
+                  : (root.llmLoaded ? root.foreground : root.alpha(root.foreground, 0.62)))
               font.family: root.fontFamily
               font.pixelSize: Math.max(8, Math.round(Style.font.caption * 0.9))
               font.bold: true
@@ -541,17 +575,19 @@ Item {
           }
 
           MouseArea {
-            id: evictMouse
+            id: llmMouse
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.requestEvict()
+            onClicked: root.requestLlmToggle()
             PanelToolTip {
-              visible: evictMouse.containsMouse
+              visible: llmMouse.containsMouse
               fontFamily: root.fontFamily
-              text: "Evict mode — pause miner and evict "
-                + String(root.miner && root.miner.brokerResident || "resident")
-                + " (frees extra RAM/VRAM)"
+              text: root.llmConfirm
+                ? "Click again to unload — " + root.llmName
+                : (root.llmLoaded
+                    ? "LLM loaded — " + root.llmName + " · click to unload"
+                    : "LLM unloaded — click to load " + root.llmName)
             }
           }
         }
@@ -767,8 +803,10 @@ Item {
         lines.push(root.stopConfirm
           ? "click again to pause — stopping a miner needs confirmation"
           : "checkbox: hold — pause miner, keep resident / resume")
-        if (root.canEvict)
-          lines.push("RAM button: evict mode — pause miner and evict resident (extra RAM)")
+        if (root.canToggleLlm)
+          lines.push(root.llmLoaded
+            ? "LLM button: unload " + root.llmName + " (miner keeps its own state)"
+            : "LLM button: load " + root.llmName + " (miner keeps its own state)")
       }
       return lines.join("\n")
     }

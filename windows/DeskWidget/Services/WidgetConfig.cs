@@ -35,6 +35,10 @@ namespace DeskWidget.Services
         public bool ClickThrough { get; set; } = true;
         /// <summary>Optional fleet-llm-router base URL; empty disables the AI models line.</summary>
         public string RouterUrl { get; set; } = "";
+        /// <summary>Optional path to a file with the router client bearer token.</summary>
+        public string RouterTokenFile { get; set; } = "";
+        /// <summary>Optional environment variable name that holds the router client bearer token.</summary>
+        public string RouterTokenEnv { get; set; } = "";
         /// <summary>Local llama-server ports to probe for /slots is_processing.</summary>
         public List<int> InferencePorts { get; set; } = new();
         /// <summary>Remote "host:port" inference probes.</summary>
@@ -52,6 +56,51 @@ namespace DeskWidget.Services
                 "DeskWidget", "config.json");
 
         public const string ConfigEnvVar = "REVERB_DESK_WIDGET_CONFIG";
+
+        /// <summary>
+        /// Resolve the router client bearer token from RouterTokenFile, then
+        /// RouterTokenEnv. Returns "" when neither yields a non-empty token so
+        /// callers skip authenticated requests instead of sending 401s.
+        /// </summary>
+        public string ResolveRouterToken()
+        {
+            var file = (RouterTokenFile ?? "").Trim();
+            if (file.Length > 0)
+            {
+                try
+                {
+                    file = Environment.ExpandEnvironmentVariables(file);
+                    if (file == "~")
+                    {
+                        file = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    }
+                    else if (file.StartsWith("~/") || file.StartsWith("~\\"))
+                    {
+                        file = Path.Combine(
+                            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                            file.Substring(2));
+                    }
+                    if (File.Exists(file))
+                    {
+                        var token = File.ReadAllText(file).Trim();
+                        if (token.Length > 0) return token;
+                    }
+                }
+                catch { /* unreadable token file: fall through to env var */ }
+            }
+
+            var envName = (RouterTokenEnv ?? "").Trim();
+            if (envName.Length > 0)
+            {
+                try
+                {
+                    var token = (Environment.GetEnvironmentVariable(envName) ?? "").Trim();
+                    if (token.Length > 0) return token;
+                }
+                catch { /* unreadable environment: no token */ }
+            }
+            return "";
+        }
 
         public static WidgetConfig Load()
         {
@@ -85,6 +134,9 @@ namespace DeskWidget.Services
             if (Opacity < 0.3) Opacity = 0.92;
             if (string.IsNullOrWhiteSpace(Corner)) Corner = "BottomRight";
             if (string.IsNullOrWhiteSpace(GpuApiPath)) GpuApiPath = "/summary";
+            RouterUrl = (RouterUrl ?? "").Trim();
+            RouterTokenFile = (RouterTokenFile ?? "").Trim();
+            RouterTokenEnv = (RouterTokenEnv ?? "").Trim();
             if (Fleet == null || Fleet.Count == 0)
             {
                 Fleet.Add(new FleetHost

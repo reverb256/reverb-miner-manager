@@ -247,6 +247,18 @@ Highlights:
 - Build with `windows/ReverbMinerManager/build.sh` or `dotnet publish` on
   Windows; do not build on an interactive operator workstation.
 
+### Windows desktop widget
+
+`windows/DeskWidget/` builds `DeskWidget.exe` (WPF, self-contained win-x64) with
+`windows/DeskWidget/build.sh` on a build host. It reads `widget-config.json`
+next to the executable, `%APPDATA%\DeskWidget\config.json`, or the path in
+`REVERB_DESK_WIDGET_CONFIG`. The optional AI line needs `routerUrl` plus an
+ai-fleet-gateway client bearer token from either `routerTokenFile` (a token-file
+path; `~` and `%VAR%` are expanded) or `routerTokenEnv` (the name of an
+environment variable that holds the token). If neither yields a non-empty
+token, `/v1/models` is skipped so the widget never sends unauthenticated 401s.
+Never put a plaintext token in `widget-config.json` or the sample config.
+
 ## Verification
 
 CI runs on GitHub-hosted `ubuntu-latest` (public repo; self-hosted runners are

@@ -610,13 +610,15 @@ function fleetBaselineLow(miners, hashrate) {
   return ratio >= 0 && ratio < lowFraction
 }
 
-// "95% of expected  ·  150–173 TH/s" — empty when there is no band or no
-// reading, so the hero hides the line instead of comparing against nothing.
+// "95% of expected  ·  150–173" — empty when there is no band or no reading,
+// so the hero hides the line instead of comparing against nothing. The hero
+// total above it already carries the TH/s unit, and leaving the unit off lets
+// the line fit the narrower panel hero without eliding the range.
 function fleetBaselineText(miners, hashrate) {
   var band = fleetBaseline(miners)
   var ratio = fleetBaselineRatio(miners, hashrate)
   if (!band || ratio < 0) return ""
-  return Math.round(ratio * 100) + "% of expected  ·  " + band.min + "–" + band.max + " TH/s"
+  return Math.round(ratio * 100) + "% of expected  ·  " + band.min + "–" + band.max
 }
 
 // --------------------------------------------------- lane request drill-down

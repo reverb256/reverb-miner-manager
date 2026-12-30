@@ -314,6 +314,7 @@ def _tool_ai_fleet_status(loaded, *_):
                 "url": str(item.get("url") or "").strip(),
                 "tokenFile": str(item.get("tokenFile") or "").strip(),
                 "lane": str(item.get("lane") or "").strip(),
+                "host": str(item.get("host") or "").strip(),
             }
             for item in (section.get("engineMetrics") or [])
             if isinstance(item, dict)

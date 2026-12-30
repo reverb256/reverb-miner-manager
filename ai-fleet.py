@@ -142,6 +142,7 @@ def _config():
                 "url": str(item.get("url") or "").strip(),
                 "tokenFile": str(item.get("tokenFile") or "").strip(),
                 "lane": str(item.get("lane") or "").strip(),
+                "host": str(item.get("host") or "").strip(),
             }
             for item in (section.get("engineMetrics") or [])
             if isinstance(item, dict)
@@ -2484,8 +2485,9 @@ def collect_engines(entries):
         endpoint = url if url.endswith("/metrics") else url + "/metrics"
         name = str(entry.get("name") or "").strip() or endpoint
         lane = str(entry.get("lane") or "").strip()
+        host = _bounded_text(str(entry.get("host") or "").strip(), 64)
         base = {"name": _bounded_text(name, 64), "lane": _bounded_text(lane, 64),
-                "url": endpoint, "ok": False, "error": "", "collectedAt": _now_ms(),
+                "host": host, "url": endpoint, "ok": False, "error": "", "collectedAt": _now_ms(),
                 "product": "", "productVersion": "", "engineTime": None, "model": "",
                 "live": {}, "slots": [], "totals": {}, "hardware": {},
                 "cache": {}, "engine": {}, "history": {}, "recent": []}
@@ -2496,6 +2498,7 @@ def collect_engines(entries):
             clean = sanitize_engine_metrics(raw, name=name, lane=lane, endpoint=endpoint)
             clean["ok"] = True
             clean["error"] = ""
+            clean["host"] = host
             clean["collectedAt"] = _now_ms()
             out.append(clean)
         except Exception as exc:  # degrade one engine, never blank the fleet

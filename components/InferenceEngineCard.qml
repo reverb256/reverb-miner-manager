@@ -32,8 +32,8 @@ Item {
   readonly property var cache: root.eng.cache && typeof root.eng.cache === "object" ? root.eng.cache : ({})
   readonly property var spec: root.eng.engine && typeof root.eng.engine === "object" ? root.eng.engine : ({})
   readonly property var history: root.eng.history && typeof root.eng.history === "object" ? root.eng.history : ({})
-  readonly property var slots: root.ok && Array.isArray(root.eng.slots) ? root.eng.slots : []
-  readonly property var recent: root.ok && Array.isArray(root.eng.recent) ? root.eng.recent : []
+  readonly property var slots: root.ok ? root.toList(root.eng.slots) : []
+  readonly property var recent: root.ok ? root.toList(root.eng.recent) : []
   readonly property string stateKey: String(root.live.state || (root.ok ? "unknown" : "unreachable")).toLowerCase()
   readonly property real running: Math.max(0, Number(root.live.running || 0))
   readonly property real parallel: Math.max(0, Number(root.live.parallel || root.slots.length || 0))
@@ -61,7 +61,7 @@ Item {
   }
   readonly property bool liveMotion: Style.duration(1) > 0
   readonly property var historyBars: {
-    var values = root.history && Array.isArray(root.history.tokS) ? root.history.tokS : []
+    var values = root.toList(root.history ? root.history.tokS : null)
     var out = []
     for (var i = 0; i < values.length; i++) {
       var v = root.num(values[i])
@@ -92,6 +92,19 @@ Item {
     if (value === null || value === undefined || value === "") return null
     var n = Number(value)
     return isFinite(n) ? n : null
+  }
+
+  // Repeater wraps object modelData, and nested lists can arrive as array-like
+  // wrappers where Array.isArray() is false. Normalize to a real JS array once.
+  function toList(value) {
+    if (value === null || value === undefined) return []
+    if (Array.isArray(value)) return value
+    if (typeof value === "object" && typeof value.length === "number") {
+      var out = []
+      for (var i = 0; i < value.length; i++) out.push(value[i])
+      return out
+    }
+    return []
   }
 
   function alpha(color, amount) {

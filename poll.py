@@ -15,6 +15,11 @@ Hosts may declare `source: "api"`, `source: "collector"`, or use the ssh
 fallback. Collector payloads are validated before use; a failed validation
 falls back to ssh. Some miner builds report power_w: null; when the miner API
 has no power, fall back to nvidia-smi when available.
+
+The optional `strata` section adds one OpenAI-compatible inference endpoint
+per configured host, probed directly by host IP (`GET /v1/models`) — an
+additive section that reports its own degradation and never takes the miners
+down with it.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -58,7 +64,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fleet import (  # noqa: E402
     FLEET, SSH_OPTIONS, SSH_BASIC_OPTIONS, AI_WORKLOADS, switch_siblings, K8S,
-    TELEMETRY, PATHS, DEFAULTS, STATE_MACHINES, TIMEOUTS,
+    TELEMETRY, PATHS, DEFAULTS, STATE_MACHINES, TIMEOUTS, STRATA,
 )
 import gpu  # noqa: E402
 import state as state_mod  # noqa: E402
@@ -1992,6 +1998,138 @@ def build_ai_rows(deploy_state, workloads=None):
     return {"rows": rows, "counts": counts, "configured": len(rows), "error": ""}
 
 
+_STRATA_CONTEXT_KEYS = (
+    "context_length", "context", "n_ctx", "max_context_length", "max_context_tokens",
+)
+
+
+def strata_row(host, spec, payload=None, error="", status=0):
+    """One display-ready row for a configured Strata host (fleet.py STRATA).
+
+    The served identity is whatever `/v1/models` reports — `model`, `ownedBy`,
+    and `context` are DATA, never config labels. `expectedModel` /
+    `expectedContext` are the config's expectations ("" / 0 mean unchecked) and
+    `modelMatch` / `contextMatch` compare them (None = unchecked); a mismatch
+    keeps the endpoint `up` and raises an `error`, because a server answering
+    with the wrong model is an anomaly, not an outage. `state` is `up` when the
+    endpoint answered and `down` otherwise; `auth` marks a 401/403 so the
+    panel can say "a key is required" instead of "down".
+    """
+    spec = spec if isinstance(spec, dict) else {}
+    expected_model = str(spec.get("model") or "")
+    expected_context = int(spec.get("context") or 0)
+    row = {
+        "host": host,
+        "port": int(spec.get("port") or 8080),
+        "expectedModel": expected_model,
+        "expectedContext": expected_context,
+        "state": "up" if isinstance(payload, dict) else "down",
+        "model": "",
+        "ownedBy": "",
+        "context": None,
+        "modelMatch": None,
+        "contextMatch": None,
+        "auth": status in (401, 403),
+        "error": "",
+        # Control is allowed for every configured Strata host (ssh), unlike
+        # the k3s AI rows that are read-only by policy since 2026-11-09.
+        "controllable": True,
+    }
+    if isinstance(payload, dict):
+        data = payload.get("data")
+        first = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else None
+        if first is not None:
+            row["model"] = str(first.get("id") or "")
+            row["ownedBy"] = str(first.get("owned_by") or "")
+            for key in _STRATA_CONTEXT_KEYS:
+                value = first.get(key)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    row["context"] = value
+                    break
+        if expected_model:
+            row["modelMatch"] = row["model"] == expected_model
+        if expected_context:
+            row["contextMatch"] = row["context"] == expected_context
+        problems = []
+        if row["modelMatch"] is False:
+            problems.append(f"served model {row['model']!r} does not match expected "
+                            f"{expected_model!r}")
+        if row["contextMatch"] is False:
+            problems.append(f"served context {row['context']} does not match expected "
+                            f"{expected_context}")
+        if problems:
+            row["error"] = "; ".join(problems)
+        elif not row["model"]:
+            row["error"] = error or "server listed no models"
+        elif error:
+            row["error"] = error
+        return row
+    row["error"] = error or f"port {row['port']} did not answer"
+    return row
+
+
+def query_strata(host, spec, host_config):
+    """Probe one Strata host's OpenAI endpoint directly, by host IP.
+
+    Read-only status path: a plain GET /v1/models — the same direct-IP
+    transport `query_host_api_direct` uses for source=api hosts. Router lane
+    health is never folded in; this is the host's own endpoint. A host with no
+    routable `ip` degrades to a `down` row (the error explains it) and never
+    raises, so one bad host cannot take the section down.
+    """
+    spec = spec if isinstance(spec, dict) else {}
+    port = int(spec.get("port") or 8080)
+    ip = host_config.get("ip") if isinstance(host_config, dict) else None
+    if not ip and is_local(host, host_config or {}):
+        ip = DEFAULTS.get("probeHost") or "127.0.0.1"
+    if not ip:
+        return strata_row(host, spec, error=f"{host} has no ip configured for the direct probe")
+    headers = {"Accept": "application/json"}
+    api_key = str(spec.get("apiKey") or "")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        request = urllib.request.Request(f"http://{ip}:{port}/v1/models", headers=headers)
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            payload = json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        reason = "endpoint answered but rejected the request"
+        if exc.code in (401, 403):
+            reason = "endpoint requires an api key (strata.<host>.apiKey)"
+        return strata_row(host, spec, error=f"HTTP {exc.code}: {reason}", status=exc.code)
+    except urllib.error.URLError as exc:
+        return strata_row(host, spec, error=f"port {port} unreachable: {exc.reason}")
+    except TimeoutError:
+        return strata_row(host, spec, error=f"port {port} timed out")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return strata_row(host, spec, payload={}, error="response was not JSON")
+    except OSError:
+        return strata_row(host, spec, error=f"port {port} unreachable")
+    if not isinstance(payload, dict):
+        return strata_row(host, spec, payload={}, error="response was not an OpenAI model list")
+    return strata_row(host, spec, payload=payload)
+
+
+def collect_strata(strata_section=None, fleet_section=None):
+    """One row per configured Strata host — per-host degradation, never fatal.
+
+    Same section contract as the ai/gpu views: {rows, configured, error}.
+    Every host is probed independently; a host whose probe raises still
+    produces a `down` row carrying the error.
+    """
+    strata_section = STRATA if strata_section is None else (strata_section or {})
+    fleet_section = FLEET if fleet_section is None else (fleet_section or {})
+    rows = []
+    for host in sorted(strata_section):
+        spec = strata_section[host]
+        host_config = fleet_section.get(host) or {}
+        try:
+            rows.append(query_strata(host, spec, host_config))
+        except Exception as error:  # noqa: BLE001 - per-host, never fatal
+            rows.append(strata_row(host, spec, error=f"probe failed: {error}"))
+    return {"rows": rows, "configured": len(rows), "error": ""}
+
+
 def poll_fleet():
     hosts = {}
     miners = []
@@ -2270,6 +2408,14 @@ def poll_fleet():
             "error": str(error),
         }
 
+    # Strata inference rows: one OpenAI-compatible endpoint per configured
+    # host, probed directly by host IP. Additive like the AI view — a failure
+    # here reports itself and never takes the other sections down with it.
+    try:
+        strata_view = collect_strata()
+    except Exception as error:  # noqa: BLE001 - additive section, never fatal
+        strata_view = {"rows": [], "configured": 0, "error": str(error)}
+
     # --- ComfyUI degraded detection -----------------------------------------
     # A pod can be Running while its endpoint answers nothing (ComfyUI stuck
     # mid-start, port not bound yet). k8s says active, the probe says down.
@@ -2322,6 +2468,7 @@ def poll_fleet():
         "k8s": gpu_view.get("k8s") or {},
         "models": gpu_view.get("models") or [],
         "ai": ai_view,
+        "strata": strata_view,
         "totals": totals,
     }
 

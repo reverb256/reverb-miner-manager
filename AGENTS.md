@@ -20,8 +20,8 @@ configuration-driven; the repo ships no homelab inventory.
   fixture, and the README together.
 - **Read-only by default.** `poll.py`, `gpu.py`, `reconcile.py`, and status MCP
   tools must not mutate miners or clusters. Control goes through
-  `miner-control`/`ai-control` and is always gated (explicit click + confirm in
-  the UI; `mcp.allow_control` for MCP).
+  `miner-control`/`ai-control`/`strata-control` and is always gated (explicit
+  click + confirm in the UI; `mcp.allow_control` for MCP).
 - **Build MCP into surfaces.** `reverb-miner-mcp` (stdio + optional HTTP) is the
   plugin's MCP server; `Services/McpServer.cs` is the Windows manager's embedded
   loopback HTTP MCP server. Keep tool schemas, redaction, and control gating in
@@ -45,15 +45,19 @@ Reverb's explicit yes.
   `action`, `allowed_actions`, `guards_for`) used by poll/reconcile/controls/
   MCP/swap. State machines and their action policy live in config, not code.
 - `fleet.py` — compatibility facade exporting `FLEET`, `GPU_FLEET`,
-  `AI_WORKLOADS`, `K8S`, `TELEMETRY`, `PATHS`, `REVENUE`, `MCP`, `DEFAULTS`,
-  `STATE_MACHINES`, `TIMEOUTS`, `CACHE`, `PROCESSES`, `SSH`, `CONTRACT`, `SWAP`,
-  `SSH_OPTIONS`, `switch_siblings`, `hosts`, `find_miner`.
+  `AI_WORKLOADS`, `STRATA`, `K8S`, `TELEMETRY`, `PATHS`, `REVENUE`, `MCP`,
+  `DEFAULTS`, `STATE_MACHINES`, `TIMEOUTS`, `CACHE`, `PROCESSES`, `SSH`,
+  `CONTRACT`, `SWAP`, `SSH_OPTIONS`, `switch_siblings`, `hosts`, `find_miner`.
 - `poll.py` / `gpu.py` — read-only fleet and GPU probes. `reconcile.py` compares
   configured AI workloads with live deployments (exit 2 when live state is
   unknown); `reconcile.py --contract` checks the configured broker registry and
   resident/renderer namespaces against the local inventory files.
 - `miner-control` / `ai-control` — control entry points; broker/k8s/NSSM paths
   are config-driven. `ai-control` is read-only (status only).
+- `strata-control` — Strata inference host control over ssh: WMI
+  `Win32_Process Create` of the host's serve script (survives the disconnect)
+  and taskkill of the port owner. Status rides the poller's direct HTTP probe.
+  Actions are gated by `state_machines.workload.actions`.
 - `prl-revenue` / `xmr-revenue` — keyless earnings estimates using
   `revenue.*` URLs and ids.
 - `reverb-miner-config` — init/validate/show/path CLI.

@@ -112,6 +112,9 @@ DEFAULT_CONFIG = {
         "clientTokenFile": "",
         "sourceNamespaces": [],
     },
+    # Strata inference hosts: a flat map keyed by FLEET host names (the ssh
+    # target, user, and ip are re-derived from `fleet`, never duplicated here).
+    "strata": {},
     "k8s": {
         "namespace": "",
         "namespaces": [],
@@ -373,6 +376,38 @@ def _normalize_ai_fleet(ai: dict, errors: list[str]) -> None:
             errors.append(f"ai_fleet.{key}: must be a string")
 
 
+def _normalize_strata(strata: dict, fleet: dict, errors: list[str]) -> None:
+    """strata maps fleet host names to Strata OpenAI-compatible endpoints.
+
+    Host keys must exist in `fleet`: the ssh target, user, and ip are
+    re-derived from there, so no third host list is kept. Per-host keys:
+    `port` (the /v1/models status probe and the stop lookup), `model` and
+    `context` (the expected served identity — "" / 0 mean unchecked),
+    `serveScript` (the Windows start script; start is refused without it),
+    and `apiKey` (an optional bearer key; redaction masks it)."""
+    for host, spec in strata.items():
+        path = f"strata.{host}"
+        if host not in fleet:
+            errors.append(f"{path}: no fleet entry with this host name")
+            continue
+        if not isinstance(spec, dict):
+            errors.append(f"{path}: must be an object")
+            continue
+        port = spec.setdefault("port", 8080)
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            errors.append(f"{path}.port: must be an integer from 1 to 65535")
+        model = spec.setdefault("model", "")
+        if not isinstance(model, str):
+            errors.append(f"{path}.model: must be a string")
+        context = spec.setdefault("context", 0)
+        if isinstance(context, bool) or not isinstance(context, int) or context < 0:
+            errors.append(f"{path}.context: must be a non-negative integer (0 = unchecked)")
+        for key in ("serveScript", "apiKey"):
+            value = spec.setdefault(key, "")
+            if not isinstance(value, str):
+                errors.append(f"{path}.{key}: must be a string")
+
+
 def _normalize_ai(workloads: dict, namespace: str, errors: list[str]) -> None:
     for workload_id, entry in workloads.items():
         path = f"ai_workloads.{workload_id}"
@@ -398,8 +433,8 @@ def validate_config(config: dict) -> list[str]:
     if version != VERSION:
         errors.append(f"version: expected {VERSION}, got {version!r}")
     for section in ("defaults", "processes", "ssh", "timeouts", "cache", "contract", "swap",
-                    "fleet", "gpu", "ai_workloads", "ai_fleet", "k8s", "telemetry", "paths",
-                    "revenue", "mcp", "state_machines"):
+                    "fleet", "gpu", "ai_workloads", "ai_fleet", "strata", "k8s", "telemetry",
+                    "paths", "revenue", "mcp", "state_machines"):
         if not isinstance(config.get(section), dict):
             errors.append(f"{section}: must be an object")
     if errors:
@@ -471,6 +506,7 @@ def validate_config(config: dict) -> list[str]:
     _normalize_fleet(config["fleet"], errors)
     _normalize_gpu(config["gpu"], errors)
     _normalize_ai_fleet(config["ai_fleet"], errors)
+    _normalize_strata(config["strata"], config["fleet"], errors)
     k8s = config["k8s"]
     namespace = str(k8s.get("namespace") or "")
     _normalize_ai(config["ai_workloads"], namespace, errors)
@@ -609,6 +645,7 @@ def summary(config: dict) -> dict:
         "miners": sum(len(h.get("miners") or []) for h in fleet.values()),
         "gpuHosts": sorted((config.get("gpu") or {}).keys()),
         "aiWorkloads": sorted((config.get("ai_workloads") or {}).keys()),
+        "strataHosts": sorted((config.get("strata") or {}).keys()),
         "stateMachines": sorted((config.get("state_machines") or {}).keys()),
         "k8sNamespace": k8s.get("namespace", ""),
         "k8sNamespaces": list(k8s.get("namespaces") or []),

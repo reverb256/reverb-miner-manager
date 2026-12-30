@@ -46,6 +46,10 @@ Item {
   // AI rows — the k3s model servers the panel can control (poll.py's `ai`
   // section): managed / desired / paused, same contract as the miner rows.
   property var aiRows: []
+  // Strata rows — one OpenAI-compatible inference endpoint per configured
+  // host (poll.py's `strata` section), controlled over ssh by strata-control.
+  property var strataRows: []
+  property string strataError: ""
   property int gpuTotal: 0
   property int modelsLoaded: 0
   property int modelsOnDisk: 0
@@ -231,6 +235,9 @@ Item {
     modelFiles = files
     var aiSection = parsed.ai || ({})
     aiRows = Array.isArray(aiSection.rows) ? aiSection.rows : []
+    var strataSection = parsed.strata || ({})
+    strataRows = Array.isArray(strataSection.rows) ? strataSection.rows : []
+    strataError = String(strataSection.error || "")
     gpuTotal = Number(totals.gpuTotal || 0)
     modelsLoaded = Number(totals.modelsLoaded || 0)
     modelsOnDisk = Number(totals.modelsOnDisk || 0)
@@ -670,6 +677,44 @@ Item {
   function aiSwitch(fromRow, toRow) {
     if (!fromRow || !toRow) return
     runAiAction("switch", toRow, [fromRow, toRow])
+  }
+
+  // --------------------------------------------------------- Strata control
+  // The Strata hosts' privilege boundary, exactly like miner-control is the
+  // miners': strata-control takes one action + one host and resolves
+  // everything else itself (serve script, WMI start, port-owner stop).
+  // Status rides the poller's direct HTTP probe; control goes over ssh and
+  // settles on the next poll — never optimistically.
+
+  function strataPending(host) {
+    return String(pendingActions["strata:" + String(host)] || "")
+  }
+
+  function runStrataAction(action, row) {
+    if (!row) return
+    var key = "strata:" + String(row.host)
+    if (isBusy(key)) return
+    markBusy(key, true)
+    setPending([key], ({ start: "Starting…", stop: "Stopping…" })[action] || String(action))
+    var process = actionComponent.createObject(root, {
+      busyKeys: [key],
+      label: String(row.host) + " strata",
+      command: ["python3", pluginDir + "/strata-control", action, String(row.host)]
+    })
+    if (!process) {
+      markBusy(key, false)
+      root.actionFailed("Could not start the Strata control helper")
+      return
+    }
+    process.running = true
+  }
+
+  function strataToggle(row) {
+    if (!row || row.controllable === false) return
+    // One control per row: serving = checked (uncheck = stop), down =
+    // unchecked (check = start). Stops arm first, inside the row.
+    if (row.state === "up") runStrataAction("stop", row)
+    else runStrataAction("start", row)
   }
 
   // ---------------------------------------------------------------- format

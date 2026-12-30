@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Control one Strata inference host. The panel's Strata-row entry point.
+
+    strata-control <start|stop|status> <host>
+
+Status is READ-ONLY and needs no ssh: the host's own `/v1/models` answers it
+over direct HTTP — the same probe poll.py renders — so `status` reuses
+`poll.query_strata` and spawns nothing.
+
+Control goes over ssh to the Windows host (the fleet entry owns the ssh
+target, user, and ip; nothing is compiled in):
+
+  * start = run the host's serve script through WMI Win32_Process Create, so
+    the server is parented to the Windows process tree and survives the ssh
+    session disconnecting. `strata status` and `strata runtime stop` cannot
+    see a WMI-spawned server, so the HTTP probe and the host's serve logs are
+    the verification path: after the WMI create returns 0, the endpoint is
+    polled until it answers (or the ssh budget expires).
+  * stop = find the process listening on the Strata port
+    (Get-NetTCPConnection -LocalPort <port> -State Listen) and
+    `taskkill /PID <owner> /T /F`. No listener means the endpoint is already
+    down — reported as success, not failure.
+
+The remote shell is PowerShell 5.1 (no `&&` separator), so every command goes
+through `poll._powershell_command` (base64 UTF-16 EncodedCommand) and no
+variable ever crosses the wire in expanded form.
+
+Actions are gated by the `workload` state machine (no third machine): start
+and stop must exist there or the action is refused. Output contract matches
+miner-control: one JSON object {ok, action, host, port, mode, state, error}
+on stdout, exit 0 when ok, 1 on failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fleet import FLEET, SSH_OPTIONS, STATE_MACHINES, TIMEOUTS, STRATA  # noqa: E402
+import state as state_mod  # noqa: E402
+from poll import query_strata, _powershell_command  # noqa: E402
+
+ACTIONS = ("start", "stop", "status")
+
+SSH_TIMEOUT_SECONDS = float(TIMEOUTS.get("ssh_seconds") or 25)
+
+
+def fail(message, code=1):
+    print(json.dumps({"ok": False, "error": message}))
+    sys.exit(code)
+
+
+def strata_target(host):
+    """The ssh target for a Strata host (the fleet entry owns it)."""
+    config = FLEET.get(host) or {}
+    return config.get("ssh") or f"{config.get('user', '')}@{config.get('ip', '')}"
+
+
+def run_powershell(host, script, timeout=SSH_TIMEOUT_SECONDS):
+    """Run one PowerShell script over ssh; return (returncode, stdout, stderr).
+
+    255 is ssh's own convention: the connection or auth layer failed, before
+    the remote command ever ran.
+    """
+    target = strata_target(host)
+    try:
+        completed = subprocess.run(
+            ["ssh", *SSH_OPTIONS, target, _powershell_command(script)],
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return 255, "", f"ssh to {target} timed out"
+    except OSError as error:
+        return 255, "", f"ssh to {target} failed: {error}"
+    return completed.returncode, completed.stdout or "", completed.stderr or ""
+
+
+def start(host, spec):
+    """Start the server through WMI so it survives the ssh disconnect.
+
+    Win32_Process Create parents the new process to the Windows process tree,
+    not to the ssh session. Returns (ok, state, error): state is "up" only
+    after the HTTP probe confirms the endpoint answers.
+    """
+    script = str(spec.get("serveScript") or "")
+    if not script:
+        fail(f"strata.{host}.serveScript is not configured - start is refused")
+    quoted = script.replace("'", "''")
+    create = (
+        f"$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
+        f"-Arguments @{{CommandLine = '{quoted}'}}; "
+        "Write-Output ('WMI ' + $r.ReturnCode + ' ' + $r.ProcessId)"
+    )
+    code, stdout, stderr = run_powershell(host, create)
+    if code == 255:
+        return False, "down", stderr.strip() or stdout.strip() or "ssh failed"
+    line = next((s for s in stdout.splitlines() if s.strip().startswith("WMI ")), "")
+    parts = line.strip().split(" ", 2)
+    if len(parts) < 3 or not parts[1].lstrip("-").isdigit():
+        return False, "down", (stderr.strip() or stdout.strip() or "WMI create gave no result")
+    returncode, pid = int(parts[1]), parts[2]
+    if returncode != 0:
+        return False, "down", f"WMI Win32_Process Create returned {returncode} (pid {pid})"
+    # The server needs seconds to bind its port; poll the endpoint until it
+    # answers, within the ssh budget. The logs on the host remain the detail.
+    deadline = time.monotonic() + SSH_TIMEOUT_SECONDS
+    last = "endpoint not answering yet"
+    while time.monotonic() < deadline:
+        row = query_strata(host, spec, FLEET.get(host) or {})
+        if row.get("state") == "up":
+            return True, "up", row.get("error", "")
+        last = row.get("error") or last
+        time.sleep(1.0)
+    return False, "down", f"server started (pid {pid}) but {last}"
+
+
+def stop(host, spec):
+    """Stop the server by killing the process that owns the Strata port.
+
+    Returns (ok, state, error). No listener on the port means the endpoint is
+    already down: reported as success, not failure. taskkill's 128 ("process
+    not found") is the same race — already gone.
+    """
+    port = int(spec.get("port") or 8080)
+    find = (
+        f"$c = Get-NetTCPConnection -LocalPort {port} -State Listen "
+        "-ErrorAction SilentlyContinue | Select-Object -First 1; "
+        "if ($c) { Write-Output ('OWNER ' + $c.OwningProcess) } "
+        "else { Write-Output 'NO-OWNER' }"
+    )
+    code, stdout, stderr = run_powershell(host, find)
+    if code == 255:
+        return False, "down", stderr.strip() or stdout.strip() or "ssh failed"
+    line = next((s for s in stdout.splitlines() if s.strip().startswith("OWNER ")), "")
+    if not line:
+        return True, "down", "already down (no process listening on the port)"
+    owner = line.strip().split(" ", 1)[1]
+    code, stdout, stderr = run_powershell(host, f"taskkill /PID {owner} /T /F")
+    if code == 255:
+        return False, "down", stderr.strip() or "ssh failed while killing the owner"
+    if code not in (0, 128):
+        return False, "unknown", (stderr.strip() or f"taskkill returned {code}")
+    # Verify through the endpoint itself: it must stop answering.
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        row = query_strata(host, spec, FLEET.get(host) or {})
+        if row.get("state") != "up":
+            return True, "down", ""
+        time.sleep(0.5)
+    return True, "down", "killed the owner but the endpoint still answers"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", help="path to the JSON config file")
+    parser.add_argument("action", choices=ACTIONS)
+    parser.add_argument("host")
+    args = parser.parse_args()
+
+    host_config = FLEET.get(args.host)
+    if not host_config:
+        fail(f"Unknown host: {args.host}")
+    spec = STRATA.get(args.host)
+    if not spec:
+        fail(f"Host {args.host} has no strata entry - configure strata.{args.host}")
+
+    if args.action != "status":
+        try:
+            state_mod.action_target(STATE_MACHINES, "workload", args.action)
+        except state_mod.StateMachineError as exc:
+            fail(f"action {args.action!r} is not allowed by the workload state machine: {exc}")
+
+    if args.action == "status":
+        # Status is always an answer, never a failure (miner-control precedent):
+        # the row's own state/error carries up/down and the degradation detail.
+        row = query_strata(args.host, spec, host_config)
+        print(json.dumps({"ok": True, "action": "status", "host": args.host,
+                          "port": row["port"], "mode": "strata", "state": row["state"],
+                          "model": row["model"], "context": row["context"],
+                          "error": row["error"]}))
+        sys.exit(0)
+
+    if args.action == "start":
+        ok, state, error = start(args.host, spec)
+    else:
+        ok, state, error = stop(args.host, spec)
+    print(json.dumps({"ok": ok, "action": args.action, "host": args.host,
+                      "port": int(spec.get("port") or 8080), "mode": "strata",
+                      "state": state, "error": error}))
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

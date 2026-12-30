@@ -145,6 +145,21 @@ when expanded; the desktop card labels a gateway that is not ready or still
 warming, and the bar tooltip carries the same readiness line. Counters that the
 gateway does not emit (moderation off) stay absent instead of reading as zero.
 
+### Card overview
+
+The desktop card is the at-a-glance layer. It shows only the overview: the
+fleet hero (hashrate against the expected band, power, poll age, status chips
+and the estimated day), errors and GPU alerts, one compact AI and Gateway
+summary tile, and one calm row per machine. The tile reads like `3 active ·
+2 paused · 6 busy · 2 engines · 5/8 slots` and `ok · 2/2 lanes · 171 tok/s ·
+6 in flight`; hover shows the full router line and a click opens the panel.
+
+Everything deeper lives behind a click: a GPU row (on the card or in the
+panel) opens the panel already focused on that machine with the two-layer
+machine drawer (overview layer, then **Show more detail**), and the panel's
+**AI & inference** shelves expand in place for the Gateway facts, Inference
+load, Lanes drill-down and Inference engine cards.
+
 ### Live polling and shared cache
 
 `ai-fleet.py --live` is a fast tier that fetches only `/healthz`, `/metrics`

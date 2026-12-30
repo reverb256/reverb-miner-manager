@@ -262,3 +262,16 @@ test("laneRequests keeps only the lane's calls, newest first and capped", () => 
   assert.deepEqual(plain(Model.laneRequests(laneA, requests, 2).map(r => r.epochMs)), [3000, 2500])
   assert.deepEqual(plain(Model.laneRequests(laneA, null, 3)), [])
 })
+
+test("engineSummary counts engines and slots for any engine count", () => {
+  assert.equal(Model.engineSummary([]), "")
+  assert.equal(Model.engineSummary([{ ok: true, live: { running: 3, parallel: 8 } }]),
+    "1 engine  ·  3/8 slots")
+  assert.equal(Model.engineSummary([
+    { ok: true, live: { running: 3, parallel: 8 } },
+    { ok: true, live: { running: 0, parallel: 1 } },
+    { ok: false }
+  ]), "2/3 up  ·  3/9 slots")
+  assert.equal(Model.engineSummary([{ ok: true, live: {} }, { ok: true, live: {} }]),
+    "2 engines")
+})

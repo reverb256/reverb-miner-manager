@@ -71,7 +71,7 @@ Top-level config sections:
 | `fleet` | Hosts, SSH/IP/local flags, miners (port, unit, label, power limit, baseline alert band, optional `k8s.ns`/`k8s.deploy`, optional `pauseMode`) |
 | `gpu` | GPU host probes, CPU power flag, model/workload definitions, optional `cpuPower` |
 | `ai_workloads` | Managed deployments, namespace, host/GPU labels, optional probe and `switchGroup` |
-| `ai_fleet` | Router URLs, optional `clientTokenFile` for authenticated `/v1/models`, optional `routerTokenFile` (operator) for `/metrics` + `/inspect` + `/roster`, optional `engineMetrics` for direct inference-engine `/metrics` JSON (`name`, `url`, `tokenFile`, optional `lane`), AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
+| `ai_fleet` | Router URLs, optional `clientTokenFile` for authenticated `/v1/models`, optional `routerTokenFile` (operator) for `/metrics` + `/inspect` + `/roster`, optional `engineMetrics` for direct inference-engine `/metrics` JSON (`name`, `url`, `tokenFile`, optional `lane`, optional `host`), AI namespaces/model directories, and `sourceNamespaces` for pod/IP request-origin lookup (`["*"]` = all namespaces) |
 | `strata` | OpenAI-compatible inference endpoints keyed by fleet host name: `port` (default 8080), expected `model` / `context` (`""` / `0` = unchecked), `serveScript` (the Windows start script), optional `apiKey` (bearer) |
 | `k8s` | Namespaces, kubeconfig, endpoints file, optional Secret lookup, broker URL/namespace/service/port/actor/prefix |
 | `telemetry` | Optional VictoriaMetrics/telemetry query URL (also feeds the gateway 5m stats), freshness window, metric names, TLS verify |
@@ -148,18 +148,17 @@ gateway does not emit (moderation off) stay absent instead of reading as zero.
 ### Card overview
 
 The desktop card is the at-a-glance layer. It shows only the overview: the
-fleet hero (hashrate against the expected band, power, poll age and status
-chips), errors and GPU alerts, one compact AI and Gateway summary tile, and
-one calm row per machine. The tile reads like `3 active · 2 paused · 6 busy ·
-2 engines · 5/8 slots` and `ok · 2/2 lanes · 171 tok/s · 6 in flight`; hover
-shows the full router line and a click opens the panel.
+fleet hero (hashrate against the expected band, power, poll age, status chips
+and the estimated day), errors and GPU alerts, one compact AI and Gateway
+summary tile, and one calm row per machine. The tile reads like `3 active ·
+2 paused · 6 busy · 2 engines · 5/8 slots` and `ok · 2/2 lanes · 171 tok/s ·
+6 in flight`; hover shows the full router line and a click opens the panel.
 
-Everything deeper lives behind a click in the panel: the Gateway shelf
-(readiness, safeguards, moderation, admission and policy facts), Inference
-load (HUD cells, TTFT and sessions), Lanes (chips and the lane drill-down)
-and Inference engine (cards with slots and history). Machine rows stay
-compact in the card with their hold/resume, LLM load/unload and release
-controls; the panel carries the full machine details.
+Everything deeper lives behind a click: a GPU row (on the card or in the
+panel) opens the panel already focused on that machine with the two-layer
+machine drawer (overview layer, then **Show more detail**), and the panel's
+**AI & inference** shelves expand in place for the Gateway facts, Inference
+load, Lanes drill-down and Inference engine cards.
 
 ### Live polling and shared cache
 
@@ -175,9 +174,15 @@ cache with a single-flight lock per mode (`ai-fleet-live.json` and
 instance on each monitor shares one collection instead of repeating it. Lane
 chips and the engine card are keyed by index so live ticks update values in
 place; the engine sparkline and lane load meters snap or scale on the render
-thread instead of animating layout properties. The panel's **Inference
-engine** shelf expands on click, and clicking the desktop card's gateway
-header opens the panel for the deeper shelves.
+thread instead of animating layout properties. The panel's top layer is the
+overview: header, fleet summary strip (hashrate, power, poll age, earnings/day
+and status chips), host power, errors, GPU heat/VRAM alerts and one compact row
+per GPU. Below it, the **AI & inference** and
+**Fleet detail** groups hold single-line glass shelf tiles (AI models, Gateway,
+Inference load, Lanes, Inference engine, Strata, Inference sources, earnings,
+history, workloads, K8s GPU, models on disk) that expand in place when
+clicked. Clicking the desktop card's gateway header or a GPU row opens the
+panel for these deeper shelves.
 
 ### Direct engine metrics
 
@@ -191,14 +196,29 @@ requests/tokens/reuse/drafts, conversation cache, GPU and host hardware, engine
 configuration, a bounded history and the last recent requests. Request ids,
 prompt bodies, arbitrary extra keys and bearer tokens are dropped at ingestion.
 An unreachable endpoint becomes `ok: false` with its error without hiding the
-other engines. The desktop card's **Inference engine** block is compact: it
-shows the live decode aggregate across its active slots, the request average
-since first token (`tok_s_mean`), a decode sparkline, slot occupancy and slot
-rates, plus one Requests / Reuse / GPU / VRAM row. When the engine omits
-`live.tok_s` while a new request reads its prompt, the card sums the decoding
-slots; when only prompt reading is active, the hero shows the prefill rate.
-Product and model, engine config, cache, lifetime totals, drafts, slots and
-recent requests stay in the hover tooltip with the full allowlisted payload.
+other engines. Each entry may set `host` to the fleet host name that owns the
+engine; the panel matches an engine to a GPU row by `host` first, then by the
+existing name and lane conventions. With two or more engines configured (one
+LLM per GPU), the card and the panel shelf show each engine as one compact
+two-line row: name and lane with the live decode rate on the right, then state,
+model, slot use and queue. With a single engine the full card stays: live
+decode aggregate across active slots, the request average since first token
+(`tok_s_mean`), a decode sparkline, slot occupancy and slot rates, plus one
+Requests / Reuse / GPU / VRAM row. When the engine omits `live.tok_s` while a
+new request reads its prompt, the card sums the decoding slots; when only
+prompt reading is active, the hero shows the prefill rate. Product and model,
+engine config, cache, lifetime totals, drafts, slots and recent requests stay
+in the hover tooltip with the full allowlisted payload.
+
+Clicking a GPU row opens a nested machine drawer under that row (clicking a GPU
+row on the desktop card opens the panel already focused on that machine). The
+first drawer layer is the at-a-glance machine card: temp/fan, power, VRAM and
+hashrate with share info, the pause/resident/baseline summary, and that host's
+engine as a compact row. **Show more detail** opens the second layer in place:
+unit, port, GPU model, util/fan/VRAM readings, share rate and last share, hold
+and resident-AI lines, and the full engine card with slots and history. Engine
+entries that do not map to a host say so in that drawer so a missing LLM on a
+GPU is visible instead of silent.
 
 ```json
 "ai_fleet": {
@@ -207,7 +227,8 @@ recent requests stay in the hover tooltip with the full allowlisted payload.
       "name": "gpu-box-engine",
       "url": "http://127.0.0.1:8080/metrics",
       "tokenFile": "~/.config/reverb-miner-manager/engine-token",
-      "lane": "main"
+      "lane": "main",
+      "host": "gpu-box"
     }
   ]
 }

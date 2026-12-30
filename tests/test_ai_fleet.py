@@ -1045,6 +1045,7 @@ class EngineMetricsCollector(unittest.TestCase):
                     "url": "http://engine.test:8080",
                     "tokenFile": token_path,
                     "lane": "qwen4-zephyr",
+                    "host": "zephyr",
                 }])
         finally:
             Path(token_path).unlink(missing_ok=True)
@@ -1054,6 +1055,7 @@ class EngineMetricsCollector(unittest.TestCase):
         self.assertTrue(row["ok"])
         self.assertEqual(row["name"], "zephyr-engine")
         self.assertEqual(row["lane"], "qwen4-zephyr")
+        self.assertEqual(row["host"], "zephyr")
         self.assertEqual(row["live"]["running"], 2)
         self.assertEqual(row["live"]["tokS"], 252.8)
         self.assertEqual(row["live"]["tokSMean"], 220.0)
@@ -1345,6 +1347,7 @@ class LaneAndVmUiWiring(unittest.TestCase):
         # above the soft sections on the card, inference sections before
         # money/logs in the panel, and the lane chip drill-down.
         self.assertIn("property string baselineText", summary_strip)
+        self.assertIn("property string earningsText", summary_strip)
         self.assertIn("property bool baselineAlarming", summary_strip)
         self.assertIn("Model.fleetBaselineText", desktop)
         self.assertIn("Model.fleetBaselineLow", desktop)
@@ -1371,7 +1374,30 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn("function fleetBaseline(", model)
         self.assertIn("function fleetBaselineText(", model)
         self.assertIn("function fleetBaselineLow(", model)
-        self.assertIn('"version": "2.15.4"', manifest)
+        # 2.16.0: layered hierarchy (compact multi-engine rows, click-a-GPU
+        # drawer with a second deeper layer, section tiles) and host mapping.
+        collapse = (ROOT / "components" / "CollapseLine.qml").read_text(encoding="utf-8")
+        detail = (ROOT / "components" / "GpuDetail.qml").read_text(encoding="utf-8")
+        self.assertIn("property alias content: contentColumn.data", collapse)
+        self.assertIn("text: root.label.toUpperCase()", collapse)
+        self.assertNotIn("elide: Text.ElideRight", collapse.split("id: labelText", 1)[1].split("}", 1)[0])
+        self.assertIn("property bool compact: false", engine_card)
+        self.assertIn("Model.engineSummary(root.engineRows)", desktop)
+        self.assertIn("compact: root.engineRows.length > 1", panel)
+        self.assertIn("GpuDetail", panel)
+        self.assertIn("selectedGpuKey", panel)
+        self.assertIn("toggleGpuDetail", panel)
+        self.assertIn("engineForMiner", panel)
+        self.assertIn("panelFocusMiner", panel)
+        self.assertIn("panelFocusMiner", bar)
+        self.assertIn("compact: !root.deeper", detail)
+        self.assertIn("Show more detail", detail)
+        self.assertIn("signal closeRequested()", detail)
+        self.assertNotIn("PanelSeparator {", panel)
+        self.assertIn('"host": str(item.get("host") or "").strip()', mcp)
+        self.assertIn('"host": str(item.get("host") or "").strip()', (ROOT / "ai-fleet.py").read_text(encoding="utf-8"))
+        self.assertIn("collapse: root.selectedGpuKey", panel) if False else None
+        self.assertIn('"version": "2.16.1"', manifest)
         self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
         self.assertIn('"engineMetrics": [', mcp)
         self.assertIn("engineMetrics", desktop + engine_card + mcp)

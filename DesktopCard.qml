@@ -161,23 +161,7 @@ Item {
     var f = root.fleet ? root.fleet.aiFleet : null
     return f && Array.isArray(f.engines) ? f.engines : []
   }
-  readonly property string engineSummaryText: {
-    var rows = root.engineRows || []
-    if (rows.length === 0) return ""
-    var ok = 0
-    var running = 0
-    var parallel = 0
-    for (var i = 0; i < rows.length; i++) {
-      if (!rows[i] || rows[i].ok !== true) continue
-      ok++
-      running += Number(rows[i].live && rows[i].live.running || 0)
-      parallel += Number(rows[i].live && rows[i].live.parallel || 0)
-    }
-    var up = ok === rows.length
-      ? rows.length + (rows.length === 1 ? " engine" : " engines")
-      : ok + "/" + rows.length + " up"
-    return up + (parallel > 0 ? "  ·  " + running + "/" + parallel + " slots" : "")
-  }
+  readonly property string engineSummaryText: Model.engineSummary(root.engineRows)
   readonly property bool gatewayVisible: root.aiFleetText !== ""
     || root.aiInferenceVisible || root.aiVmVisible || root.engineRows.length > 0
   readonly property bool gatewayAlarm: {
@@ -199,6 +183,12 @@ Item {
   function aiInferenceActive(data) {
     return data && data.active ? data.active : ({})
   }
+
+  readonly property bool revenueReady: !!root.fleet && root.fleet.revenueReady
+    && root.fleet.anyOnline && root.fleet.revenueError === ""
+  readonly property string earningsText: root.revenueReady
+    ? Format.formatFiat(root.fleet.totalDayFiat, root.fleet.revenueCurrency) + "/day" : ""
+
   // Gateway summary helpers: prefer VM 5m values when VictoriaMetrics
   // answered, otherwise fall back to the local rolling snapshot. The overview
   // card shows one short line; the panel keeps the HUD cells, sessions, lanes
@@ -264,14 +254,11 @@ Item {
     var parts = [status]
     var lanes = f.lanes || []
     var healthy = 0
-    var conc = []
     for (var i = 0; i < lanes.length; i++) {
       if (lanes[i].available === true
           || (lanes[i].available === undefined && lanes[i].healthy === true)) healthy++
-      if (lanes[i].concurrency) conc.push(String(lanes[i].name) + " c" + lanes[i].concurrency)
     }
     parts.push(healthy + "/" + lanes.length + " lanes")
-    if (conc.length > 0) parts.push(conc.slice(0, 2).join(", "))
     var origins = f.origins && Array.isArray(f.origins.entries) ? f.origins.entries : []
     if (f.origins && f.origins.ok === true && origins.length > 0)
       parts.push(origins.length + " source" + (origins.length === 1 ? "" : "s"))
@@ -289,6 +276,16 @@ Item {
   function openPanel() {
     if (root.hostWidget && typeof root.hostWidget.togglePanel === "function")
       root.hostWidget.togglePanel()
+  }
+
+  // Card GPU rows open the panel already focused on the clicked machine.
+  function openPanelForMiner(miner) {
+    if (!root.hostWidget) return
+    root.hostWidget.panelFocusMiner = miner
+      ? String(miner.host || "") + "|" + String(miner.unit || miner.label || "")
+      : ""
+    if (typeof root.hostWidget.open === "function") root.hostWidget.open()
+    else if (typeof root.hostWidget.togglePanel === "function") root.hostWidget.togglePanel()
   }
 
   readonly property var rows: {
@@ -685,6 +682,36 @@ Item {
                 }
               }
 
+              Row {
+                visible: root.earningsText !== ""
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(6)
+
+                Text {
+                  height: Style.space(20)
+                  verticalAlignment: Text.AlignVCenter
+                  text: "EST. DAY"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  font.letterSpacing: 1.15
+                  textFormat: Text.PlainText
+                }
+
+                Text {
+                  height: Style.space(20)
+                  verticalAlignment: Text.AlignVCenter
+                  text: root.earningsText
+                  color: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+                  textFormat: Text.PlainText
+                }
+              }
+
               Text {
                 visible: !root.ready
                 anchors.left: parent.left
@@ -897,7 +924,7 @@ Item {
           }
         }
 
-        // ---- Machines: one calm row per GPU, controls on the row ----------
+        // ---- Machines: one calm row per GPU, click a row for the focused detail ---
         SectionLabel {
           visible: root.rows.length > 0
           width: parent.width
@@ -931,26 +958,42 @@ Item {
           Repeater {
             model: root.rows
 
-            DesktopRow {
+            Item {
+              id: rowItem
               required property var modelData
 
               width: rowsColumn.width
-              miner: modelData.miner
-              gpu: modelData.gpu
-              foreground: root.foreground
-              urgent: root.urgent
-              fontFamily: root.fontFamily
-              tempWarnC: root.tempWarnC
-              tempAlarmC: root.tempAlarmC
-              busy: root.dataBusy(modelData.miner ? modelData.miner.unit : "")
-              pausedBy: modelData.miner ? String(modelData.miner.pausedBy || "") : ""
-              pausedReason: modelData.miner ? String(modelData.miner.pausedReason || "") : ""
-              pausedSince: modelData.miner ? String(modelData.miner.pausedSince || "") : ""
-              companion: root.residentForMiner(modelData.miner)
-              fleet: root.fleet
-              onToggleRequested: if (root.fleet && modelData.miner) root.fleet.toggle(modelData.miner)
-              onLlmLoadRequested: if (root.fleet && modelData.miner) root.fleet.llmLoad(modelData.miner)
-              onLlmUnloadRequested: if (root.fleet && modelData.miner) root.fleet.llmUnload(modelData.miner)
+              implicitHeight: desktopRow.implicitHeight
+
+              // Click the row background to open the panel on this GPU. The
+              // row controls consume their own clicks first.
+              MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.openPanelForMiner(rowItem.modelData.miner)
+              }
+
+              DesktopRow {
+                id: desktopRow
+                    width: rowsColumn.width
+                miner: rowItem.modelData.miner
+                gpu: rowItem.modelData.gpu
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+                tempWarnC: root.tempWarnC
+                tempAlarmC: root.tempAlarmC
+                busy: root.dataBusy(rowItem.modelData.miner ? rowItem.modelData.miner.unit : "")
+                pausedBy: rowItem.modelData.miner ? String(rowItem.modelData.miner.pausedBy || "") : ""
+                pausedReason: rowItem.modelData.miner ? String(rowItem.modelData.miner.pausedReason || "") : ""
+                pausedSince: rowItem.modelData.miner ? String(rowItem.modelData.miner.pausedSince || "") : ""
+                companion: root.residentForMiner(rowItem.modelData.miner)
+                fleet: root.fleet
+                onToggleRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.toggle(rowItem.modelData.miner)
+                onLlmLoadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmLoad(rowItem.modelData.miner)
+                onLlmUnloadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmUnload(rowItem.modelData.miner)
+              }
             }
           }
         }

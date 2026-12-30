@@ -5,15 +5,11 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// One collapsed section, exactly one line tall: a kit Button carrying the
-// section name, with the section's own summary value on the trailing edge.
-// Clicking (or tabbing onto it) toggles the section — the CALLER keeps the
-// expanded content as siblings, so a collapsed section never contributes more
-// than this line to the panel's height.
-//
-// The chevrons are Material Design codepoints: themes ship Nerd Font families
-// whose geometric-shapes coverage varies, and those codepoints are the ones
-// every patched family carries.
+// One panel section as a nested glass tile: the header stays a single compact
+// line (chevron, small-caps label, right-aligned elided summary) and the
+// section body lives behind the click as layered content in the same tile.
+// The caller keeps its expanded content inside the default `content` alias so
+// a collapsed section costs exactly one header line plus tile padding.
 Item {
   id: root
 
@@ -24,6 +20,7 @@ Item {
   property color foreground: Commons.Color.foreground
   property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
+  property alias content: contentColumn.data
 
   signal toggled()
 
@@ -31,36 +28,102 @@ Item {
   readonly property string chevronDown: "\u{F0140}"
   readonly property string chevronRight: "\u{F0142}"
 
-  implicitHeight: headerButton.implicitHeight
+  function alpha(color, a) { return Qt.rgba(color.r, color.g, color.b, a) }
 
-  Button {
-    id: headerButton
+  implicitHeight: surface.implicitHeight
+  width: parent ? parent.width : implicitWidth
 
+  BorderSurface {
+    id: surface
     anchors.left: parent.left
-    anchors.right: summary.left
-    anchors.rightMargin: Style.spacing.md
-    anchors.verticalCenter: parent.verticalCenter
-
-    leftAlign: true
-    iconText: root.expanded ? root.chevronDown : root.chevronRight
-    text: root.label
-    iconSize: Style.font.caption
-    fontSize: Style.font.bodySmall
-    foreground: root.foreground
-    fontFamily: root.fontFamily
-    tooltipText: root.expanded ? "Collapse" : "Expand"
-    onClicked: root.toggled()
-  }
-
-  Text {
-    id: summary
     anchors.right: parent.right
-    anchors.verticalCenter: parent.verticalCenter
-    text: root.summaryText
-    color: root.alarming ? root.urgent : root.dim
-    font.family: root.fontFamily
-    font.pixelSize: Style.font.caption
-    font.bold: root.alarming
-    textFormat: Text.PlainText
+    radius: Style.cornerRadius + 4
+    color: root.alpha(root.foreground, headerHover.hovered ? 0.05 : 0.032)
+    borderSpec: root.alarming && !root.expanded
+      ? Border.flat(root.alpha(root.urgent, 0.25), 1)
+      : Border.none()
+
+    Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+
+    implicitHeight: tileColumn.implicitHeight + Style.space(16)
+
+    Column {
+      id: tileColumn
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.topMargin: Style.space(8)
+      anchors.leftMargin: Style.space(11)
+      anchors.rightMargin: Style.space(11)
+      spacing: Style.space(8)
+
+      Item {
+        id: header
+        width: parent.width
+        implicitHeight: Math.max(headerButton.implicitHeight, summaryText.implicitHeight)
+
+        HoverHandler { id: headerHover }
+
+        // Full-width focusable button behind the visible labels keeps Tab,
+        // Enter and Space working like the old flat header.
+        Button {
+          id: headerButton
+          anchors.fill: parent
+          text: ""
+          bordered: false
+          background: "transparent"
+          tooltipText: root.expanded ? "Collapse" : "Expand"
+          onClicked: root.toggled()
+        }
+
+        Text {
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          text: root.expanded ? root.chevronDown : root.chevronRight
+          color: root.alarming ? root.urgent : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          id: summaryText
+          anchors.left: labelText.right
+          anchors.leftMargin: Style.spacing.sm
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          horizontalAlignment: Text.AlignRight
+          text: root.summaryText
+          color: root.alarming ? root.urgent : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: root.alarming
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          id: labelText
+          anchors.left: parent.left
+          anchors.leftMargin: Style.spacing.sm + 2
+          anchors.verticalCenter: parent.verticalCenter
+          text: root.label.toUpperCase()
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+          font.letterSpacing: 1.2
+          topPadding: Math.ceil(Style.font.caption * 0.15)
+          textFormat: Text.PlainText
+        }
+      }
+
+      Column {
+        id: contentColumn
+        visible: root.expanded
+        width: parent.width
+        spacing: Style.space(8)
+      }
+    }
   }
 }

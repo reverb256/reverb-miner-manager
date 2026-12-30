@@ -33,6 +33,8 @@ Item {
   property string fontFamily: Style.font.family
   property int tempWarnC: 70
   property int tempAlarmC: 80
+  property string selectedGpuKey: ""
+  property bool summaryExpanded: false
 
   readonly property color dim: Qt.darker(root.foreground, 1.55)
   readonly property color accent: Commons.Color.accent
@@ -271,23 +273,6 @@ Item {
     return parts.join("  ·  ")
   }
 
-  // Click through from the card to the panel for the deeper shelves (gateway
-  // facts, engine detail, lane drill-down, origins).
-  function openPanel() {
-    if (root.hostWidget && typeof root.hostWidget.togglePanel === "function")
-      root.hostWidget.togglePanel()
-  }
-
-  // Card GPU rows open the panel already focused on the clicked machine.
-  function openPanelForMiner(miner) {
-    if (!root.hostWidget) return
-    root.hostWidget.panelFocusMiner = miner
-      ? String(miner.host || "") + "|" + String(miner.unit || miner.label || "")
-      : ""
-    if (typeof root.hostWidget.open === "function") root.hostWidget.open()
-    else if (typeof root.hostWidget.togglePanel === "function") root.hostWidget.togglePanel()
-  }
-
   readonly property var rows: {
     var out = []
     if (!root.fleet) return out
@@ -341,6 +326,36 @@ Item {
 
   function residentForMiner(miner) {
     return Model.residentForMiner(miner, root.fleet ? root.fleet.aiRows : [])
+  }
+
+  function gpuRowKey(miner) {
+    if (!miner) return ""
+    return String(miner.host || "") + "|" + String(miner.unit || miner.label || "")
+  }
+
+  function toggleGpuDetail(key) {
+    if (key === "") return
+    root.selectedGpuKey = root.selectedGpuKey === key ? "" : key
+  }
+
+  function engineForMiner(miner) {
+    if (!miner) return null
+    var host = String(miner.host || "").toLowerCase()
+    if (host === "") return null
+    var rows = root.engineRows || []
+    var i
+    for (i = 0; i < rows.length; i++) {
+      var e = rows[i]
+      if (e && String(e.host || "").toLowerCase() === host) return e
+    }
+    for (i = 0; i < rows.length; i++) {
+      var c = rows[i]
+      if (!c) continue
+      var name = String(c.name || "").toLowerCase()
+      var lane = String(c.lane || "").toLowerCase()
+      if (name.indexOf(host) >= 0 || lane.indexOf(host) >= 0) return c
+    }
+    return null
   }
 
   function alpha(color, amount) {
@@ -795,18 +810,36 @@ Item {
           id: summaryTile
           visible: root.aiSummaryText !== "" || root.gatewayVisible
           width: parent.width
-          implicitHeight: summaryColumn.implicitHeight + Style.space(16)
+          implicitHeight: (root.summaryExpanded
+            ? summaryColumn.implicitHeight + summaryShelf.implicitHeight + Style.space(22)
+            : summaryColumn.implicitHeight + Style.space(16))
           radius: Style.cornerRadius + Style.space(4)
           color: root.alpha(root.foreground, summaryHover.containsMouse ? 0.055 : 0.032)
           borderSpec: Border.none()
 
           Behavior on color { ColorAnimation { duration: Style.duration(120) } }
 
+          MouseArea {
+            id: summaryHover
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.summaryExpanded = !root.summaryExpanded
+
+            PanelToolTip {
+              visible: summaryHover.containsMouse
+              fontFamily: root.fontFamily
+              text: (root.aiFleetText !== "" ? root.aiFleetText + "\n" : "")
+                + "Click to expand gateway and AI detail"
+            }
+          }
           Column {
             id: summaryColumn
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.top: parent.top
+            anchors.topMargin: Style.space(10)
             anchors.leftMargin: Style.space(10)
             anchors.rightMargin: Style.space(24)
             spacing: Style.space(5)
@@ -896,10 +929,56 @@ Item {
             }
           }
 
+          Column {
+            id: summaryShelf
+            visible: root.summaryExpanded
+            anchors.top: summaryColumn.bottom
+            anchors.topMargin: Style.space(6)
+            anchors.left: parent.left
+            anchors.right: parent.right
+            spacing: Style.space(6)
+
+            Text {
+              visible: root.aiFleetText !== ""
+              width: parent.width
+              text: root.aiFleetText
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              visible: root.engineSummaryText !== ""
+              width: parent.width
+              text: "Engines: " + root.engineSummaryText
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+              textFormat: Text.PlainText
+            }
+
+            Button {
+              text: "Open full panel"
+              bordered: false
+              foreground: root.foreground
+              accent: root.accent
+              background: root.alpha(root.foreground, 0.055)
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(3)
+              onClicked: if (root.hostWidget) root.hostWidget.open()
+            }
+          }
+
           Text {
             anchors.right: parent.right
             anchors.rightMargin: Style.space(9)
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.top: parent.top
+            anchors.topMargin: Style.space(10)
             text: "\u{F0142}"
             color: root.dim
             font.family: root.fontFamily
@@ -907,21 +986,6 @@ Item {
             textFormat: Text.PlainText
           }
 
-          MouseArea {
-            id: summaryHover
-            anchors.fill: parent
-            hoverEnabled: true
-            acceptedButtons: Qt.LeftButton
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.openPanel()
-
-            PanelToolTip {
-              visible: summaryHover.containsMouse
-              fontFamily: root.fontFamily
-              text: (root.aiFleetText !== "" ? root.aiFleetText + "\n" : "")
-                + "Click for the fleet panel: gateway, sessions, lanes and engines"
-            }
-          }
         }
 
         // ---- Machines: one calm row per GPU, click a row for the focused detail ---
@@ -958,25 +1022,30 @@ Item {
           Repeater {
             model: root.rows
 
-            Item {
+            Column {
               id: rowItem
               required property var modelData
+              readonly property string rowKey: root.gpuRowKey(modelData.miner)
 
               width: rowsColumn.width
-              implicitHeight: desktopRow.implicitHeight
+              spacing: Style.space(6)
 
-              // Click the row background to open the panel on this GPU. The
-              // row controls consume their own clicks first.
-              MouseArea {
-                anchors.fill: parent
-                acceptedButtons: Qt.LeftButton
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.openPanelForMiner(rowItem.modelData.miner)
-              }
+              Item {
+                width: parent.width
+                implicitHeight: desktopRow.implicitHeight
 
-              DesktopRow {
-                id: desktopRow
-                    width: rowsColumn.width
+                // Click the row background to slide open this machine's detail
+                // drawer in place. The row controls consume their own clicks first.
+                MouseArea {
+                  anchors.fill: parent
+                  acceptedButtons: Qt.LeftButton
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.toggleGpuDetail(rowItem.rowKey)
+                }
+
+                DesktopRow {
+                  id: desktopRow
+                      width: parent.width
                 miner: rowItem.modelData.miner
                 gpu: rowItem.modelData.gpu
                 foreground: root.foreground
@@ -993,6 +1062,22 @@ Item {
                 onToggleRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.toggle(rowItem.modelData.miner)
                 onLlmLoadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmLoad(rowItem.modelData.miner)
                 onLlmUnloadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmUnload(rowItem.modelData.miner)
+              }
+              }
+
+              GpuDetail {
+                visible: rowItem.rowKey !== "" && root.selectedGpuKey === rowItem.rowKey
+                width: parent.width
+                miner: rowItem.modelData.miner
+                gpu: rowItem.modelData.gpu
+                engine: root.engineForMiner(rowItem.modelData.miner)
+                companion: root.residentForMiner(rowItem.modelData.miner)
+                foreground: root.foreground
+                urgent: root.urgent
+                fontFamily: root.fontFamily
+                tempWarnC: root.tempWarnC
+                tempAlarmC: root.tempAlarmC
+                onCloseRequested: root.toggleGpuDetail(rowItem.rowKey)
               }
             }
           }

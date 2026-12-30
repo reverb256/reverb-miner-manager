@@ -181,8 +181,11 @@ per GPU. Below it, the **AI & inference** and
 **Fleet detail** groups hold single-line glass shelf tiles (AI models, Gateway,
 Inference load, Lanes, Inference engine, Strata, Inference sources, earnings,
 history, workloads, K8s GPU, models on disk) that expand in place when
-clicked. Clicking the desktop card's gateway header or a GPU row opens the
-panel for these deeper shelves.
+clicked. Clicking the desktop card's gateway/AI summary tile or a GPU row
+slides that shelf open in place: the summary tile shows the gateway and engine
+detail, and each GPU row expands its own detail drawer (with **Show more
+detail** for the second layer). The card never opens the panel on click; the
+**Panel** button and **Open full panel** inside the summary shelf do.
 
 ### Direct engine metrics
 
@@ -210,8 +213,8 @@ prompt reading is active, the hero shows the prefill rate. Product and model,
 engine config, cache, lifetime totals, drafts, slots and recent requests stay
 in the hover tooltip with the full allowlisted payload.
 
-Clicking a GPU row opens a nested machine drawer under that row (clicking a GPU
-row on the desktop card opens the panel already focused on that machine). The
+Clicking a GPU row opens a nested machine drawer under that row (the desktop
+card uses the same drawer under the row). The
 first drawer layer is the at-a-glance machine card: temp/fan, power, VRAM and
 hashrate with share info, the pause/resident/baseline summary, and that host's
 engine as a compact row. **Show more detail** opens the second layer in place:

@@ -17,37 +17,37 @@ Item {
   property string fontFamily: Style.font.family
 
   readonly property color dim: Qt.darker(foreground, 1.55)
-  readonly property var data: session || ({})
+  readonly property var info: session || ({})
   readonly property real rate: {
-    if (data.tokS !== null && data.tokS !== undefined) return Number(data.tokS)
-    if (data.tokS5m !== null && data.tokS5m !== undefined) return Number(data.tokS5m)
+    if (info.tokS !== null && info.tokS !== undefined) return Number(info.tokS)
+    if (info.tokS5m !== null && info.tokS5m !== undefined) return Number(info.tokS5m)
     return -1
   }
   readonly property string rateText: root.rate >= 0
     ? Format.formatRate(root.rate) + " tok/s"
     : "— tok/s"
-  readonly property bool hasNowRate: data.tokS !== null && data.tokS !== undefined
+  readonly property bool hasNowRate: info.tokS !== null && info.tokS !== undefined
   readonly property string smoothText: (root.hasNowRate
-      && data.tokS5m !== null && data.tokS5m !== undefined)
-    ? "5m " + Format.formatRate(Number(data.tokS5m))
+      && info.tokS5m !== null && info.tokS5m !== undefined)
+    ? "5m " + Format.formatRate(Number(info.tokS5m))
     : ""
   readonly property string ttftText: {
-    if (Number(data.ttftCount || 0) <= 0
-        || data.ttftP50Seconds === null || data.ttftP50Seconds === undefined)
+    if (Number(info.ttftCount || 0) <= 0
+        || info.ttftP50Seconds === null || info.ttftP50Seconds === undefined)
       return "TTFT —"
-    var suffix = data.ttftRolling === true && Number(data.ttftWindowSeconds || 0) > 0
-      ? " · " + Math.round(Number(data.ttftWindowSeconds)) + "s"
+    var suffix = info.ttftRolling === true && Number(info.ttftWindowSeconds || 0) > 0
+      ? " · " + Math.round(Number(info.ttftWindowSeconds)) + "s"
       : " · life"
-    return "TTFT " + Format.formatSeconds(Number(data.ttftP50Seconds))
-      + " / " + Format.formatSeconds(Number(data.ttftP95Seconds)) + suffix
+    return "TTFT " + Format.formatSeconds(Number(info.ttftP50Seconds))
+      + " / " + Format.formatSeconds(Number(info.ttftP95Seconds)) + suffix
   }
-  readonly property string modelsText: Array.isArray(data.models) && data.models.length > 0
-    ? data.models.slice(0, 2).join(" · ")
+  readonly property string modelsText: Array.isArray(info.models) && info.models.length > 0
+    ? info.models.slice(0, 2).join(" · ")
     : ""
   readonly property string detailText: {
     var parts = [root.ttftText]
-    parts.push(Number(data.requests || 0) + " req")
-    if (Number(data.errors || 0) > 0) parts.push(Number(data.errors) + " err")
+    parts.push(Number(info.requests || 0) + " req")
+    if (Number(info.errors || 0) > 0) parts.push(Number(info.errors) + " err")
     if (root.modelsText !== "") parts.push(root.modelsText)
     return parts.join("  ·  ")
   }
@@ -63,7 +63,7 @@ Item {
     anchors.fill: parent
     radius: Style.cornerRadius + Style.space(3)
     color: root.alpha(root.foreground, root.rate > 0 ? 0.045 : 0.022)
-    borderSpec: Number(root.data.errors || 0) > 0
+    borderSpec: Number(root.info.errors || 0) > 0
       ? Border.flat(root.alpha(root.urgent, 0.25), 1)
       : Border.none()
     implicitHeight: layout.implicitHeight + Style.spacing.md * 2
@@ -88,8 +88,8 @@ Item {
         anchors.right: rateText.left
         anchors.rightMargin: Style.spacing.md
         anchors.verticalCenter: parent.verticalCenter
-        text: String(root.data.client || "unknown")
-        color: root.data.errors && Number(root.data.errors) > 0 ? root.urgent : root.foreground
+        text: String(root.info.client || "unknown")
+        color: root.info.errors && Number(root.info.errors) > 0 ? root.urgent : root.foreground
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
         font.bold: true
@@ -134,7 +134,7 @@ Item {
         id: total
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        text: Format.formatTokens(Number(root.data.tokensOut || 0)) + " out"
+        text: Format.formatTokens(Number(root.info.tokensOut || 0)) + " out"
         color: root.dim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption

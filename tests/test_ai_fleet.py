@@ -654,6 +654,11 @@ class InferenceUiWiring(unittest.TestCase):
         self.assertIn("tok/s", bar)
         self.assertIn("formatRate", (ROOT / "util" / "format.js").read_text(encoding="utf-8"))
         self.assertIn("formatSeconds", (ROOT / "util" / "format.js").read_text(encoding="utf-8"))
+        session_row = (ROOT / "components" / "InferenceSessionRow.qml").read_text(encoding="utf-8")
+        # Item.data is a read-only children list; a `data` property makes the
+        # whole component fail to load (caught by omarchy agent look plugin).
+        self.assertNotIn("property var data", session_row)
+        self.assertIn("property var info: session", session_row)
 
 
 class OriginUiWiring(unittest.TestCase):

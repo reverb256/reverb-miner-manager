@@ -204,8 +204,9 @@ alerts directly under the hero, above the AI and gateway blocks.
 
 The fleet hero (the desktop card and the panel's `SummaryStrip`) compares the
 fleet hashrate with the summed baseline band of the online miners: `95% of
-expected · 150–173 TH/s`. Paused and down miners do not count toward the band,
-and a fleet under three quarters of its band turns urgent.
+expected · 150–173` (the hero total carries the TH/s unit). Paused and down
+miners do not count toward the band, and a fleet under three quarters of its
+band turns urgent.
 
 ### Miner API key and broker fallback
 

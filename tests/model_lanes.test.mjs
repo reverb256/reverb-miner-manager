@@ -227,7 +227,7 @@ test("fleetBaselineText compares the fleet reading with the band top", () => {
     { online: true, baseline: { min: 60, max: 68 } },
     { online: true, baseline: { min: 90, max: 105 } }
   ]
-  assert.equal(Model.fleetBaselineText(miners, 165e12), "95% of expected  ·  150–173 TH/s")
+  assert.equal(Model.fleetBaselineText(miners, 165e12), "95% of expected  ·  150–173")
   assert.equal(Model.fleetBaselineText(miners, 0), "")
   assert.equal(Model.fleetBaselineText([], 165e12), "")
 })

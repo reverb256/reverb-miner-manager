@@ -262,9 +262,9 @@ Item {
 
       StatCell {
         width: statsTop.cellWidth
-        label: "Decode tok/s"
+        label: "Decode"
         value: root.rateValue(root.tokS)
-        sub: root.down ? "down" : "live"
+        sub: root.down ? "down" : "tok/s live"
         foreground: root.foreground
         valueColor: root.tokS > 0 ? root.accent : root.foreground
         fontFamily: root.fontFamily
@@ -279,9 +279,9 @@ Item {
 
       StatCell {
         width: statsTop.cellWidth
-        label: "Prefill tok/s"
+        label: "Prefill"
         value: root.rateValue(root.prefillTokS)
-        sub: "prompt"
+        sub: "tok/s prompt"
         foreground: root.foreground
         fontFamily: root.fontFamily
       }

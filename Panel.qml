@@ -574,6 +574,30 @@ Panel {
   readonly property string laneSummary: Model.laneSummaryText(root.laneRows)
   readonly property bool lanesVisible: root.laneRows.length > 0
   readonly property var laneSlots: Model.laneSlots(root.laneRows)
+  readonly property string baselineText: root.fleet && root.fleet.initialized
+    ? Model.fleetBaselineText(root.fleet.miners, root.fleet.totalHashrate) : ""
+  readonly property bool baselineLow: root.fleet && root.fleet.initialized
+    ? Model.fleetBaselineLow(root.fleet.miners, root.fleet.totalHashrate) : false
+
+  // Lane drill-down: clicking a lane chip selects it (a second click closes
+  // it). The detail card sits under the chip grid and never covers the chips,
+  // so the reader can move between lanes without closing first.
+  property string selectedLaneId: ""
+  readonly property var selectedLane: Model.findRowById(root.laneRows, root.selectedLaneId)
+  readonly property var inferenceRequests: {
+    var data = root.inferenceOriginsData
+    return data && Array.isArray(data.requests) ? data.requests : []
+  }
+  readonly property var selectedLaneRequests: {
+    root.clockTick
+    if (!root.selectedLane) return []
+    return Model.laneRequests(root.selectedLane, root.inferenceRequests, 5)
+  }
+  function toggleLane(lane) {
+    var id = lane ? String(lane.id || "") : ""
+    if (id === "") return
+    root.selectedLaneId = root.selectedLaneId === id ? "" : id
+  }
 
   function twoDigit(value) {
     return value < 10 ? "0" + value : "" + value
@@ -995,6 +1019,8 @@ Panel {
           totalText: root.fleet && root.fleet.initialized
             ? Format.formatHashrate(root.fleet.totalHashrate)
             : "—"
+          baselineText: root.baselineText
+          baselineAlarming: root.baselineLow
           countsText: root.countsText
           chips: root.statusChips
           powerText: root.powerText
@@ -1141,155 +1167,6 @@ Panel {
           onToggleRequested: if (root.fleet && modelData.miner) root.fleet.toggle(modelData.miner)
           onLlmLoadRequested: if (root.fleet && modelData.miner) root.fleet.llmLoad(modelData.miner)
           onLlmUnloadRequested: if (root.fleet && modelData.miner) root.fleet.llmUnload(modelData.miner)
-          }
-        }
-
-        // ---- Estimated earnings (collapsed to one line) ----------------
-        PanelSeparator {
-          visible: root.revenueReady || root.revenueError
-          foreground: root.foreground
-        }
-
-        CollapseLine {
-          visible: root.revenueReady || root.revenueError
-          width: parent.width
-          label: "Earnings"
-          summaryText: root.revenueText
-          expanded: root.revenueExpanded
-          alarming: root.revenueError
-          foreground: root.foreground
-          urgent: root.urgent
-          fontFamily: root.fontFamily
-          onToggled: root.revenueExpanded = !root.revenueExpanded
-        }
-
-        Column {
-          id: revenueSection
-          visible: root.revenueExpanded && root.revenueReady
-          width: parent.width
-          spacing: Style.space(4)
-
-          StatPill {
-            width: parent.width
-            label: "Est. per hour"
-            value: Format.formatFiat(root.fleet.totalDayFiat / 24, root.fleet.revenueCurrency)
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          StatPill {
-            width: parent.width
-            label: "Est. per day"
-            value: Format.formatFiat(root.fleet.totalDayFiat, root.fleet.revenueCurrency)
-              + "  ·  " + Format.formatCoins(root.fleet.earningsDayCoins(root.fleet.totalHashrate)) + " PRL"
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          StatPill {
-            width: parent.width
-            label: "Est. per month"
-            value: Format.formatFiat(root.fleet.totalDayFiat * 30, root.fleet.revenueCurrency)
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-          }
-
-          Text {
-            width: parent.width
-            text: {
-              if (!root.fleet || !root.fleet.revenueReady) return ""
-              var line = "PRL " + Number(root.fleet.revenuePrice).toFixed(4) + " " + root.fleet.revenueCurrency
-              if (root.fleet.xmrRevenueReady)
-                line += "  ·  XMR " + Number(root.fleet.xmrRevenuePrice).toFixed(2)
-              return line + "  ·  pool rates  ·  updated " + Format.formatAgo(root.fleet.revenueUpdatedAt)
-            }
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            horizontalAlignment: Text.AlignHCenter
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-          }
-        }
-
-        Text {
-          visible: root.revenueError
-          width: parent.width
-          text: root.fleet ? "Earnings estimate unavailable: " + root.fleet.revenueError : ""
-          color: root.dim
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          horizontalAlignment: Text.AlignHCenter
-          wrapMode: Text.WordWrap
-          textFormat: Text.PlainText
-        }
-
-
-        // ---- Pause/resume history ----------------------------------------
-        // Collapsed by default: it costs one line until opened. Every row says
-        // when, which card, why and who did it; inferred resumes are dimmed
-        // and carry "(inferred)" in their label so they read as derived.
-        PanelSeparator {
-          visible: root.historyList.length > 0
-          foreground: root.foreground
-        }
-
-        CollapseLine {
-          visible: root.historyList.length > 0
-          width: column.width
-          label: "Pause history"
-          summaryText: root.historySummaryText
-          expanded: root.historyExpanded
-          foreground: root.foreground
-          urgent: root.urgent
-          fontFamily: root.fontFamily
-          onToggled: root.historyExpanded = !root.historyExpanded
-        }
-
-        Column {
-          id: historySection
-          visible: root.historyExpanded && root.historyList.length > 0
-          width: column.width
-          spacing: Style.space(2)
-
-          Repeater {
-            model: root.historyList
-
-            Item {
-              required property var modelData
-
-              width: historySection.width
-              implicitHeight: Math.max(historyTime.implicitHeight, historyDetail.implicitHeight)
-
-              Text {
-                id: historyTime
-                anchors.left: parent.left
-                // Unframed rows inset by the same Style.space(10) a framed row
-                // uses, so the list's text lines up with the row text above.
-                anchors.leftMargin: Style.space(10)
-                anchors.verticalCenter: parent.verticalCenter
-                text: modelData.timeText
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                textFormat: Text.PlainText
-              }
-
-              Text {
-                id: historyDetail
-                anchors.left: historyTime.right
-                anchors.right: parent.right
-                anchors.leftMargin: Style.spacing.sm
-                anchors.rightMargin: Style.space(10)
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.historyLine(modelData)
-                color: modelData.inferred ? root.dim : root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-              }
-            }
           }
         }
 
@@ -1561,11 +1438,26 @@ Panel {
                 : Math.max(0, Math.floor((lanesFlow.width - lanesFlow.spacing) / 2))
               layout: String(modelData.layout || "compact")
               lane: modelData.lane
+              interactive: true
+              selected: root.selectedLaneId === String(modelData.lane.id || "")
               foreground: root.foreground
               urgent: root.urgent
               fontFamily: root.fontFamily
+              onClicked: root.toggleLane(modelData.lane)
             }
           }
+        }
+
+        LaneDetail {
+          visible: root.lanesVisible && root.lanesExpanded && root.selectedLane !== null
+          width: parent.width
+          lane: root.selectedLane
+          requests: root.selectedLaneRequests
+          requestsAvailable: !!root.inferenceOriginsData && root.inferenceOriginsData.ok === true
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onCloseRequested: root.selectedLaneId = ""
         }
 
         // ---- Strata: OpenAI-compatible inference endpoints --------------
@@ -1735,6 +1627,155 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             textFormat: Text.PlainText
+          }
+        }
+
+        // ---- Estimated earnings (collapsed to one line) ----------------
+        PanelSeparator {
+          visible: root.revenueReady || root.revenueError
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.revenueReady || root.revenueError
+          width: parent.width
+          label: "Earnings"
+          summaryText: root.revenueText
+          expanded: root.revenueExpanded
+          alarming: root.revenueError
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.revenueExpanded = !root.revenueExpanded
+        }
+
+        Column {
+          id: revenueSection
+          visible: root.revenueExpanded && root.revenueReady
+          width: parent.width
+          spacing: Style.space(4)
+
+          StatPill {
+            width: parent.width
+            label: "Est. per hour"
+            value: Format.formatFiat(root.fleet.totalDayFiat / 24, root.fleet.revenueCurrency)
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          StatPill {
+            width: parent.width
+            label: "Est. per day"
+            value: Format.formatFiat(root.fleet.totalDayFiat, root.fleet.revenueCurrency)
+              + "  ·  " + Format.formatCoins(root.fleet.earningsDayCoins(root.fleet.totalHashrate)) + " PRL"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          StatPill {
+            width: parent.width
+            label: "Est. per month"
+            value: Format.formatFiat(root.fleet.totalDayFiat * 30, root.fleet.revenueCurrency)
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Text {
+            width: parent.width
+            text: {
+              if (!root.fleet || !root.fleet.revenueReady) return ""
+              var line = "PRL " + Number(root.fleet.revenuePrice).toFixed(4) + " " + root.fleet.revenueCurrency
+              if (root.fleet.xmrRevenueReady)
+                line += "  ·  XMR " + Number(root.fleet.xmrRevenuePrice).toFixed(2)
+              return line + "  ·  pool rates  ·  updated " + Format.formatAgo(root.fleet.revenueUpdatedAt)
+            }
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
+        }
+
+        Text {
+          visible: root.revenueError
+          width: parent.width
+          text: root.fleet ? "Earnings estimate unavailable: " + root.fleet.revenueError : ""
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+        }
+
+
+        // ---- Pause/resume history ----------------------------------------
+        // Collapsed by default: it costs one line until opened. Every row says
+        // when, which card, why and who did it; inferred resumes are dimmed
+        // and carry "(inferred)" in their label so they read as derived.
+        PanelSeparator {
+          visible: root.historyList.length > 0
+          foreground: root.foreground
+        }
+
+        CollapseLine {
+          visible: root.historyList.length > 0
+          width: column.width
+          label: "Pause history"
+          summaryText: root.historySummaryText
+          expanded: root.historyExpanded
+          foreground: root.foreground
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          onToggled: root.historyExpanded = !root.historyExpanded
+        }
+
+        Column {
+          id: historySection
+          visible: root.historyExpanded && root.historyList.length > 0
+          width: column.width
+          spacing: Style.space(2)
+
+          Repeater {
+            model: root.historyList
+
+            Item {
+              required property var modelData
+
+              width: historySection.width
+              implicitHeight: Math.max(historyTime.implicitHeight, historyDetail.implicitHeight)
+
+              Text {
+                id: historyTime
+                anchors.left: parent.left
+                // Unframed rows inset by the same Style.space(10) a framed row
+                // uses, so the list's text lines up with the row text above.
+                anchors.leftMargin: Style.space(10)
+                anchors.verticalCenter: parent.verticalCenter
+                text: modelData.timeText
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                textFormat: Text.PlainText
+              }
+
+              Text {
+                id: historyDetail
+                anchors.left: historyTime.right
+                anchors.right: parent.right
+                anchors.leftMargin: Style.spacing.sm
+                anchors.rightMargin: Style.space(10)
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.historyLine(modelData)
+                color: modelData.inferred ? root.dim : root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+              }
+            }
           }
         }
 

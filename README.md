@@ -193,6 +193,20 @@ spine), while idle and down lanes pair up as compact chips (state word,
 activity line, seat pips and a load bar). The bar tooltip surfaces the same
 inference lanes.
 
+In the panel, each lane chip is a button: clicking it opens a **LaneDetail**
+card directly under the chip grid with the lane's state, decode/prefill tok/s,
+req/min, err/min, seats, load, last status and the newest router calls routed
+to it (model, source, status, duration — metadata only). A second click on the
+chip or the card's Close button collapses it. The inference sections (AI
+models, Inference load, Lanes, Strata, Inference sources) sit above earnings
+and pause history in the panel, and the desktop card puts errors and GPU
+alerts directly under the hero, above the AI and gateway blocks.
+
+The fleet hero (the desktop card and the panel's `SummaryStrip`) compares the
+fleet hashrate with the summed baseline band of the online miners: `95% of
+expected · 150–173 TH/s`. Paused and down miners do not count toward the band,
+and a fleet under three quarters of its band turns urgent.
+
 ### Miner API key and broker fallback
 
 `poll.py` reads the miner API key from the Kubernetes Secret named by

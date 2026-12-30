@@ -20,6 +20,8 @@ Item {
   property bool countsAlarming: false
   property bool ageAlarming: false
   property var chips: []
+  property string baselineText: ""
+  property bool baselineAlarming: false
   property color foreground: Commons.Color.foreground
   property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
@@ -84,6 +86,17 @@ Item {
           font.pixelSize: Style.font.caption
           font.bold: true
           font.letterSpacing: 1.25
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          visible: root.baselineText !== ""
+          width: Math.min(implicitWidth, Math.max(0, root.width - Style.space(214)))
+          text: root.baselineText
+          color: root.baselineAlarming ? root.urgent : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
           textFormat: Text.PlainText
         }
       }

@@ -180,6 +180,33 @@ class BrokerHotPath(unittest.TestCase):
         self.assertEqual([c[1] for c in calls], ["/status", "/release"])
         self.assertEqual(calls[1][2], {"gpu": "1000", "owner": "test-panel:llm"})
 
+    def test_llm_load_409_when_broker_no_longer_holds_rechecks_status(self):
+        entries = [
+            self._entry(resident_evicted=True, paused=False),
+            self._entry(resident_evicted=False, paused=False),
+        ]
+        calls = []
+
+        def fake_call(base, method, path, body=None, timeout=60):
+            calls.append((method, path, body))
+            if path == "/status":
+                return 200, {"gpus": [entries.pop(0)]}
+            if path == "/release":
+                return 409, {
+                    "error": "no broker-owned pause or hold to release",
+                    "retryable": False,
+                }
+            return 500, {"error": "unexpected"}
+
+        with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
+                mock.patch.object(self.mc, "broker_call", fake_call):
+            ok, state, error = self.mc.broker_llm(
+                {"deploy": "peakminer-1000"}, "llm-load"
+            )
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "loaded")
+        self.assertEqual([c[1] for c in calls], ["/status", "/release", "/status"])
+
     def test_llm_load_while_hold_restores_then_reholds(self):
         entry = self._entry(
             resident_evicted=True, paused=True,

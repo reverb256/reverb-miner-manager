@@ -511,6 +511,13 @@ def broker_llm(k8s, action):
             return True, "loaded", ""
         if code == 409 and (payload.get("deferred") or payload.get("state") == "deferred"):
             return True, "deferred", ""
+        if code == 409:
+            # The broker no longer owns a hold or pause (for example the panel
+            # Start cleared it while the resident was already back up). Re-read
+            # /status so an already-loaded card is not reported as an error.
+            fresh, _fresh_gpu, _fresh_error = broker_gpu_entry(k8s)
+            if fresh is not None and not bool(fresh.get("resident_evicted")):
+                return True, "loaded", ""
         return False, "unknown", f"broker llm-load {gpu}: HTTP {code} {payload.get('error', '')}".strip()
 
     return False, "unknown", f"unsupported LLM action {action!r}"

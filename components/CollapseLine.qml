@@ -5,11 +5,9 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// One panel section as a nested glass tile: the header stays a single compact
-// line (chevron, small-caps label, right-aligned elided summary) and the
-// section body lives behind the click as layered content in the same tile.
-// The caller keeps its expanded content inside the default `content` alias so
-// a collapsed section costs exactly one header line plus tile padding.
+// One detail section as a flat disclosure row inside the panel. No nested
+// glass tile: a hairline separator and a quiet hover tint keep the panel
+// calm; an alarming row turns its chevron and summary urgent.
 Item {
   id: root
 
@@ -30,100 +28,106 @@ Item {
 
   function alpha(color, a) { return Qt.rgba(color.r, color.g, color.b, a) }
 
-  implicitHeight: surface.implicitHeight
+  implicitHeight: row.implicitHeight
   width: parent ? parent.width : implicitWidth
 
-  BorderSurface {
-    id: surface
+  Rectangle {
+    id: hoverBg
+    anchors.fill: parent
+    radius: Style.cornerRadius + Style.space(2)
+    color: root.alpha(root.foreground, root.expanded ? 0.035
+      : (headerHover.hovered ? 0.05 : 0.0))
+    Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+  }
+
+  Column {
+    id: row
     anchors.left: parent.left
     anchors.right: parent.right
-    radius: Style.cornerRadius + 4
-    color: root.alpha(root.foreground, headerHover.hovered ? 0.05 : 0.032)
-    borderSpec: root.alarming && !root.expanded
-      ? Border.flat(root.alpha(root.urgent, 0.25), 1)
-      : Border.none()
+    spacing: Style.space(6)
 
-    Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+    Item {
+      id: header
+      width: parent.width
+      implicitHeight: Math.max(headerButton.implicitHeight, summaryText.implicitHeight)
+        + Style.space(10)
 
-    implicitHeight: tileColumn.implicitHeight + Style.space(16)
+      HoverHandler { id: headerHover }
 
-    Column {
-      id: tileColumn
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.top: parent.top
-      anchors.topMargin: Style.space(8)
-      anchors.leftMargin: Style.space(11)
-      anchors.rightMargin: Style.space(11)
-      spacing: Style.space(8)
-
-      Item {
-        id: header
-        width: parent.width
-        implicitHeight: Math.max(headerButton.implicitHeight, summaryText.implicitHeight)
-
-        HoverHandler { id: headerHover }
-
-        // Full-width focusable button behind the visible labels keeps Tab,
-        // Enter and Space working like the old flat header.
-        Button {
-          id: headerButton
-          anchors.fill: parent
-          text: ""
-          bordered: false
-          background: "transparent"
-          tooltipText: root.expanded ? "Collapse" : "Expand"
-          onClicked: root.toggled()
-        }
-
-        Text {
-          anchors.left: parent.left
-          anchors.verticalCenter: parent.verticalCenter
-          text: root.expanded ? root.chevronDown : root.chevronRight
-          color: root.alarming ? root.urgent : root.dim
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          textFormat: Text.PlainText
-        }
-
-        Text {
-          id: summaryText
-          anchors.left: labelText.right
-          anchors.leftMargin: Style.spacing.sm
-          anchors.right: parent.right
-          anchors.verticalCenter: parent.verticalCenter
-          horizontalAlignment: Text.AlignRight
-          text: root.summaryText
-          color: root.alarming ? root.urgent : root.dim
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          font.bold: root.alarming
-          elide: Text.ElideRight
-          textFormat: Text.PlainText
-        }
-
-        Text {
-          id: labelText
-          anchors.left: parent.left
-          anchors.leftMargin: Style.spacing.sm + 2
-          anchors.verticalCenter: parent.verticalCenter
-          text: root.label.toUpperCase()
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          font.bold: true
-          font.letterSpacing: 1.2
-          topPadding: Math.ceil(Style.font.caption * 0.15)
-          textFormat: Text.PlainText
-        }
+      // Full-width focusable button behind the labels keeps Tab, Enter and
+      // Space working like the old flat header.
+      Button {
+        id: headerButton
+        anchors.fill: parent
+        text: ""
+        bordered: false
+        background: "transparent"
+        tooltipText: root.expanded ? "Collapse" : "Expand"
+        onClicked: root.toggled()
       }
+
+      Text {
+        anchors.left: parent.left
+        anchors.leftMargin: Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.expanded ? root.chevronDown : root.chevronRight
+        color: root.alarming ? root.urgent : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        textFormat: Text.PlainText
+      }
+
+      Text {
+        id: labelText
+        anchors.left: parent.left
+        anchors.leftMargin: Style.space(20)
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.label.toUpperCase()
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        font.letterSpacing: 1.2
+        topPadding: Math.ceil(Style.font.caption * 0.15)
+        textFormat: Text.PlainText
+      }
+
+      Text {
+        id: summaryText
+        anchors.left: labelText.right
+        anchors.leftMargin: Style.spacing.sm
+        anchors.right: parent.right
+        anchors.rightMargin: Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+        horizontalAlignment: Text.AlignRight
+        text: root.summaryText
+        color: root.alarming ? root.urgent : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: root.alarming
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+      }
+    }
+
+    Item {
+      visible: root.expanded
+      width: parent.width
+      implicitHeight: contentColumn.implicitHeight + Style.space(4)
 
       Column {
         id: contentColumn
-        visible: root.expanded
-        width: parent.width
+        x: Style.space(14)
+        width: parent.width - Style.space(20)
         spacing: Style.space(8)
       }
+    }
+
+    Rectangle {
+      visible: !root.expanded
+      width: parent.width
+      height: 1
+      color: root.alpha(root.foreground, 0.06)
     }
   }
 }

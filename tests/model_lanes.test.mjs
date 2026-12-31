@@ -275,3 +275,21 @@ test("engineSummary counts engines and slots for any engine count", () => {
   assert.equal(Model.engineSummary([{ ok: true, live: {} }, { ok: true, live: {} }]),
     "2 engines")
 })
+
+test("modeLabelForCard returns ai, miner or hybrid", () => {
+  assert.equal(Model.modeLabelForCard(null), "")
+  assert.equal(Model.modeLabelForCard({}), "")
+  assert.equal(Model.modeLabelForCard({ aiRows: [{ state: "active" }] }), "ai")
+  assert.equal(Model.modeLabelForCard({ aiInference: { any: true } }), "ai")
+  assert.equal(Model.modeLabelForCard({ aiEngines: [{ ok: true }] }), "ai")
+  assert.equal(Model.modeLabelForCard({ miners: [{ online: true, paused: false }] }), "miner")
+  assert.equal(
+    Model.modeLabelForCard({ aiRows: [{ state: "active" }], miners: [{ online: true, paused: false }] }),
+    "hybrid")
+  assert.equal(
+    Model.modeLabelForCard({ aiRows: [{ state: "active" }], miners: [{ online: false, paused: true }] }),
+    "ai")
+  assert.equal(
+    Model.modeLabelForCard({ aiRows: [{ state: "active" }], miners: [{ online: true, paused: false }, { online: false, paused: true }] }),
+    "hybrid")
+})

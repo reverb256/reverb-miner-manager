@@ -1823,6 +1823,7 @@ Panel {
               model: root.strataList
 
               StrataRow {
+                required property var modelData
                 // Not parent.width: a Repeater delegate's parent is null while
                 // it is being created, and the list is rebuilt on every poll.
                 width: strataColumn.width

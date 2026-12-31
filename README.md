@@ -147,18 +147,23 @@ gateway does not emit (moderation off) stay absent instead of reading as zero.
 
 ### Card overview
 
-The desktop card is the at-a-glance layer. It shows only the overview: the
-fleet hero (hashrate against the expected band, power, poll age, status chips
-and the estimated day), errors and GPU alerts, one compact AI and Gateway
-summary tile, and one calm row per machine. The tile reads like `3 active ·
-2 paused · 6 busy · 2 engines · 5/8 slots` and `ok · 2/2 lanes · 171 tok/s ·
-6 in flight`; hover shows the full router line and a click opens the panel.
+The desktop card is the at-a-glance layer. One glass surface holds a flat
+editorial layout instead of nested tiles: a compact brand header with the mode
+word (`AI`, `MINER`, or `HYBRID`), a pulsing live-poll dot and Refresh; a flat
+hero with the display hashrate, power and estimated day, and an animated
+expected-band meter; a segmented fleet-status rail with a dot legend; then
+errors and GPU alerts, a quiet two-column AI and Gateway signal strip, and one
+calm row per machine. Clicking a GPU row expands its machine drawer in place.
+The card never opens the panel on click.
 
-Everything deeper lives behind a click: a GPU row (on the card or in the
-panel) opens the panel already focused on that machine with the two-layer
-machine drawer (overview layer, then **Show more detail**), and the panel's
-**AI & inference** shelves expand in place for the Gateway facts, Inference
-load, Lanes drill-down and Inference engine cards.
+The panel mirrors the card's visual language: the same flat brand rail and mode
+chip, the same hero layout in `SummaryStrip` (hashrate, expected-band meter,
+power/poll columns, segmented status rail), and flat hairline-separated
+`CollapseLine` disclosure rows instead of boxed shelf tiles. Everything deeper
+stays behind expanding a row: AI models, Gateway facts, Inference load, Lanes
+drill-down, Inference engine cards, Strata, Inference sources, earnings,
+history, workloads, K8s GPU and models on disk. A GPU row in the panel expands
+the same two-layer machine drawer (overview, then **Show more detail**).
 
 ### Live polling and shared cache
 
@@ -181,11 +186,9 @@ per GPU. Below it, the **AI & inference** and
 **Fleet detail** groups hold single-line glass shelf tiles (AI models, Gateway,
 Inference load, Lanes, Inference engine, Strata, Inference sources, earnings,
 history, workloads, K8s GPU, models on disk) that expand in place when
-clicked. Clicking the desktop card's gateway/AI summary tile or a GPU row
-slides that shelf open in place: the summary tile shows the gateway and engine
-detail, and each GPU row expands its own detail drawer (with **Show more
-detail** for the second layer). The card never opens the panel on click; the
-**Panel** button and **Open full panel** inside the summary shelf do.
+clicked. Each GPU row in the panel expands its own detail drawer (with
+**Show more detail** for the second layer). The desktop card never opens the
+panel; its rows expand the same detail drawer in place.
 
 ### Direct engine metrics
 

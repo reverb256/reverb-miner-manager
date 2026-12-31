@@ -362,6 +362,52 @@ Item {
     return Qt.rgba(color.r, color.g, color.b, amount)
   }
 
+  readonly property bool motionOn: Style.duration(1) > 0
+  readonly property real baselineRatio: root.ready
+    ? Model.fleetBaselineRatio(root.fleet.miners, root.fleet.totalHashrate) : -1
+  readonly property real baselineFill: root.baselineRatio < 0 ? 0
+    : Math.max(0.03, Math.min(1, root.baselineRatio))
+  readonly property string modeLabel: root.modeLabelForCard(root.fleet)
+  readonly property color modeTint: {
+    if (root.modeLabel === "hybrid") return root.accent
+    if (root.modeLabel === "ai") return Commons.Color.muted
+    if (root.modeLabel === "miner") return root.urgent
+    return root.dim
+  }
+  readonly property int gpuTotal: root.ready
+    ? Math.max(1, root.okCount + root.pausedCount + root.downCount) : 0
+  readonly property var statusSegments: {
+    var out = []
+    if (!root.ready) return out
+    if (root.okCount > 0) out.push({ tone: "accent", value: root.okCount, label: root.okCount + " ok" })
+    if (root.pausedCount > 0) out.push({ tone: "paused", value: root.pausedCount, label: root.pausedCount + " paused" })
+    if (root.downCount > 0) out.push({ tone: "urgent", value: root.downCount, label: root.downCount + " down" })
+    return out
+  }
+  readonly property bool busySlots: root.ready
+    && (Number(root.fleet.inferenceSlots || 0) + Number(root.fleet.inferenceQueueRunning || 0) > 0)
+  readonly property bool gatewayLive: root.ready
+    && (root.aiGatewayActiveRequests() > 0 || root.aiGatewayWaiting() > 0)
+
+  function modeLabelForCard(fleet) {
+    if (!fleet) return ""
+    var aiRows = Array.isArray(fleet.aiRows) ? fleet.aiRows : []
+    var hasAi = aiRows.length > 0
+    if (!hasAi && fleet.aiInference && fleet.aiInference.any === true) hasAi = true
+    if (!hasAi && Array.isArray(fleet.aiEngines) && fleet.aiEngines.length > 0) hasAi = true
+    var miners = Array.isArray(fleet.miners) ? fleet.miners : []
+    var hasMiner = miners.length > 0
+    var minerOnline = false
+    for (var i = 0; i < miners.length; i++) {
+      var m = miners[i]
+      if (m && m.online === true && !m.paused) { minerOnline = true; break }
+    }
+    if (hasAi && hasMiner && minerOnline) return "hybrid"
+    if (hasAi) return "ai"
+    if (hasMiner) return "miner"
+    return ""
+  }
+
   PanelWindow {
     id: window
 
@@ -378,7 +424,6 @@ Item {
     readonly property int cardPadding: Style.spacing.popupPadding
     readonly property int edgeMargin: Style.space(20)
     readonly property real maxCardHeight: Math.max(240, height - Style.space(64))
-    readonly property int statColumnWidth: Style.space(78)
 
     Rectangle {
       id: card
@@ -400,7 +445,7 @@ Item {
       border.width: Math.max(1, Style.normalBorderWidth)
       clip: true
 
-      // A quiet top light: theme accent fading out toward both corners.
+      // Quiet top light: theme accent fading toward both corners.
       Rectangle {
         anchors.top: parent.top
         anchors.topMargin: Math.max(1, Style.normalBorderWidth)
@@ -421,10 +466,11 @@ Item {
         x: window.cardPadding
         y: window.cardPadding
         width: card.width - window.cardPadding * 2
-        spacing: Style.spacing.xl
+        spacing: Style.space(14)
 
-        // ---- Header ------------------------------------------------------
+        // ---- Header: flat brand, mode word, live poll + refresh -----------
         Item {
+          id: header
           width: parent.width
           implicitHeight: Math.max(brandRow.implicitHeight, actionRow.implicitHeight)
 
@@ -432,29 +478,19 @@ Item {
             id: brandRow
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(10)
+            spacing: Style.space(9)
 
-            BorderSurface {
-              id: brandTile
-              width: Style.space(32)
-              height: width
-              radius: Style.cornerRadius + Style.space(4)
-              color: root.alpha(root.accent, 0.16)
-              borderSpec: Border.flat(root.alpha(root.accent, 0.30), 1)
-
-              Text {
-                anchors.centerIn: parent
-                text: root.hostWidget ? root.hostWidget.minerGlyph : "\u{F08B7}"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.iconLarge
-                textFormat: Text.PlainText
-              }
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.hostWidget ? root.hostWidget.minerGlyph : "\u{F08B7}"
+              color: root.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.iconLarge
+              textFormat: Text.PlainText
             }
 
             Text {
-              height: brandTile.height
-              verticalAlignment: Text.AlignVCenter
+              anchors.verticalCenter: parent.verticalCenter
               text: "GPU FLEET"
               color: root.foreground
               font.family: root.fontFamily
@@ -463,13 +499,75 @@ Item {
               font.letterSpacing: 0.9
               textFormat: Text.PlainText
             }
+
+            Rectangle {
+              id: modeChipHost
+              visible: root.modeLabel !== ""
+              anchors.verticalCenter: parent.verticalCenter
+              width: modeLabelText.implicitWidth + Style.space(14)
+              height: Style.space(18)
+              radius: height / 2
+              color: root.alpha(root.modeTint, 0.14)
+
+              Text {
+                id: modeLabelText
+                anchors.centerIn: parent
+                text: root.modeLabel.toUpperCase()
+                color: root.modeTint
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                font.letterSpacing: 0.8
+                textFormat: Text.PlainText
+              }
+            }
           }
 
           Row {
             id: actionRow
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.spacing.sm
+            spacing: Style.space(7)
+
+            Item {
+              width: Style.space(6)
+              height: Style.space(6)
+              anchors.verticalCenter: parent.verticalCenter
+
+              Rectangle {
+                id: liveDot
+                anchors.centerIn: parent
+                width: Style.space(6)
+                height: width
+                radius: width / 2
+                color: root.pollStale ? root.urgent : (root.ready ? root.accent : root.dim)
+
+                SequentialAnimation on opacity {
+                  running: root.ready && !root.pollStale && root.motionOn
+                  loops: Animation.Infinite
+                  NumberAnimation {
+                    from: 1.0; to: 0.35
+                    duration: Style.duration(900)
+                    easing.type: Easing.InOutSine
+                  }
+                  NumberAnimation {
+                    from: 0.35; to: 1.0
+                    duration: Style.duration(900)
+                    easing.type: Easing.InOutSine
+                  }
+                }
+              }
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.pollAgeText
+              color: root.pollStale ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              textFormat: Text.PlainText
+            }
 
             Button {
               text: "Refresh"
@@ -489,28 +587,20 @@ Item {
               tooltipText: "Refresh fleet"
               onClicked: if (root.fleet) root.fleet.refresh()
             }
-
           }
         }
 
-        // ---- Hero summary ------------------------------------------------
-        BorderSurface {
+        // ---- Hero: flat on the glass, no nested tile ----------------------
+        Item {
           id: hero
           width: parent.width
-          implicitHeight: heroColumn.implicitHeight + Style.space(22)
-          radius: Style.cornerRadius + Style.space(6)
-          color: root.alpha(root.foreground, 0.045)
-          borderSpec: Border.flat(root.alpha(root.foreground, 0.07), 1)
+          implicitHeight: heroColumn.implicitHeight
+          visible: root.ready
 
           Column {
             id: heroColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: Style.space(11)
-            anchors.leftMargin: Style.space(13)
-            anchors.rightMargin: Style.space(13)
-            spacing: Style.space(9)
+            width: parent.width
+            spacing: Style.space(8)
 
             Item {
               width: parent.width
@@ -520,16 +610,7 @@ Item {
                 id: hashColumn
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(1)
-
-                Text {
-                  text: root.ready ? Format.formatHashrate(root.fleet.totalHashrate) : "—"
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.display
-                  font.bold: true
-                  textFormat: Text.PlainText
-                }
+                spacing: Style.space(2)
 
                 Text {
                   text: "FLEET HASHRATE"
@@ -542,13 +623,11 @@ Item {
                 }
 
                 Text {
-                  visible: root.baselineText !== ""
-                  width: Math.min(implicitWidth, Math.max(0, card.width - window.cardPadding * 2 - Style.space(214)))
-                  text: root.baselineText
-                  color: root.baselineLow ? root.urgent : root.dim
+                  text: Format.formatHashrate(root.fleet.totalHashrate)
+                  color: root.foreground
                   font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
+                  font.pixelSize: Style.font.display
+                  font.bold: true
                   textFormat: Text.PlainText
                 }
               }
@@ -557,11 +636,11 @@ Item {
                 id: statsRow
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(16)
+                spacing: Style.space(13)
 
                 Column {
-                  width: window.statColumnWidth
-                  spacing: Style.space(1)
+                  width: Style.space(74)
+                  spacing: 1
 
                   Text {
                     width: parent.width
@@ -588,16 +667,24 @@ Item {
                   }
                 }
 
+                Rectangle {
+                  width: 1
+                  height: Style.space(28)
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.alpha(root.foreground, 0.08)
+                }
+
                 Column {
-                  width: window.statColumnWidth
-                  spacing: Style.space(1)
+                  width: Style.space(92)
+                  spacing: 1
 
                   Text {
                     width: parent.width
                     horizontalAlignment: Text.AlignRight
-                    text: root.pollAgeText
-                    color: root.pollStale ? root.urgent
-                      : (root.ready && root.fleet.refreshing ? root.accent : root.foreground)
+                    text: root.revenueReady
+                      ? Format.formatFiat(root.fleet.totalDayFiat, root.fleet.revenueCurrency)
+                      : "—"
+                    color: root.revenueReady ? root.accent : root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
                     font.bold: true
@@ -608,8 +695,8 @@ Item {
                   Text {
                     width: parent.width
                     horizontalAlignment: Text.AlignRight
-                    text: "POLL"
-                    color: root.pollStale ? root.urgent : root.dim
+                    text: "EST. DAY"
+                    color: root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                     font.bold: true
@@ -621,111 +708,164 @@ Item {
             }
 
             Item {
+              id: baselineTrack
               width: parent.width
-              implicitHeight: Style.space(20)
+              height: Style.space(4)
 
-              Row {
-                id: chipsRow
-                visible: root.ready
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(6)
+              Rectangle {
+                anchors.fill: parent
+                radius: height / 2
+                color: root.alpha(root.foreground, 0.09)
+              }
 
-                Repeater {
-                  model: root.statusChips
+              Rectangle {
+                visible: root.baselineRatio >= 0
+                height: parent.height
+                radius: parent.height / 2
+                width: parent.width * root.baselineFill
+                color: root.baselineLow ? root.urgent : root.accent
+                Behavior on width {
+                  enabled: root.motionOn
+                  NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
+                }
+                Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+              }
+            }
 
-                  BorderSurface {
-                    id: chip
-                    required property var modelData
+            Text {
+              visible: root.baselineText !== ""
+              width: parent.width
+              text: root.baselineText
+              color: root.baselineLow ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+            }
+          }
+        }
 
-                    readonly property color tone: modelData.tone === "accent"
-                      ? root.accent
-                      : (modelData.tone === "paused" ? Commons.Color.muted : root.urgent)
-                    readonly property color labelColor: modelData.tone === "paused"
-                      ? root.dim
-                      : (modelData.tone === "urgent" ? root.urgent : root.foreground)
+        // ---- Status rail: segmented fleet bar + dot legend ---------------
+        Row {
+          id: statusRail
+          visible: root.ready
+          width: parent.width
+          spacing: Style.space(10)
 
-                    width: chipContent.implicitWidth + Style.space(16)
-                    height: Style.space(20)
-                    radius: height / 2
-                    color: root.alpha(tone, 0.12)
-                    borderSpec: Border.none()
+          Item {
+            width: Style.space(92)
+            height: Style.space(6)
+            anchors.verticalCenter: parent.verticalCenter
 
-                    Row {
-                      id: chipContent
-                      anchors.centerIn: parent
-                      spacing: Style.space(5)
+            Rectangle {
+              anchors.fill: parent
+              radius: height / 2
+              color: root.alpha(root.foreground, 0.09)
+            }
 
-                      Item {
-                        width: Style.space(5)
-                        height: Style.space(20)
+            Row {
+              anchors.fill: parent
+              spacing: Style.space(2)
 
-                        Rectangle {
-                          anchors.centerIn: parent
-                          width: Style.space(5)
-                          height: width
-                          radius: width / 2
-                          color: chip.tone
-                        }
-                      }
+              Repeater {
+                model: root.statusSegments
 
-                      Text {
-                        height: Style.space(20)
-                        verticalAlignment: Text.AlignVCenter
-                        text: String(chip.modelData.text || "")
-                        color: chip.labelColor
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.caption
-                        font.bold: true
-                        textFormat: Text.PlainText
-                      }
-                    }
+                Rectangle {
+                  required property var modelData
+                  height: parent.height
+                  radius: height / 2
+                  color: modelData.tone === "accent" ? root.accent
+                    : (modelData.tone === "paused" ? root.dim : root.urgent)
+                  width: Math.max(
+                    root.statusSegments.length > 1 ? 2 : 0,
+                    (parent.width - (root.statusSegments.length - 1) * Style.space(2))
+                      * Number(modelData.value || 0) / Math.max(1, root.gpuTotal)
+                  )
+                  Behavior on width {
+                    enabled: root.motionOn
+                    NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
                   }
                 }
               }
+            }
+          }
+
+          Row {
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(9)
+
+            Repeater {
+              model: root.statusSegments
 
               Row {
-                visible: root.earningsText !== ""
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(6)
+                required property var modelData
+                spacing: Style.space(4)
 
-                Text {
-                  height: Style.space(20)
-                  verticalAlignment: Text.AlignVCenter
-                  text: "EST. DAY"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  font.bold: true
-                  font.letterSpacing: 1.15
-                  textFormat: Text.PlainText
+                Item {
+                  width: Style.space(5)
+                  height: Style.space(5)
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  Rectangle {
+                    anchors.centerIn: parent
+                    width: Style.space(5)
+                    height: width
+                    radius: width / 2
+                    color: modelData.tone === "accent" ? root.accent
+                      : (modelData.tone === "paused" ? root.dim : root.urgent)
+                  }
                 }
 
                 Text {
-                  height: Style.space(20)
-                  verticalAlignment: Text.AlignVCenter
-                  text: root.earningsText
-                  color: root.accent
+                  text: modelData.label
+                  color: modelData.tone === "accent" ? root.foreground
+                    : (modelData.tone === "paused" ? root.dim : root.urgent)
                   font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  font.bold: true
+                  font.pixelSize: Style.font.caption
+                  font.bold: modelData.tone !== "paused"
                   textFormat: Text.PlainText
+                }
+              }
+            }
+
+            Row {
+              visible: root.holdCount > 0
+              spacing: Style.space(4)
+
+              Item {
+                width: Style.space(5)
+                height: Style.space(5)
+                anchors.verticalCenter: parent.verticalCenter
+
+                Rectangle {
+                  anchors.centerIn: parent
+                  width: Style.space(5)
+                  height: width
+                  radius: width / 2
+                  color: root.urgent
                 }
               }
 
               Text {
-                visible: !root.ready
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "waiting for first poll"
-                color: root.dim
+                text: root.holdCount + " held"
+                color: root.urgent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
+                font.bold: true
                 textFormat: Text.PlainText
               }
             }
           }
+        }
+
+        Text {
+          visible: !root.ready
+          width: parent.width
+          text: "waiting for first poll"
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          textFormat: Text.PlainText
         }
 
         // ---- Errors and alerts -------------------------------------------
@@ -792,61 +932,81 @@ Item {
           }
         }
 
-        // ---- Gateway and AI summary: one quiet line each, click for depth ---
-        BorderSurface {
-          id: summaryTile
+        // ---- Gateway and AI signal strip: flat two-column line ----------
+        Item {
+          id: signalStrip
           visible: root.aiSummaryText !== "" || root.gatewayVisible
           width: parent.width
-          implicitHeight: (root.summaryExpanded
-            ? summaryColumn.implicitHeight + summaryShelf.implicitHeight + Style.space(22)
-            : summaryColumn.implicitHeight + Style.space(16))
-          radius: Style.cornerRadius + Style.space(4)
-          borderSpec: Border.none()
-          color: root.alpha(root.foreground, 0.032)
+          implicitHeight: signalRow.implicitHeight + Style.space(10)
 
-          Column {
-            id: summaryColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
+          Rectangle {
+            anchors.top: parent.top
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width
+            height: 1
+            color: root.alpha(root.foreground, 0.07)
+          }
+
+          Row {
+            id: signalRow
             anchors.top: parent.top
             anchors.topMargin: Style.space(10)
-            anchors.leftMargin: Style.space(10)
-            anchors.rightMargin: Style.space(24)
-            spacing: Style.space(5)
+            width: parent.width
+            spacing: Style.space(12)
 
-            Item {
+            Column {
+              id: aiCol
               visible: root.aiSummaryText !== ""
-              width: parent.width
-              implicitHeight: Math.max(aiTag.implicitHeight, aiText.implicitHeight)
+              width: root.gatewayVisible && root.gatewaySummaryShort !== ""
+                ? Math.floor((signalRow.width - Style.space(13)) * 0.5)
+                : signalRow.width
+              spacing: Style.space(2)
 
-              BorderSurface {
-                id: aiTag
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                width: aiTagLabel.implicitWidth + Style.space(10)
-                height: aiTagLabel.implicitHeight + Style.space(4)
-                radius: Style.cornerRadius
-                color: root.alpha(root.accent, 0.16)
-                borderSpec: Border.none()
+              Row {
+                spacing: Style.space(5)
+
+                Item {
+                  width: Style.space(5)
+                  height: Style.space(5)
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  Rectangle {
+                    anchors.centerIn: parent
+                    width: Style.space(5)
+                    height: width
+                    radius: width / 2
+                    color: root.busySlots ? root.accent : root.dim
+
+                    SequentialAnimation on opacity {
+                      running: root.busySlots && root.motionOn
+                      loops: Animation.Infinite
+                      NumberAnimation {
+                        from: 1.0; to: 0.35
+                        duration: Style.duration(700)
+                        easing.type: Easing.InOutSine
+                      }
+                      NumberAnimation {
+                        from: 0.35; to: 1.0
+                        duration: Style.duration(700)
+                        easing.type: Easing.InOutSine
+                      }
+                    }
+                  }
+                }
 
                 Text {
-                  id: aiTagLabel
-                  anchors.centerIn: parent
                   text: "AI"
-                  color: root.accent
+                  color: root.busySlots ? root.accent : root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   font.bold: true
+                  font.letterSpacing: 1.1
                   textFormat: Text.PlainText
                 }
               }
 
               Text {
-                id: aiText
-                anchors.left: aiTag.right
-                anchors.leftMargin: Style.space(8)
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
                 text: root.aiSummaryText
                 color: root.dim
                 font.family: root.fontFamily
@@ -856,39 +1016,69 @@ Item {
               }
             }
 
-            Item {
-              visible: root.gatewayVisible && root.gatewaySummaryShort !== ""
-              width: parent.width
-              implicitHeight: Math.max(gatewayTag.implicitHeight, gatewayText.implicitHeight)
+            Rectangle {
+              visible: aiCol.visible && gwCol.visible
+              width: 1
+              height: Math.max(aiCol.implicitHeight, gwCol.implicitHeight)
+              anchors.verticalCenter: parent.verticalCenter
+              color: root.alpha(root.foreground, 0.07)
+            }
 
-              BorderSurface {
-                id: gatewayTag
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                width: gatewayTagLabel.implicitWidth + Style.space(10)
-                height: gatewayTagLabel.implicitHeight + Style.space(4)
-                radius: Style.cornerRadius
-                color: root.alpha(root.gatewayAlarm ? root.urgent : root.accent, 0.16)
-                borderSpec: Border.none()
+            Column {
+              id: gwCol
+              visible: root.gatewayVisible && root.gatewaySummaryShort !== ""
+              width: aiCol.visible
+                ? Math.floor((signalRow.width - Style.space(13)) * 0.5)
+                : signalRow.width
+              spacing: Style.space(2)
+
+              Row {
+                spacing: Style.space(5)
+
+                Item {
+                  width: Style.space(5)
+                  height: Style.space(5)
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  Rectangle {
+                    anchors.centerIn: parent
+                    width: Style.space(5)
+                    height: width
+                    radius: width / 2
+                    color: root.gatewayAlarm ? root.urgent
+                      : (root.gatewayLive ? root.accent : root.dim)
+
+                    SequentialAnimation on opacity {
+                      running: root.gatewayLive && !root.gatewayAlarm && root.motionOn
+                      loops: Animation.Infinite
+                      NumberAnimation {
+                        from: 1.0; to: 0.35
+                        duration: Style.duration(700)
+                        easing.type: Easing.InOutSine
+                      }
+                      NumberAnimation {
+                        from: 0.35; to: 1.0
+                        duration: Style.duration(700)
+                        easing.type: Easing.InOutSine
+                      }
+                    }
+                  }
+                }
 
                 Text {
-                  id: gatewayTagLabel
-                  anchors.centerIn: parent
                   text: "GATEWAY"
-                  color: root.gatewayAlarm ? root.urgent : root.accent
+                  color: root.gatewayAlarm ? root.urgent
+                    : (root.gatewayLive ? root.accent : root.dim)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   font.bold: true
+                  font.letterSpacing: 1.1
                   textFormat: Text.PlainText
                 }
               }
 
               Text {
-                id: gatewayText
-                anchors.left: gatewayTag.right
-                anchors.leftMargin: Style.space(8)
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
                 text: root.gatewaySummaryShort
                 color: root.gatewayAlarm ? root.urgent : root.dim
                 font.family: root.fontFamily
@@ -898,55 +1088,9 @@ Item {
               }
             }
           }
-
-          Column {
-            id: summaryShelf
-            visible: root.summaryExpanded
-            anchors.top: summaryColumn.bottom
-            anchors.topMargin: Style.space(6)
-            anchors.left: parent.left
-            anchors.right: parent.right
-            spacing: Style.space(6)
-
-            Text {
-              visible: root.aiFleetText !== ""
-              width: parent.width
-              text: root.aiFleetText
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-              textFormat: Text.PlainText
-            }
-
-            Text {
-              visible: root.engineSummaryText !== ""
-              width: parent.width
-              text: "Engines: " + root.engineSummaryText
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-              textFormat: Text.PlainText
-            }
-
-          }
-
-          Text {
-            anchors.right: parent.right
-            anchors.rightMargin: Style.space(9)
-            anchors.top: parent.top
-            anchors.topMargin: Style.space(10)
-            text: "\u{F0142}"
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            textFormat: Text.PlainText
-          }
-
         }
 
-        // ---- Machines: one calm row per GPU, click a row for the focused detail ---
+        // ---- Machines: one calm row per GPU, click for focused detail ----
         SectionLabel {
           visible: root.rows.length > 0
           width: parent.width
@@ -956,8 +1100,6 @@ Item {
           fontFamily: root.fontFamily
         }
 
-        // ---- Rows ---------------------------------------------------------
-        // ---- Rows ---------------------------------------------------------
         Text {
           visible: root.ready && root.errorMessage === "" && root.rows.length === 0
           width: parent.width
@@ -1003,24 +1145,24 @@ Item {
 
                 DesktopRow {
                   id: desktopRow
-                      width: parent.width
-                miner: rowItem.modelData.miner
-                gpu: rowItem.modelData.gpu
-                foreground: root.foreground
-                urgent: root.urgent
-                fontFamily: root.fontFamily
-                tempWarnC: root.tempWarnC
-                tempAlarmC: root.tempAlarmC
-                busy: root.dataBusy(rowItem.modelData.miner ? rowItem.modelData.miner.unit : "")
-                pausedBy: rowItem.modelData.miner ? String(rowItem.modelData.miner.pausedBy || "") : ""
-                pausedReason: rowItem.modelData.miner ? String(rowItem.modelData.miner.pausedReason || "") : ""
-                pausedSince: rowItem.modelData.miner ? String(rowItem.modelData.miner.pausedSince || "") : ""
-                companion: root.residentForMiner(rowItem.modelData.miner)
-                fleet: root.fleet
-                onToggleRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.toggle(rowItem.modelData.miner)
-                onLlmLoadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmLoad(rowItem.modelData.miner)
-                onLlmUnloadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmUnload(rowItem.modelData.miner)
-              }
+                  width: parent.width
+                  miner: rowItem.modelData.miner
+                  gpu: rowItem.modelData.gpu
+                  foreground: root.foreground
+                  urgent: root.urgent
+                  fontFamily: root.fontFamily
+                  tempWarnC: root.tempWarnC
+                  tempAlarmC: root.tempAlarmC
+                  busy: root.dataBusy(rowItem.modelData.miner ? rowItem.modelData.miner.unit : "")
+                  pausedBy: rowItem.modelData.miner ? String(rowItem.modelData.miner.pausedBy || "") : ""
+                  pausedReason: rowItem.modelData.miner ? String(rowItem.modelData.miner.pausedReason || "") : ""
+                  pausedSince: rowItem.modelData.miner ? String(rowItem.modelData.miner.pausedSince || "") : ""
+                  companion: root.residentForMiner(rowItem.modelData.miner)
+                  fleet: root.fleet
+                  onToggleRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.toggle(rowItem.modelData.miner)
+                  onLlmLoadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmLoad(rowItem.modelData.miner)
+                  onLlmUnloadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmUnload(rowItem.modelData.miner)
+                }
               }
 
               GpuDetail {

@@ -675,3 +675,28 @@ function engineSummary(engines) {
     : ok + "/" + rows.length + " up"
   return up + (parallel > 0 ? "  ·  " + running + "/" + parallel + " slots" : "")
 }
+
+// ------------------------------------------------- desktop card mode word
+// One word for the desktop card overview: "ai", "miner" or "hybrid".
+// - ai: an AI source is present (aiRows / aiInference.any / aiEngines) and
+//   no miner is online (miners paused or absent).
+// - miner: miners only, no AI.
+// - hybrid: an AI source is present and a miner is online and not paused.
+function modeLabelForCard(fleet) {
+  if (!fleet) return ""
+  var aiRows = Array.isArray(fleet.aiRows) ? fleet.aiRows : []
+  var hasAi = aiRows.length > 0
+  if (!hasAi && fleet.aiInference && fleet.aiInference.any === true) hasAi = true
+  if (!hasAi && Array.isArray(fleet.aiEngines) && fleet.aiEngines.length > 0) hasAi = true
+  var miners = Array.isArray(fleet.miners) ? fleet.miners : []
+  var hasMiner = miners.length > 0
+  var minerOnline = false
+  for (var i = 0; i < miners.length; i++) {
+    var m = miners[i]
+    if (m && m.online === true && !m.paused) { minerOnline = true; break }
+  }
+  if (hasAi && hasMiner && minerOnline) return "hybrid"
+  if (hasAi) return "ai"
+  if (hasMiner) return "miner"
+  return ""
+}

@@ -704,6 +704,27 @@ Panel {
     ? Model.fleetBaselineText(root.fleet.miners, root.fleet.totalHashrate) : ""
   readonly property bool baselineLow: root.fleet && root.fleet.initialized
     ? Model.fleetBaselineLow(root.fleet.miners, root.fleet.totalHashrate) : false
+  readonly property bool motionOn: Style.duration(1) > 0
+  readonly property real baselineRatio: root.fleet && root.fleet.initialized
+    ? Model.fleetBaselineRatio(root.fleet.miners, root.fleet.totalHashrate) : -1
+  readonly property string modeLabel: Model.modeLabelForCard(root.fleet)
+  readonly property color modeTint: {
+    if (root.modeLabel === "hybrid") return root.accent
+    if (root.modeLabel === "ai") return Commons.Color.muted
+    if (root.modeLabel === "miner") return root.urgent
+    return root.dim
+  }
+  readonly property int gpuTotal: root.fleet && root.fleet.initialized
+    ? Math.max(1, root.okCount + root.pausedCount + root.downCount) : 0
+  readonly property var statusSegments: {
+    var out = []
+    if (!root.fleet || !root.fleet.initialized) return out
+    if (root.okCount > 0) out.push({ tone: "accent", value: root.okCount, label: root.okCount + " ok" })
+    if (root.pausedCount > 0) out.push({ tone: "paused", value: root.pausedCount, label: root.pausedCount + " paused" })
+    if (root.holdCount > 0) out.push({ tone: "urgent", value: 0, label: root.holdCount + " held" })
+    if (root.downCount > 0) out.push({ tone: "urgent", value: root.downCount, label: root.downCount + " down" })
+    return out
+  }
 
   // Lane drill-down: clicking a lane chip selects it (a second click closes
   // it). The detail card sits under the chip grid and never covers the chips,
@@ -1118,28 +1139,19 @@ Panel {
             id: panelBrand
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(10)
+            spacing: Style.space(9)
 
-            BorderSurface {
-              width: Style.space(32)
-              height: width
-              radius: Style.cornerRadius + Style.space(4)
-              color: root.alpha(root.accent, 0.16)
-              borderSpec: Border.flat(root.alpha(root.accent, 0.30), 1)
-
-              Text {
-                anchors.centerIn: parent
-                text: root.minerGlyph
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.iconLarge
-                textFormat: Text.PlainText
-              }
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.minerGlyph
+              color: root.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.iconLarge
+              textFormat: Text.PlainText
             }
 
             Text {
-              height: Style.space(32)
-              verticalAlignment: Text.AlignVCenter
+              anchors.verticalCenter: parent.verticalCenter
               text: "GPU FLEET"
               color: root.foreground
               font.family: root.fontFamily
@@ -1147,6 +1159,28 @@ Panel {
               font.bold: true
               font.letterSpacing: 0.9
               textFormat: Text.PlainText
+            }
+
+            Rectangle {
+              id: panelModeChip
+              visible: root.modeLabel !== ""
+              anchors.verticalCenter: parent.verticalCenter
+              width: panelModeText.implicitWidth + Style.space(14)
+              height: Style.space(18)
+              radius: height / 2
+              color: root.alpha(root.modeTint, 0.14)
+
+              Text {
+                id: panelModeText
+                anchors.centerIn: parent
+                text: root.modeLabel.toUpperCase()
+                color: root.modeTint
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                font.letterSpacing: 0.8
+                textFormat: Text.PlainText
+              }
             }
           }
 
@@ -1181,6 +1215,8 @@ Panel {
             : "—"
           baselineText: root.baselineText
           baselineAlarming: root.baselineLow
+          baselineRatio: root.baselineRatio
+          segments: root.statusSegments
           countsText: root.countsText
           chips: root.statusChips
           powerText: root.powerText

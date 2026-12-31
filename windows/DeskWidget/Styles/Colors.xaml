@@ -1,6 +1,8 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <!-- Matches the ReverbMinerManager dark shell palette. -->
+    <!-- Palette matches the ReverbMinerManager dark shell and the Omarchy GPU
+         fleet desktop card: accent marks nominal on, urgent is reserved for
+         down or hot rows. -->
     <Color x:Key="BackgroundColor">#FF0B0D12</Color>
     <Color x:Key="SurfaceColor">#FF141822</Color>
     <Color x:Key="BorderColor">#FF252B3A</Color>
@@ -12,6 +14,11 @@
     <Color x:Key="WarningColor">#FFF4BE5B</Color>
     <Color x:Key="ErrorColor">#FFFF7A7A</Color>
 
+    <!-- Glass main-card gradient stops (alpha included). -->
+    <Color x:Key="CardTopColor">#F2161A24</Color>
+    <Color x:Key="CardMidColor">#F20B0D12</Color>
+    <Color x:Key="CardBottomColor">#F50A0C10</Color>
+
     <SolidColorBrush x:Key="BackgroundBrush" Color="#F00B0D12"/>
     <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}"/>
     <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}"/>
@@ -22,4 +29,19 @@
     <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}"/>
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}"/>
     <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource ErrorColor}"/>
+
+    <!-- Desktop-card surfaces: quiet glass, hairline rules, soft chips. -->
+    <SolidColorBrush x:Key="CardBorderBrush" Color="#24F4F6FB"/>
+    <SolidColorBrush x:Key="RuleBrush" Color="#12F4F6FB"/>
+    <SolidColorBrush x:Key="RowBackgroundBrush" Color="#0BF4F6FB"/>
+    <SolidColorBrush x:Key="RowIdleBackgroundBrush" Color="#06F4F6FB"/>
+    <SolidColorBrush x:Key="RowUrgentBorderBrush" Color="#40FF7A7A"/>
+    <SolidColorBrush x:Key="ChipAccentFillBrush" Color="#1F7C9CFF"/>
+    <SolidColorBrush x:Key="ChipDimFillBrush" Color="#1F6E788C"/>
+    <SolidColorBrush x:Key="ChipUrgentFillBrush" Color="#1FFF7A7A"/>
+    <LinearGradientBrush x:Key="TopLightBrush" StartPoint="0,0.5" EndPoint="1,0.5">
+        <GradientStop Color="#00000000" Offset="0"/>
+        <GradientStop Color="#8C7C9CFF" Offset="0.5"/>
+        <GradientStop Color="#00000000" Offset="1"/>
+    </LinearGradientBrush>
 </ResourceDictionary>

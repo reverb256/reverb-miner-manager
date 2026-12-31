@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,28 +8,56 @@ using System.Windows.Media;
 
 namespace DeskWidget.Services
 {
-    /// <summary>One rendered miner row. Brush properties are precomputed for XAML.</summary>
+    /// <summary>One rendered miner row. Brushes and display strings are precomputed for XAML.</summary>
     public sealed class MinerRow
     {
         public string Label { get; set; } = "";
-        public string State { get; set; } = "?";
+        public string HostLabel { get; set; } = "";
+        public string State { get; set; } = "offline";
+        public string StateText { get; set; } = "inactive";
+        public string DetailText { get; set; } = "unreachable";
+        public string ShareText { get; set; } = "—";
         public Brush StateBrush { get; set; } = Brushes.Gray;
-        public string Hashrate { get; set; } = "";
-        public string Power { get; set; } = "";
-        public string Temp { get; set; } = "";
+        public Brush LabelBrush { get; set; } = Brushes.White;
+        public Brush HashrateBrush { get; set; } = Brushes.White;
+        public Brush DetailBrush { get; set; } = Brushes.Gray;
+        public Brush RowBackground { get; set; } = Brushes.Transparent;
+        public Brush RowBorderBrush { get; set; } = Brushes.Transparent;
+        public string Hashrate { get; set; } = "—";
+        public string Power { get; set; } = "—";
+        public string Temp { get; set; } = "—";
+        public double HashrateValue { get; set; }
+        public double PowerValue { get; set; }
+        public double TempValue { get; set; }
     }
 
     /// <summary>
     /// Polls every configured miner's summary API over HTTP. Each host degrades
-    /// on its own: an unreachable miner renders an Offline row, never an
+    /// on its own: an unreachable miner renders an inactive row, never an
     /// exception that blanks the whole poll.
     /// </summary>
     public sealed class MinerPoller : IDisposable
     {
+        private const double TempAlarmC = 80.0;
         private readonly HttpClient _http;
-        private static readonly Brush Online = new SolidColorBrush(Color.FromRgb(0x45, 0xD6, 0x9A));
-        private static readonly Brush Idle = new SolidColorBrush(Color.FromRgb(0xF4, 0xBE, 0x5B));
-        private static readonly Brush Offline = new SolidColorBrush(Color.FromRgb(0xFF, 0x7A, 0x7A));
+
+        // Same tones as the Omarchy GPU fleet desktop card: accent = active,
+        // muted = idle, urgent = down/hot.
+        private static readonly Brush Accent = Frozen(Color.FromRgb(0x7C, 0x9C, 0xFF));
+        private static readonly Brush Muted = Frozen(Color.FromRgb(0x6E, 0x78, 0x8C));
+        private static readonly Brush Urgent = Frozen(Color.FromRgb(0xFF, 0x7A, 0x7A));
+        private static readonly Brush Primary = Frozen(Color.FromRgb(0xF4, 0xF6, 0xFB));
+        private static readonly Brush Secondary = Frozen(Color.FromRgb(0xA3, 0xAD, 0xBE));
+        private static readonly Brush RowLive = Frozen(Color.FromArgb(0x0B, 0xF4, 0xF6, 0xFB));
+        private static readonly Brush RowIdle = Frozen(Color.FromArgb(0x06, 0xF4, 0xF6, 0xFB));
+        private static readonly Brush RowUrgentBorder = Frozen(Color.FromArgb(0x40, 0xFF, 0x7A, 0x7A));
+
+        private static Brush Frozen(Color color)
+        {
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            return brush;
+        }
 
         public MinerPoller()
         {
@@ -44,7 +71,7 @@ namespace DeskWidget.Services
             var rows = new List<MinerRow>(fleet.Count);
             foreach (var host in fleet)
             {
-                var row = new MinerRow { Label = DisplayLabel(host), State = "offline", StateBrush = Offline };
+                var row = NewRow(host);
                 try
                 {
                     var url = !string.IsNullOrWhiteSpace(host.ApiUrl)
@@ -56,22 +83,79 @@ namespace DeskWidget.Services
                     using var resp = await _http.SendAsync(request, ct).ConfigureAwait(false);
                     if (!resp.IsSuccessStatusCode)
                     {
-                        row.State = "offline"; row.StateBrush = Offline;
-                        rows.Add(row); continue;
+                        ApplyOffline(row);
+                        rows.Add(row);
+                        continue;
                     }
                     var json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                     ApplySummary(row, json);
                 }
-                catch { row.State = "offline"; row.StateBrush = Offline; }
+                catch { ApplyOffline(row); }
                 rows.Add(row);
             }
             return rows;
         }
 
-        private static string DisplayLabel(FleetHost h)
+        private static MinerRow NewRow(FleetHost host)
         {
-            if (!string.IsNullOrWhiteSpace(h.Gpu)) return h.Gpu;
-            return string.IsNullOrWhiteSpace(h.Name) ? "miner" : h.Name;
+            var row = new MinerRow
+            {
+                Label = DisplayLabel(host),
+                HostLabel = DisplayHost(host),
+            };
+            ApplyOffline(row);
+            return row;
+        }
+
+        private static string DisplayLabel(FleetHost host)
+        {
+            if (!string.IsNullOrWhiteSpace(host.Gpu)) return host.Gpu;
+            return string.IsNullOrWhiteSpace(host.Name) ? "miner" : host.Name;
+        }
+
+        private static string DisplayHost(FleetHost host)
+        {
+            if (!string.IsNullOrWhiteSpace(host.Name)
+                && !string.Equals(host.Name, host.Gpu, StringComparison.OrdinalIgnoreCase))
+                return host.Name;
+            if (!string.IsNullOrWhiteSpace(host.Host)) return host.Host;
+            return host.Local ? "local" : "";
+        }
+
+        private static void ApplyOffline(MinerRow row)
+        {
+            row.State = "offline";
+            row.StateText = "inactive";
+            row.DetailText = "unreachable";
+            row.ShareText = "—";
+            row.Hashrate = "—";
+            row.Power = "—";
+            row.Temp = "—";
+            row.HashrateValue = 0;
+            row.PowerValue = 0;
+            row.TempValue = 0;
+            row.StateBrush = Urgent;
+            row.LabelBrush = Muted;
+            row.HashrateBrush = Muted;
+            row.DetailBrush = Muted;
+            row.RowBackground = RowIdle;
+            row.RowBorderBrush = RowUrgentBorder;
+        }
+
+        private static bool TryReadTemp(JsonElement item, out double temp)
+        {
+            temp = 0;
+            if (item.ValueKind != JsonValueKind.Object) return false;
+            foreach (var key in new[] { "temperature_c", "temperature" })
+            {
+                if (item.TryGetProperty(key, out var value)
+                    && value.ValueKind == JsonValueKind.Number)
+                {
+                    temp = value.GetDouble();
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static void ApplySummary(MinerRow row, string json)
@@ -105,33 +189,75 @@ namespace DeskWidget.Services
                 { power = p.GetDouble(); anyPower = true; }
 
                 double maxTemp = 0; bool anyTemp = false;
-                if (root.TryGetProperty("gpu_devices", out var devs) && devs.ValueKind == JsonValueKind.Array)
+                foreach (var arrayName in new[] { "gpus", "gpu_devices" })
                 {
+                    if (!root.TryGetProperty(arrayName, out var devs)
+                        || devs.ValueKind != JsonValueKind.Array) continue;
                     foreach (var d in devs.EnumerateArray())
-                        if (d.TryGetProperty("temperature", out var t) && t.ValueKind == JsonValueKind.Number)
-                        { maxTemp = Math.Max(maxTemp, t.GetDouble()); anyTemp = true; }
+                        if (TryReadTemp(d, out var t))
+                        { maxTemp = Math.Max(maxTemp, t); anyTemp = true; }
+                    if (anyTemp) break;
                 }
 
-                row.Hashrate = anyHash ? FormatHash(hash) : "—";
-                row.Power = anyPower ? $"{power:F0} W" : "—";
+                row.HashrateValue = anyHash ? hash : 0;
+                row.PowerValue = anyPower ? power : 0;
+                row.TempValue = anyTemp ? maxTemp : 0;
+                row.Hashrate = anyHash ? FormatHashrate(hash) : "—";
+                row.Power = anyPower ? $"{power:F0}W" : "—";
                 row.Temp = anyTemp ? $"{maxTemp:F0}°C" : "—";
-                row.State = anyHash ? "online" : "idle";
-                row.StateBrush = anyHash ? Online : Idle;
+
+                bool hot = anyTemp && maxTemp >= TempAlarmC;
+                if (anyHash)
+                {
+                    row.State = "online";
+                    row.StateText = "active";
+                }
+                else
+                {
+                    row.State = "idle";
+                    row.StateText = "idle";
+                }
+                row.StateBrush = anyHash ? Accent : Muted;
+                row.LabelBrush = anyHash ? Primary : Muted;
+                row.HashrateBrush = anyHash ? Primary : Muted;
+                row.DetailBrush = hot ? Urgent : Secondary;
+                row.RowBackground = anyHash ? RowLive : RowIdle;
+                row.RowBorderBrush = hot ? RowUrgentBorder : Brushes.Transparent;
+
+                var parts = new List<string>();
+                if (anyHash)
+                {
+                    if (anyTemp) parts.Add($"{maxTemp:F0}°C");
+                    if (anyPower) parts.Add($"{power:F0}W");
+                    if (parts.Count == 0) parts.Add("mining");
+                }
+                else
+                {
+                    parts.Add("0 H/s");
+                    if (anyTemp) parts.Add($"{maxTemp:F0}°C");
+                    if (anyPower) parts.Add($"{power:F0}W");
+                }
+                row.DetailText = string.Join(" · ", parts);
             }
             catch
             {
-                row.State = "offline"; row.StateBrush = Offline;
-                row.Hashrate = "—"; row.Power = "—"; row.Temp = "—";
+                ApplyOffline(row);
             }
         }
 
-        private static string FormatHash(double h)
+        private static string FormatHashrate(double value)
         {
-            if (h <= 0) return "—";
-            if (h >= 1e9) return $"{h / 1e9:F2} GH/s";
-            if (h >= 1e6) return $"{h / 1e6:F2} MH/s";
-            if (h >= 1e3) return $"{h / 1e3:F1} kH/s";
-            return $"{h:F0} H/s";
+            if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0) return "—";
+            string[] units = { "H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s", "EH/s" };
+            int tier = 0;
+            double rate = value;
+            while (rate >= 1000 && tier < units.Length - 1)
+            {
+                rate /= 1000;
+                tier++;
+            }
+            string fmt = rate < 10 ? "F2" : (rate < 100 ? "F1" : "F0");
+            return rate.ToString(fmt, System.Globalization.CultureInfo.InvariantCulture) + " " + units[tier];
         }
 
         public void Dispose() => _http.Dispose();

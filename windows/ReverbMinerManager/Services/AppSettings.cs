@@ -26,6 +26,31 @@ namespace ReverbMinerManager.Services
     }
 
     /// <summary>
+    /// One OpenAI-compatible LLM serving lane. Config-driven so adding a lane
+    /// on another rig (for example krash2) only needs one JSON entry there.
+    /// </summary>
+    public sealed class LlmLaneConfig
+    {
+        public string Id { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string Host { get; set; } = "127.0.0.1";
+        public int Port { get; set; } = 8080;
+        public string HealthPath { get; set; } = "/v1/models";
+        /// <summary>Local start script (.cmd). Empty disables control for the lane.</summary>
+        public string ServeScript { get; set; } = string.Empty;
+        public string WorkingDirectory { get; set; } = string.Empty;
+        /// <summary>Expected served model id; empty means unchecked.</summary>
+        public string Model { get; set; } = string.Empty;
+        /// <summary>Expected context window; 0 means unchecked.</summary>
+        public int Context { get; set; }
+        /// <summary>Optional bearer key for the lane health endpoint.</summary>
+        public string ApiKey { get; set; } = string.Empty;
+        /// <summary>True when this manager owns the lane process on this host.</summary>
+        public bool Local { get; set; } = true;
+        public int StartTimeoutSeconds { get; set; } = 180;
+    }
+
+    /// <summary>
     /// Local, editable configuration. Nothing in here is specific to one
     /// machine: the defaults describe a single local miner, and every host,
     /// service name, binary directory and log directory is supplied by
@@ -178,6 +203,13 @@ namespace ReverbMinerManager.Services
         /// <summary>Remote host:port pairs for inference probing, e.g. "box:21590".</summary>
         public List<string> InferenceHosts { get; set; } = new();
 
+        /// <summary>
+        /// Local OpenAI-compatible LLM serving lanes shown and controlled by
+        /// this manager. Empty means no LLM section rows. Add one entry per
+        /// local lane (for example a Strata profile); no code change needed.
+        /// </summary>
+        public List<LlmLaneConfig> LlmLanes { get; set; } = new();
+
         // ------------------------------------------------------------------
         // GPU version compatibility (Prio 5). Block miner versions known to
         /// crash on the installed GPU generation.
@@ -280,6 +312,19 @@ namespace ReverbMinerManager.Services
             if (string.IsNullOrWhiteSpace(McpHost)) McpHost = "127.0.0.1";
             if (McpPort <= 0 || McpPort > 65535) McpPort = 8766;
             if (string.IsNullOrWhiteSpace(McpTokenEnv)) McpTokenEnv = "REVERB_MINER_MCP_TOKEN";
+            if (LlmLanes == null) LlmLanes = new List<LlmLaneConfig>();
+            foreach (var lane in LlmLanes)
+            {
+                if (lane == null) continue;
+                if (string.IsNullOrWhiteSpace(lane.Host)) lane.Host = "127.0.0.1";
+                if (lane.Port <= 0 || lane.Port > 65535) lane.Port = 8080;
+                if (string.IsNullOrWhiteSpace(lane.HealthPath)) lane.HealthPath = "/v1/models";
+                if (!lane.HealthPath.StartsWith("/")) lane.HealthPath = "/" + lane.HealthPath;
+                if (string.IsNullOrWhiteSpace(lane.Id))
+                    lane.Id = string.IsNullOrWhiteSpace(lane.Name) ? $"lane-{lane.Port}" : lane.Name;
+                if (lane.StartTimeoutSeconds <= 0) lane.StartTimeoutSeconds = 180;
+                lane.StartTimeoutSeconds = Math.Clamp(lane.StartTimeoutSeconds, 5, 600);
+            }
             if (Fleet == null) Fleet = new List<FleetHostConfig>();
             if (Fleet.Count == 0)
             {

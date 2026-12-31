@@ -29,6 +29,7 @@
   "AutoPauseOnInference": true,
   "InferencePorts": [],
   "InferenceHosts": [],
+  "LlmLanes": [],
   "AutoPauseIdleSeconds": 20,
   "AutoPauseCpu": false,
   "UseWslService": false,

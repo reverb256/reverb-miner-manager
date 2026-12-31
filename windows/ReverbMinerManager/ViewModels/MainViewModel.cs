@@ -107,6 +107,48 @@ namespace ReverbMinerManager.ViewModels
         }
     }
 
+    public class LlmLaneViewModel : INotifyPropertyChanged
+    {
+        public LlmLaneStatus Data { get; }
+        public string Id => Data.Id;
+        public string Name { get; }
+        public string Endpoint => Data.Endpoint;
+        public string Status { get; }
+        public string StatusColor { get; }
+        public string Detail { get; }
+        public string Error => Data.Error;
+        public bool HasError => !string.IsNullOrWhiteSpace(Data.Error);
+        public bool CanControl { get; }
+        public bool CanStart { get; }
+        public bool CanStop { get; }
+        public ICommand StartCommand { get; }
+        public ICommand StopCommand { get; }
+        public ICommand RestartCommand { get; }
+
+        public LlmLaneViewModel(LlmLaneStatus data, Func<string, string, Task<bool>> control, bool busy)
+        {
+            Data = data;
+            Name = string.IsNullOrWhiteSpace(data.Name) ? data.Id : data.Name;
+            Status = data.Up ? "Up" : "Down";
+            StatusColor = data.Up ? "#45D69A" : "#FF7A7A";
+            var model = string.IsNullOrWhiteSpace(data.Model) ? "no model" : data.Model;
+            var context = data.Context > 0 ? $"{data.Context:N0} ctx" : "ctx —";
+            Detail = $"{model} · {context}";
+            CanControl = data.CanControl && !busy;
+            CanStart = CanControl && !data.Up;
+            CanStop = CanControl && data.Up;
+            StartCommand = new RelayCommand(async () => { await control(Id, "start"); });
+            StopCommand = new RelayCommand(async () => { await control(Id, "stop"); });
+            RestartCommand = new RelayCommand(async () => { await control(Id, "restart"); });
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+        protected virtual void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        }
+    }
+
     public class MainViewModel : INotifyPropertyChanged
     {
         private readonly MinerApiService _apiService;
@@ -120,11 +162,14 @@ namespace ReverbMinerManager.ViewModels
         private readonly OverlayChecker _overlayChecker;
         private readonly GpuVersionChecker _gpuVersionChecker;
         private readonly HealthMonitor _healthMonitor;
+        private readonly LlmLaneService _llmService;
+        private readonly HashSet<string> _llmBusy = new(StringComparer.OrdinalIgnoreCase);
 
         public MinerViewModel GpuMiner { get; }
         public MinerViewModel CpuMiner { get; }
         public UpdateViewModel UpdateManager { get; }
         public ObservableCollection<FleetMinerViewModel> FleetMiners { get; } = new();
+        public ObservableCollection<LlmLaneViewModel> LlmLanes { get; } = new();
         public ObservableCollection<GpuSensorViewModel> GpuSensors { get; } = new();
         public ObservableCollection<SessionViewModel> Sessions { get; } = new();
         public ObservableCollection<HealthAlertViewModel> HealthAlerts { get; } = new();
@@ -178,6 +223,7 @@ namespace ReverbMinerManager.ViewModels
             _revenueService = new RevenueService();
             _quserService = new QuUserService();
             _fleetService = new FleetService(_apiService);
+            _llmService = new LlmLaneService();
             _updateService = new MinerUpdateService(_nssmService, _apiService);
 
             GpuMiner = new MinerViewModel("gpu", "GPU Miner", "◆", "GpuGradientBrush",
@@ -227,6 +273,9 @@ namespace ReverbMinerManager.ViewModels
                 foreach (var kvp in fleet.OrderBy(x => x.Key))
                     FleetMiners.Add(new FleetMinerViewModel(kvp.Value));
 
+                // LLM serving lanes configured in LlmLanes.
+                await RefreshLlmLanesAsync();
+
                 // Health monitoring + alerts
                 var gpuAlerts = _healthMonitor.Evaluate("gpu", GpuMiner.Data, GpuMiner.ServiceStatus, _gpuVersionChecker);
                 var cpuAlerts = _healthMonitor.Evaluate("cpu", CpuMiner.Data, CpuMiner.ServiceStatus);
@@ -251,6 +300,44 @@ namespace ReverbMinerManager.ViewModels
             {
                 ApiStatus = $"Error: {ex.Message}";
                 ApiStatusColor = "#FF7A7A";
+            }
+        }
+
+        public async Task RefreshLlmLanesAsync()
+        {
+            try
+            {
+                var lanes = await _llmService.GetAllStatusAsync();
+                LlmLanes.Clear();
+                foreach (var lane in lanes)
+                    LlmLanes.Add(new LlmLaneViewModel(lane, ControlLlmLaneAsync, _llmBusy.Contains(lane.Id)));
+            }
+            catch (Exception ex)
+            {
+                AutoPauseService.Log("LLM lanes refresh failed: " + ex.Message);
+            }
+        }
+
+        public async Task<bool> ControlLlmLaneAsync(string laneId, string action)
+        {
+            if (string.IsNullOrWhiteSpace(laneId) || !_llmBusy.Add(laneId)) return false;
+            try
+            {
+                var result = await _llmService.ControlAsync(laneId, action);
+                var ok = result.TryGetValue("ok", out var value) && value is bool flag && flag;
+                if (!ok && result.TryGetValue("error", out var error) && error is string message)
+                    AutoPauseService.Log($"LLM lane {laneId} {action} failed: {message}");
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                AutoPauseService.Log($"LLM lane {laneId} {action} failed: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                _llmBusy.Remove(laneId);
+                await RefreshLlmLanesAsync();
             }
         }
 
@@ -309,6 +396,27 @@ namespace ReverbMinerManager.ViewModels
                     ["temp"] = f.Temp,
                     ["accepted"] = f.Accepted
                 }).ToList(),
+                ["llm"] = new Dictionary<string, object?>
+                {
+                    ["lanes"] = LlmLanes.Select(l => new Dictionary<string, object?>
+                    {
+                        ["id"] = l.Data.Id,
+                        ["name"] = l.Name,
+                        ["host"] = l.Data.Host,
+                        ["port"] = l.Data.Port,
+                        ["local"] = l.Data.Local,
+                        ["up"] = l.Data.Up,
+                        ["state"] = l.Data.State,
+                        ["model"] = l.Data.Model,
+                        ["context"] = l.Data.Context,
+                        ["expectedModel"] = l.Data.ExpectedModel,
+                        ["expectedContext"] = l.Data.ExpectedContext,
+                        ["modelMatch"] = l.Data.ModelMatch,
+                        ["contextMatch"] = l.Data.ContextMatch,
+                        ["canControl"] = l.Data.CanControl,
+                        ["error"] = l.Data.Error
+                    }).ToList()
+                },
                 ["alerts"] = HealthAlerts.Select(a => new Dictionary<string, object?>
                 {
                     ["miner"] = a.Miner,
@@ -333,6 +441,7 @@ namespace ReverbMinerManager.ViewModels
             _fleetService?.Dispose();
             _updateService?.Dispose();
             _revenueService?.Dispose();
+            _llmService?.Dispose();
         }
 
         public bool IsDisposed { get; private set; } = false;

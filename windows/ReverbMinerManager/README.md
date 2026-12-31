@@ -23,7 +23,11 @@ installed on any number of machines.
   efficiency, pool latency, GPU temp/fan/clocks
 - **Embedded Terminal Views**: Live miner output tabs with auto-scroll, clear,
   and scroll-to-bottom
-- **Fleet Overview**: Optional list of remote miners polled over SSH
+- **Fleet Overview**: Optional list of remote miners polled over HTTP/SSH
+- **LLM Lanes**: Config-driven local OpenAI-compatible serving lanes (for
+  example a Strata profile) with health, served model/context checks, and
+  Start/Restart/Stop controls. Add another lane by adding one `LlmLanes`
+  entry in that host's `config.json`; no code change is needed.
 - **GPU Sensors**: Live `nvidia-smi` data (temp, util, fan, power, clocks)
 - **User Sessions**: `quser` output (active/idle)
 - **Auto-refresh**: 10-second timer, all services polled in parallel
@@ -45,7 +49,8 @@ or create `%APPDATA%\ReverbMinerManager\config.json`, or pass
 
 The manager embeds an HTTP JSON-RPC MCP server on `McpHost:McpPort` (default
 `http://127.0.0.1:8766/mcp`, health at `/health`). Tools: `manager_status`,
-`manager_config` (tokens redacted), and `manager_control` (requires
+`manager_config` (tokens redacted), `manager_control`, `llm_status`, and
+`llm_control` (`manager_control` and `llm_control` require
 `McpAllowControl: true`). Set `McpTokenEnv` (default `REVERB_MINER_MCP_TOKEN`)
 to require `Authorization: Bearer <token>`. Keep `McpHost` on loopback unless
 you put your own authenticated proxy in front.
@@ -90,9 +95,36 @@ curl.exe http://127.0.0.1:8766/health
 | `WslDistro` / `WslServiceName` | Optional WSL systemd control target |
 | `McpEnabled` / `McpHost` / `McpPort` | Embedded MCP HTTP server (defaults `true`, `127.0.0.1`, `8766`) |
 | `McpTokenEnv` / `McpAllowControl` | Env var holding an optional bearer token; gate control tools (default false) |
-| `Fleet` | Remote rows for the fleet overview. `Local: true` uses the local API |
+| `Fleet` | Remote rows for the fleet overview. `Local: true` uses the local API; set each remote row's `ApiToken` to that peer's GPU API token |
+| `LlmLanes` | Local LLM serving lanes: `Id`, `Name`, `Host`, `Port`, `HealthPath`, `ServeScript`, `WorkingDirectory`, `Model`, `Context`, `ApiKey`, `Local`, `StartTimeoutSeconds`. Empty disables LLM controls |
 
 An empty `Fleet` list is valid: the app shows one local miner.
+
+Example LLM lane entry (the same build controls any number of lanes):
+
+```json
+"LlmLanes": [
+  {
+    "Id": "krash3-qwen4",
+    "Name": "Tundra Qwen4 (krash3)",
+    "Host": "127.0.0.1",
+    "Port": 8080,
+    "HealthPath": "/v1/models",
+    "ServeScript": "C:\\strata\\serve-start.cmd",
+    "WorkingDirectory": "C:\\strata",
+    "Model": "qwen4",
+    "Context": 65536,
+    "ApiKey": "",
+    "Local": true,
+    "StartTimeoutSeconds": 180
+  }
+]
+```
+
+The status snapshot (`manager_status` / `llm_status`) includes every lane's
+`up`, `state`, served `model` and `context`, expected `model`/`context` match
+flags, and `canControl`. `llm_control` takes `{"lane": "<Id>", "action":
+"start" | "stop" | "restart"}`.
 
 ## Prerequisites
 

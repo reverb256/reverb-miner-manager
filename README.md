@@ -427,6 +427,13 @@ ai-fleet-gateway client bearer token from either `routerTokenFile` (a token-file
 path; `~` and `%VAR%` are expanded) or `routerTokenEnv` (the name of an
 environment variable that holds the token). If neither yields a non-empty
 token, `/v1/models` is skipped so the widget never sends unauthenticated 401s.
+The card follows the Omarchy GPU fleet `DesktopCard.qml` visual system: a glass
+surface with an accent top rule, hero fleet hashrate with power and hottest-GPU
+stats, status pills, row cards, and an AI strip. Drag the card anywhere to move
+it; the position is stored in `%APPDATA%\DeskWidget\position.json`. `clickThrough`
+defaults to false; set it to true to pass mouse clicks through (the card cannot be
+dragged while true).
+
 Never put a plaintext token in `widget-config.json` or the sample config.
 
 ## Verification

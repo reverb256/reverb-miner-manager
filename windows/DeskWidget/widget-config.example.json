@@ -2,7 +2,7 @@
   "pollSeconds": 10,
   "corner": "BottomRight",
   "opacity": 0.92,
-  "clickThrough": true,
+  "clickThrough": false,
   "routerUrl": "",
   "routerTokenFile": "",
   "routerTokenEnv": "",

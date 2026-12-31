@@ -15,6 +15,7 @@ public partial class App : System.Windows.Application
     // would be collected and a second launch would then succeed.
     private static Mutex? _instanceMutex;
     private Services.McpServer? _mcpServer;
+    private Services.LlmLaneService? _llmLaneService;
 
     /// <summary>True when launched with <c>/tray</c> (start hidden in the tray).</summary>
     public bool StartMinimizedToTray { get; private set; }
@@ -103,6 +104,10 @@ public partial class App : System.Windows.Application
         try
         {
             var controlNssm = new Services.NssmService();
+            var llmLanes = new Services.LlmLaneService();
+            _llmLaneService = llmLanes;
+            async Task<object> LlmControlAsync(string lane, string action)
+                => await llmLanes.ControlAsync(lane, action);
             async Task<object> ControlAsync(string miner, string action, string? path)
             {
                 bool ok;
@@ -139,7 +144,8 @@ public partial class App : System.Windows.Application
                 statusProvider: () => Dispatcher.Invoke(() =>
                     (object?)((MainWindow?.DataContext as ViewModels.MainViewModel)?.GetMcpSnapshot())),
                 configProvider: () => Services.AppSettings.Current,
-                controlHandler: ControlAsync);
+                controlHandler: ControlAsync,
+                llmControlHandler: LlmControlAsync);
             _mcpServer.Start();
             Services.AutoPauseService.Log($"MCP HTTP on {settings.McpHost}:{settings.McpPort}");
         }
@@ -153,6 +159,8 @@ public partial class App : System.Windows.Application
     {
         _mcpServer?.Dispose();
         _mcpServer = null;
+        _llmLaneService?.Dispose();
+        _llmLaneService = null;
         base.OnExit(e);
     }
 

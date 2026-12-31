@@ -26,6 +26,7 @@ namespace ReverbMinerManager.Services
         private readonly Func<object?> _statusProvider;
         private readonly Func<object?> _configProvider;
         private readonly Func<string, string, string?, Task<object>>? _controlHandler;
+        private readonly Func<string, string, Task<object>>? _llmControlHandler;
         private TcpListener? _listener;
         private CancellationTokenSource? _cts;
         private Task? _loop;
@@ -33,11 +34,13 @@ namespace ReverbMinerManager.Services
         public McpServer(
             Func<object?> statusProvider,
             Func<object?> configProvider,
-            Func<string, string, string?, Task<object>>? controlHandler = null)
+            Func<string, string, string?, Task<object>>? controlHandler = null,
+            Func<string, string, Task<object>>? llmControlHandler = null)
         {
             _statusProvider = statusProvider;
             _configProvider = configProvider;
             _controlHandler = controlHandler;
+            _llmControlHandler = llmControlHandler;
         }
 
         public void Start()
@@ -389,6 +392,31 @@ namespace ReverbMinerManager.Services
                         },
                         ["required"] = new JsonArray("miner", "action")
                     }
+                },
+                new JsonObject
+                {
+                    ["name"] = "llm_status",
+                    ["description"] = "Return the configured LLM serving lanes with health, served model/context, and control availability.",
+                    ["inputSchema"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }
+                },
+                new JsonObject
+                {
+                    ["name"] = "llm_control",
+                    ["description"] = "Start, stop, or restart a local LLM lane. Requires McpAllowControl=true.",
+                    ["inputSchema"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["lane"] = new JsonObject { ["type"] = "string", ["description"] = "Configured LlmLanes Id" },
+                            ["action"] = new JsonObject
+                            {
+                                ["type"] = "string",
+                                ["enum"] = new JsonArray("start", "stop", "restart")
+                            }
+                        },
+                        ["required"] = new JsonArray("lane", "action")
+                    }
                 }
             };
         }
@@ -406,6 +434,27 @@ namespace ReverbMinerManager.Services
             {
                 var node = JsonSerializer.SerializeToNode(_statusProvider());
                 return node ?? new JsonObject { ["status"] = "unavailable" };
+            }
+            if (name == "llm_status")
+            {
+                var node = JsonSerializer.SerializeToNode(_statusProvider());
+                if (node is JsonObject obj && obj.TryGetPropertyValue("llm", out var llm) && llm != null)
+                    return llm;
+                return new JsonObject { ["lanes"] = new JsonArray() };
+            }
+            if (name == "llm_control")
+            {
+                if (!settings.McpAllowControl)
+                    throw new InvalidOperationException("LLM control is disabled; set McpAllowControl=true in the config to enable it");
+                if (_llmControlHandler == null)
+                    throw new InvalidOperationException("no LLM control handler is configured");
+                var lane = arguments["lane"]?.GetValue<string>() ?? string.Empty;
+                var llmAction = arguments["action"]?.GetValue<string>() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(lane) ||
+                    !(llmAction == "start" || llmAction == "stop" || llmAction == "restart"))
+                    throw new ArgumentException("lane is required and action must be start/stop/restart");
+                var result = await _llmControlHandler(lane, llmAction).ConfigureAwait(false);
+                return JsonSerializer.SerializeToNode(result) ?? new JsonObject { ["ok"] = false };
             }
             if (name == "manager_control")
             {
@@ -435,7 +484,8 @@ namespace ReverbMinerManager.Services
                 foreach (var key in keys)
                 {
                     var lower = key.ToLowerInvariant();
-                    if (lower.EndsWith("token") || lower.Contains("password") || lower == "secret")
+                    if (lower.EndsWith("token") || lower.EndsWith("apikey") || lower.EndsWith("api_key") ||
+                        lower.Contains("password") || lower == "secret")
                     {
                         obj[key] = "***";
                     }

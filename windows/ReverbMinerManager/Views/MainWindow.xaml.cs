@@ -28,6 +28,9 @@ namespace ReverbMinerManager.Views
         private Forms.NotifyIcon _trayIcon;
         private bool _isMinimizedToTray = false;
         private bool _micaApplied = false;
+        private bool _warmUpForTray = false;
+        private double _centeredLeft = 0;
+        private double _centeredTop = 0;
 
         // ── Windows 11 visuals via DWM ────────────────────────────────────
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
@@ -172,24 +175,54 @@ namespace ReverbMinerManager.Views
 
             InitializeTrayIcon();
 
-            // Start minimized to tray when launched with /tray flag
+            // Start minimized to tray when launched with /tray flag.
+            //
+            // The window must complete one layout and render pass before it is
+            // hidden. Hiding it first (the old BeginInvoke at Normal priority
+            // ran before WPF's Render/Loaded pass) left the visual tree
+            // unrealized, so the first tray restore showed a blank white client
+            // area for about a second while WPF built the dashboard. Park the
+            // window off-screen and out of the taskbar for that one frame,
+            // then hide it with the normal centered position restored.
             var app = (App)System.Windows.Application.Current;
             if (app.StartMinimizedToTray)
             {
-                this.Dispatcher.BeginInvoke(new Action(() =>
+                _warmUpForTray = true;
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                ShowInTaskbar = false;
+                var area = SystemParameters.WorkArea;
+                _centeredLeft = area.Left + Math.Max(0, (area.Width - Width) / 2);
+                _centeredTop = area.Top + Math.Max(0, (area.Height - Height) / 2);
+                Left = area.Left - Width - 100;
+                Top = area.Top - Height - 100;
+                ContentRendered += (s, e) => FinishTrayWarmUp();
+                Loaded += (s, e) =>
                 {
-                    MinimizeToTray();
-                }));
+                    if (!_warmUpForTray) return;
+                    // Safety net in case an off-screen window never raises
+                    // ContentRendered: still hide to the tray shortly after
+                    // load instead of staying parked off-screen.
+                    var fallback = new System.Windows.Threading.DispatcherTimer
+                    {
+                        Interval = TimeSpan.FromMilliseconds(1500)
+                    };
+                    fallback.Tick += (ts, te) =>
+                    {
+                        fallback.Stop();
+                        FinishTrayWarmUp();
+                    };
+                    fallback.Start();
+                };
             }
 
             InitializeTerminalCapture();
 
-            // Start the refresh + auto-pause clock HERE, not in Loaded. A
-            // /tray launch minimizes before the window is ever shown, so
-            // Loaded never fires and the policy silently never ran - measured
-            // 2026-12-02: not one /slots probe reached llama-server while a
-            // completion was running. The clock must not depend on a visible
-            // window.
+            // Start the refresh + auto-pause clock HERE, not only in Loaded:
+            // the policy clock must not depend on the window being shown (a
+            // /tray launch hides it again right after the first rendered
+            // frame). Measured 2026-12-02: with the clock owned by Loaded, not
+            // one /slots probe reached llama-server while a completion was
+            // running.
             StartPolicyLoop();
         }
 
@@ -216,6 +249,22 @@ namespace ReverbMinerManager.Views
             };
             timer.Start();
             UpdateAutoPauseChip();
+        }
+
+        /// <summary>
+        /// Finish the /tray start after the off-screen warm-up frame: put the
+        /// window back at its centered position, restore the taskbar entry,
+        /// and hide it to the tray. Safe to call more than once.
+        /// </summary>
+        private void FinishTrayWarmUp()
+        {
+            if (!_warmUpForTray) return;
+            _warmUpForTray = false;
+            Left = _centeredLeft;
+            Top = _centeredTop;
+            ShowInTaskbar = true;
+            Services.AutoPauseService.Log("tray warm-up rendered");
+            MinimizeToTray();
         }
 
         /// <summary>

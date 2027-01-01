@@ -948,6 +948,28 @@ class CardOverviewHierarchyWiring(unittest.TestCase):
         self.assertIn("root.engineSummaryText", desktop)
         self.assertIn("root.fleet.aiRouter", desktop)
 
+    def test_card_text_wraps_instead_of_eliding(self):
+        desktop = (ROOT / "DesktopCard.qml").read_text(encoding="utf-8")
+        row = (ROOT / "components" / "DesktopRow.qml").read_text(encoding="utf-8")
+        detail = (ROOT / "components" / "GpuDetail.qml").read_text(encoding="utf-8")
+
+        def block(source, marker):
+            return source.split(marker, 1)[1].split("textFormat: Text.PlainText", 1)[0]
+
+        for source, markers in (
+            (desktop, ("text: root.baselineText",
+                       "text: root.aiSummaryText",
+                       "text: root.gatewaySummaryShort",
+                       "text: String(modelData)")),
+            (row, ("root.online ? root.activeDetailText : root.offlineDetailText",
+                   "text: root.companionText")),
+            (detail, ("text: root.title", "text: root.summaryLine")),
+        ):
+            for marker in markers:
+                text = block(source, marker)
+                self.assertIn("wrapMode: Text.Wrap", text, marker)
+                self.assertNotIn("elide:", text, marker)
+
 
 class OriginUiWiring(unittest.TestCase):
     def test_panel_surfaces_inference_sources_and_origin_tooltip(self):
@@ -1406,7 +1428,7 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn('"host": str(item.get("host") or "").strip()', mcp)
         self.assertIn('"host": str(item.get("host") or "").strip()', (ROOT / "ai-fleet.py").read_text(encoding="utf-8"))
         self.assertIn("collapse: root.selectedGpuKey", panel) if False else None
-        self.assertIn('"version": "2.16.2"', manifest)
+        self.assertIn('"version": "2.16.3"', manifest)
         self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
         self.assertIn('"engineMetrics": [', mcp)
         self.assertIn("engineMetrics", desktop + engine_card + mcp)

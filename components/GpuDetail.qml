@@ -220,7 +220,7 @@ Item {
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
           font.bold: true
-          elide: Text.ElideRight
+          wrapMode: Text.Wrap
           textFormat: Text.PlainText
         }
 
@@ -286,7 +286,7 @@ Item {
         color: root.summaryColor
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
-        elide: Text.ElideRight
+        wrapMode: Text.Wrap
         textFormat: Text.PlainText
       }
 

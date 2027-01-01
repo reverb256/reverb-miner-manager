@@ -153,8 +153,9 @@ word (`AI`, `MINER`, or `HYBRID`), a pulsing live-poll dot and Refresh; a flat
 hero with the display hashrate, power and estimated day, and an animated
 expected-band meter; a segmented fleet-status rail with a dot legend; then
 errors and GPU alerts, a quiet two-column AI and Gateway signal strip, and one
-calm row per machine. Clicking a GPU row expands its machine drawer in place.
-The card never opens the panel on click.
+calm row per machine. Long alert, AI, Gateway, and machine-row text wraps onto
+extra lines instead of clipping. Clicking a GPU row expands its machine drawer
+in place. The card never opens the panel on click.
 
 The panel mirrors the card's visual language: the same flat brand rail and mode
 chip, the same hero layout in `SummaryStrip` (hashrate, expected-band meter,

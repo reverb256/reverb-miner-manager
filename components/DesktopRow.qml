@@ -64,9 +64,18 @@ Item {
     && root.hasLlm && root.pausedBy === ""
   readonly property string llmName: root.miner
     ? String(root.miner.brokerResident || "resident") : "resident"
+  // One of the three broker-backed modes for a card with a resident LLM lane.
+  readonly property string llmMode: root.hasLlm
+    ? String(root.miner.llmMode || "") : ""
+  readonly property bool modeSelectable: root.hasLlm && !root.unknown
+    && root.controllable && root.pausedBy === ""
 
   readonly property int controlBoxSize: Math.max(24, Math.round(Style.space(26)))
-  readonly property int controlLaneWidth: controlBoxSize * 2 + Style.space(6)
+  // Three reserved slots for every row: the 3-mode selector on an LLM card,
+  // or the existing two controls on a miner-only card. A fixed width keeps
+  // the meter column aligned across rows.
+  readonly property int modeSegmentWidth: Style.space(36)
+  readonly property int controlLaneWidth: modeSegmentWidth * 3 + Style.space(4) * 2
   readonly property int rateWidth: Style.space(88)
 
   readonly property var facts: Model.rowFacts(root.miner, root.gpu, root.tempAlarmC)
@@ -132,7 +141,12 @@ Item {
   }
 
   readonly property string modeDetailText: {
-    if (!root.miner || !root.paused) return ""
+    if (!root.miner) return ""
+    if (root.hasLlm && root.llmMode !== "" && !root.paused)
+      return root.llmMode === "co-mining"
+        ? "co-mining" + (root.miner.brokerActivityPaused === true ? " · miner paused for request" : "")
+        : root.modeName(root.llmMode)
+    if (!root.paused) return ""
     if (root.evictHeld) return "resident evicted"
     if (root.miner.brokerHeld === true && String(root.miner.brokerResident || "") !== "")
       return "hold · resident kept"
@@ -223,9 +237,30 @@ Item {
   signal toggleRequested()
   signal llmLoadRequested()
   signal llmUnloadRequested()
+  signal modeRequested(string target)
 
   property bool stopConfirm: false
   property bool llmConfirm: false
+  property string pendingMode: ""
+
+  function modeName(mode) {
+    if (mode === "mining") return "mining only"
+    if (mode === "model") return "model only"
+    if (mode === "co-mining") return "co-mining"
+    return "no mode"
+  }
+
+  function requestMode(mode) {
+    if (root.busy || !root.modeSelectable) return
+    if (mode === root.llmMode) return
+    if (root.pendingMode === mode) {
+      root.pendingMode = ""
+      root.modeRequested(mode)
+      return
+    }
+    root.pendingMode = mode
+    modeConfirmTimer.restart()
+  }
 
   function wouldStop() {
     if (!root.miner) return false
@@ -267,6 +302,13 @@ Item {
     interval: 5000
     repeat: false
     onTriggered: root.llmConfirm = false
+  }
+
+  Timer {
+    id: modeConfirmTimer
+    interval: 5000
+    repeat: false
+    onTriggered: root.pendingMode = ""
   }
 
   function alpha(color, amount) {
@@ -570,7 +612,7 @@ Item {
       id: llmControl
       anchors.left: parent.left
       anchors.verticalCenter: parent.verticalCenter
-      visible: root.canToggleLlm
+      visible: root.canToggleLlm && !root.modeSelectable
       width: root.controlBoxSize
       height: root.controlBoxSize
 
@@ -626,7 +668,7 @@ Item {
       id: control
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      visible: !root.unknown && root.controllable
+      visible: !root.unknown && root.controllable && !root.modeSelectable
       readonly property bool checked: !!root.miner
         && (root.miner.managed ? !root.miner.paused : root.online)
       width: root.controlBoxSize
@@ -678,6 +720,83 @@ Item {
         }
       }
     }
+
+    // Three-mode selector for a card whose broker entry has a resident LLM
+    // lane: Mine = mining only, Both = co-mining, Model = model only. The
+    // broker pauses the miner while a request runs in co-mining and resumes
+    // it after. Clicking a non-active segment arms it; a second click sends
+    // the mode action (changing mode can stop the miner or unload the LLM).
+    Item {
+      id: modeSwitch
+      anchors.fill: parent
+      visible: root.modeSelectable
+
+      Row {
+        anchors.fill: parent
+        spacing: Style.space(4)
+
+        Repeater {
+          model: [
+            { key: "mining", label: "Mine", tip: "Mining only — miner runs, model unloaded" },
+            { key: "co-mining", label: "Both", tip: "Co-mining — model loaded; miner runs and pauses while requests run" },
+            { key: "model", label: "Model", tip: "Model only — model loaded, miner paused" }
+          ]
+
+          Item {
+            id: modeSegment
+            required property var modelData
+            readonly property bool active: root.llmMode === String(modelData.key)
+            readonly property bool armed: root.pendingMode === String(modelData.key)
+            width: root.modeSegmentWidth
+            height: root.controlBoxSize
+
+            BorderSurface {
+              anchors.fill: parent
+              radius: Style.cornerRadius + Style.space(2)
+              color: modeSegment.active
+                ? root.alpha(root.accent, modeMouse.containsMouse ? 0.28 : 0.20)
+                : root.alpha(root.foreground, modeMouse.containsMouse ? 0.10 : 0.035)
+              borderSpec: modeSegment.armed
+                ? Border.flat(root.alpha(root.urgent, 0.75), 1)
+                : modeSegment.active
+                  ? Border.flat(root.alpha(root.accent, 0.62), 1)
+                  : Border.flat(root.alpha(root.foreground, 0.22), 1)
+              opacity: root.busy ? 0.55 : 1
+
+              Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+
+              Text {
+                anchors.centerIn: parent
+                text: root.busy ? "…" : (modeSegment.armed ? "!" : String(modeSegment.modelData.label))
+                color: root.busy ? root.dim
+                  : (modeSegment.armed ? root.urgent
+                    : (modeSegment.active ? root.foreground : root.alpha(root.foreground, 0.62)))
+                font.family: root.fontFamily
+                font.pixelSize: Math.max(8, Math.round(Style.font.caption * 0.85))
+                font.bold: modeSegment.active || modeSegment.armed
+                textFormat: Text.PlainText
+              }
+            }
+
+            MouseArea {
+              id: modeMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.requestMode(String(modeSegment.modelData.key))
+              PanelToolTip {
+                visible: modeMouse.containsMouse
+                fontFamily: root.fontFamily
+                text: modeSegment.armed
+                  ? "Click again for " + root.modeName(String(modeSegment.modelData.key))
+                    + " — changing mode can stop the miner or unload the model"
+                  : String(modeSegment.modelData.tip)
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   MouseArea {
@@ -705,6 +824,9 @@ Item {
       if (root.aiBusy)
         lines.push("GPU in use by AI workload"
           + (root.companionText !== "" ? ": " + root.companionText : " (miner hashrate 0)"))
+      if (root.hasLlm && root.llmMode !== "")
+        lines.push("mode: " + root.modeName(root.llmMode)
+          + (root.llmMode === "co-mining" ? " (miner pauses while requests run, resumes after)" : ""))
       if (root.pausedBy === "" && root.miner.brokerHeld === true && root.companionText !== "")
         lines.push("co-mining: " + root.companionText)
       if (root.evictHeld)

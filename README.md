@@ -322,8 +322,17 @@ and the broker is Deployment-keyed, so it cannot address a LAN Windows host.
 
 For broker-managed k3s miners, pause defaults to HOLD: pause the miner and keep
 its resident model. A card whose broker GPU entry declares a resident model lane
-also gets an independent **LLM** load/unload control next to the miner
-pause/resume checkbox: `miner-control llm-unload` uses the broker's
+gets a three-mode selector (`miner-control mode <host> <unit> <mining|co-mining|model>`,
+two-step confirm):
+
+- **Mine** (mining only): resident LLM unloaded (`llm-unload`), miner runs.
+- **Both** (co-mining): resident LLM loaded, miner runs; the broker's activity
+  pause holds the miner while an inference request is processing and resumes it
+  on the first quiet probe.
+- **Model** (model only): resident LLM loaded, miner paused by a hold.
+
+The individual **LLM** load/unload control and miner pause/resume checkbox remain
+for scripts and MCP: `miner-control llm-unload` uses the broker's
 resident-only preempt path (the same path as game eviction) to scale the LLM to
 0 while the miner keeps running, and `miner-control llm-load` restores it
 through the broker release path. When the miner is already held by a panel HOLD,

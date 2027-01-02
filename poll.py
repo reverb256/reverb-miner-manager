@@ -1740,6 +1740,22 @@ def apply_broker_status(record, status):
     record["brokerHoldMode"] = str(hold.get("mode") or "")
     record["brokerHoldExpires"] = str(hold.get("expires") or "")
     record["brokerHoldSecondsRemaining"] = number(hold.get("seconds_remaining"), None)
+    # One of three modes for a card with a resident LLM lane:
+    #   mining    = model unloaded
+    #   model     = model loaded, miner paused by a hold
+    #   co-mining = model loaded, miner available (the broker pause while a
+    #               request runs does not flip the mode)
+    evicted = bool(record["brokerResidentEvicted"])
+    if not record["brokerResident"]:
+        record["llmMode"] = ""
+    elif evicted and not held:
+        record["llmMode"] = "mining"
+    elif not evicted and held:
+        record["llmMode"] = "model"
+    elif not evicted and not held:
+        record["llmMode"] = "co-mining"
+    else:
+        record["llmMode"] = ""
     if held:
         record["paused"] = True
         record["online"] = False
@@ -1905,6 +1921,7 @@ def miner_record(host, config, entry, index, summary, reachable, paused,
     record["brokerHoldMode"] = ""
     record["brokerHoldExpires"] = ""
     record["brokerHoldSecondsRemaining"] = None
+    record["llmMode"] = ""
     apply_broker_status(record, broker_status)
     return record
 

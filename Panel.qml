@@ -1389,6 +1389,7 @@ Panel {
               onToggleRequested: if (root.fleet && gpuRowBlock.modelData.miner) root.fleet.toggle(gpuRowBlock.modelData.miner)
               onLlmLoadRequested: if (root.fleet && gpuRowBlock.modelData.miner) root.fleet.llmLoad(gpuRowBlock.modelData.miner)
               onLlmUnloadRequested: if (root.fleet && gpuRowBlock.modelData.miner) root.fleet.llmUnload(gpuRowBlock.modelData.miner)
+              onModeRequested: function(mode) { if (root.fleet && gpuRowBlock.modelData.miner) root.fleet.setMode(gpuRowBlock.modelData.miner, mode) }
             }
             }
 

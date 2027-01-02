@@ -1162,6 +1162,7 @@ Item {
                   onToggleRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.toggle(rowItem.modelData.miner)
                   onLlmLoadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmLoad(rowItem.modelData.miner)
                   onLlmUnloadRequested: if (root.fleet && rowItem.modelData.miner) root.fleet.llmUnload(rowItem.modelData.miner)
+                  onModeRequested: function(mode) { if (root.fleet && rowItem.modelData.miner) root.fleet.setMode(rowItem.modelData.miner, mode) }
                 }
               }
 

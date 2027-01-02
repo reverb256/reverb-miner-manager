@@ -453,9 +453,10 @@ class BrokerModes(unittest.TestCase):
         ok, state, error, calls = self._run_mode("mining", [self._entry()])
         self.assertTrue(ok, error)
         self.assertEqual(state, "mining")
-        self.assertEqual([c[1] for c in calls], ["/status", "/preempt", "/status"])
-        self.assertTrue(calls[1][2]["residentOnly"])
-        self.assertEqual(calls[1][2]["owner"], "test-panel:llm")
+        self.assertEqual([c[1] for c in calls],
+                         ["/status", "/status", "/preempt", "/status"])
+        self.assertTrue(calls[2][2]["residentOnly"])
+        self.assertEqual(calls[2][2]["owner"], "test-panel:llm")
 
     def test_model_loads_the_resident_and_holds_the_miner(self):
         ok, state, error, calls = self._run_mode("model", [self._entry()])
@@ -476,20 +477,22 @@ class BrokerModes(unittest.TestCase):
         ok, state, error, calls = self._run_mode("co-mining", [entry])
         self.assertTrue(ok, error)
         self.assertEqual(state, "co-mining")
-        self.assertEqual([c[1] for c in calls], ["/status", "/release", "/status"])
-        self.assertEqual(calls[1][2]["owner"], "test-panel:llm")
+        self.assertEqual([c[1] for c in calls],
+                         ["/status", "/status", "/release", "/status"])
+        self.assertEqual(calls[2][2]["owner"], "test-panel:llm")
 
     def test_mining_from_a_hold_evicts_the_resident_then_resumes_the_miner(self):
         entry = self._entry(paused=True, hold={"held": True, "mode": "hold"})
         held = self._entry(paused=True, hold={"held": True, "mode": "evict"})
         ok, state, error, calls = self._run_mode(
-            "mining", [entry, held],
+            "mining", [entry, entry, held],
             posts={"/hold": lambda body: (200, {"ok": True})},
         )
         self.assertTrue(ok, error)
         self.assertEqual(state, "mining")
-        self.assertEqual([c[1] for c in calls], ["/status", "/hold", "/status", "/start"])
-        self.assertEqual(calls[1][2]["mode"], "evict")
+        self.assertEqual([c[1] for c in calls],
+                         ["/status", "/status", "/hold", "/status", "/start"])
+        self.assertEqual(calls[2][2]["mode"], "evict")
 
     def test_mode_requires_a_resident_lane(self):
         ok, state, error, calls = self._run_mode(

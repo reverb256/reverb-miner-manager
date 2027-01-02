@@ -68,7 +68,8 @@ from fleet import FLEET, K8S, PATHS, SSH_OPTIONS, STATE_MACHINES, TIMEOUTS  # no
 import state as state_mod  # noqa: E402
 
 ACTIONS = ("start", "stop", "pause", "resume", "evict", "restart", "llm-load", "llm-unload",
-           "status", "set", "holds", "force-release")
+           "mode", "status", "set", "holds", "force-release")
+LLM_MODES = ("mining", "co-mining", "model")
 KUBECONFIG = os.path.expanduser(str(K8S.get("kubeconfig") or "~/.kube/config"))
 _BROKER_CFG = K8S.get("broker") or {}
 
@@ -523,6 +524,72 @@ def broker_llm(k8s, action):
     return False, "unknown", f"unsupported LLM action {action!r}"
 
 
+def broker_mode(k8s, target):
+    """One of the three GPU modes for a card with a resident LLM lane.
+
+    mining   = miner running, resident model unloaded
+    co-mining = miner running, resident model loaded; the broker pauses the
+                miner while an inference request runs and resumes it after
+    model    = miner paused by a hold, resident model loaded
+
+    Each step goes through the existing broker paths (broker_llm/broker_control)
+    so the broker stays the one owner of scale and hold decisions.
+    """
+    target = str(target or "")
+    if target not in LLM_MODES:
+        return False, "unknown", f"unsupported mode {target!r}; use one of {', '.join(LLM_MODES)}"
+    entry, gpu, error = broker_gpu_entry(k8s)
+    if entry is None:
+        return False, "unknown", error
+    if not str(entry.get("resident") or ""):
+        return False, "unknown", f"gpu {gpu} has no resident LLM lane"
+
+    def is_held(row):
+        hold = row.get("hold") if isinstance(row.get("hold"), dict) else {}
+        return bool(hold.get("held"))
+
+    evicted = bool(entry.get("resident_evicted"))
+    if target == "mining":
+        if not evicted:
+            ok, state, err = broker_llm(k8s, "llm-unload")
+            if not ok:
+                return False, state, err
+        fresh, _gpu, err = broker_gpu_entry(k8s)
+        if fresh is None:
+            return False, "unknown", err
+        if is_held(fresh):
+            ok, state, err = broker_control(k8s, "start")
+            if not ok:
+                return False, state, err
+        return True, "mining", ""
+    if target == "model":
+        if evicted:
+            ok, state, err = broker_llm(k8s, "llm-load")
+            if not ok:
+                return False, state, err
+        fresh, _gpu, err = broker_gpu_entry(k8s)
+        if fresh is None:
+            return False, "unknown", err
+        if not is_held(fresh):
+            ok, state, err = broker_control(k8s, "pause")
+            if not ok:
+                return False, state, err
+        return True, "model", ""
+    # co-mining
+    if evicted:
+        ok, state, err = broker_llm(k8s, "llm-load")
+        if not ok:
+            return False, state, err
+    fresh, _gpu, err = broker_gpu_entry(k8s)
+    if fresh is None:
+        return False, "unknown", err
+    if is_held(fresh):
+        ok, state, err = broker_control(k8s, "start")
+        if not ok:
+            return False, state, err
+    return True, "co-mining", ""
+
+
 # --- Legacy Windows NSSM control over ssh ------------------------------------
 # Retained for any future/legacy Windows NSSM host; win-a/win-b now use k3s.
 # nssm maps:
@@ -710,7 +777,7 @@ def build_command(host, unit, action, miner):
     k8s = miner.get("k8s")
     if k8s:
         if action in ("start", "stop", "pause", "resume", "evict", "holds", "force-release",
-                      "llm-load", "llm-unload"):
+                      "llm-load", "llm-unload", "mode"):
             return None, "broker"
         return build_k8s_command(k8s, action), "k8s"
     if action in ("evict", "llm-load", "llm-unload"):
@@ -730,6 +797,8 @@ def main():
     parser.add_argument("action", choices=ACTIONS)
     parser.add_argument("host")
     parser.add_argument("unit")
+    parser.add_argument("target_mode", nargs="?", default="",
+                        help="mode value for the mode action: mining | co-mining | model")
     args = parser.parse_args()
 
     config = FLEET.get(args.host)
@@ -773,6 +842,12 @@ def main():
             print(json.dumps({"ok": ok, "action": args.action, "host": args.host,
                               "unit": unit, "mode": mode, "state": state,
                               "error": error}))
+            sys.exit(0 if ok else 1)
+        if args.action == "mode":
+            ok, state, error = broker_mode(miner["k8s"], args.target_mode)
+            print(json.dumps({"ok": ok, "action": "mode", "host": args.host,
+                              "unit": unit, "mode": mode, "target": args.target_mode,
+                              "state": state, "error": error}))
             sys.exit(0 if ok else 1)
         ok, state, error = broker_control(miner["k8s"], args.action)
         print(json.dumps({"ok": ok, "action": args.action, "host": args.host,

@@ -237,6 +237,13 @@ class ConfigAndFleet(unittest.TestCase):
         self.assertIn("onLlmLoadRequested", panel)
         self.assertIn('runAction("llm-unload"', main_qml)
         self.assertIn('runAction("llm-load"', main_qml)
+        desktop_row = (ROOT / "components" / "DesktopRow.qml").read_text(encoding="utf-8")
+        self.assertIn("modeSelectable", desktop_row)
+        self.assertIn("llmMode", desktop_row)
+        self.assertIn("modeRequested", desktop_row)
+        self.assertIn("setMode", main_qml)
+        self.assertIn("miner-control", main_qml)
+        self.assertIn('"co-mining"', (ROOT / "miner-control").read_text(encoding="utf-8"))
 
     def test_inference_origin_observability_is_wired_into_the_panel(self):
         panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
@@ -307,6 +314,21 @@ class BrokerStatusMerge(unittest.TestCase):
         self.assertFalse(record["paused"])
         self.assertTrue(record["brokerActivityPaused"])
         self.assertEqual(record["pausedBy"], "")
+        # An activity pause during a request is still co-mining.
+        self.assertEqual(record["llmMode"], "co-mining")
+
+    def test_three_gpu_modes_follow_broker_state(self):
+        co = {"online": True, "paused": False, "state": "mining"}
+        self.poll.apply_broker_status(co, self.status(False))
+        self.assertEqual(co["llmMode"], "co-mining")
+        model = {"online": True, "paused": False, "state": "mining"}
+        self.poll.apply_broker_status(model, self.status(True))
+        self.assertEqual(model["llmMode"], "model")
+        mining = {"online": True, "paused": False, "state": "mining"}
+        status = self.status(False)
+        status["resident_evicted"] = True
+        self.poll.apply_broker_status(mining, status)
+        self.assertEqual(mining["llmMode"], "mining")
 
     def test_failover_deploy_state_captures_env_for_configured_deploy(self):
         payload = {"items": [{

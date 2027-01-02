@@ -585,6 +585,26 @@ Item {
   // stays on the checkbox and is not changed by these two actions.
   function llmLoad(miner) { runAction("llm-load", miner) }
   function llmUnload(miner) { runAction("llm-unload", miner) }
+  // Three-mode GPU switch for a card with a resident LLM lane: mining
+  // (model unloaded), co-mining (model loaded, miner yields while requests
+  // run) and model (model loaded, miner held).
+  function setMode(miner, target) {
+    if (!miner || isBusy(miner.unit)) return
+    var mode = String(target || "")
+    if (mode === "") return
+    markBusy(miner.unit, true)
+    var process = actionComponent.createObject(root, {
+      busyKeys: [String(miner.unit)],
+      label: String(miner.host) + " " + String(miner.label),
+      command: ["python3", pluginDir + "/miner-control", "mode", String(miner.host), String(miner.unit), mode]
+    })
+    if (!process) {
+      markBusy(miner.unit, false)
+      root.actionFailed("Could not start the miner control helper")
+      return
+    }
+    process.running = true
+  }
 
   // Switch mining software: `miner-control set <host> <unit> <binary>` writes
   // the new NSSM Application binary, then starts the service.

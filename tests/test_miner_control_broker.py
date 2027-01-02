@@ -411,5 +411,102 @@ class BrokerHotPath(unittest.TestCase):
         self.assertEqual(url_calls, [False, True])
 
 
+class BrokerModes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mc = load_miner_control()
+
+    @staticmethod
+    def _entry(**overrides):
+        entry = {
+            "gpu": "1000",
+            "miner": "peakminer-1000",
+            "resident": "strata-1000",
+            "resident_evicted": False,
+            "paused": False,
+            "hold": {"held": False, "mode": "hold"},
+        }
+        entry.update(overrides)
+        return entry
+
+    def _run_mode(self, target, entries, posts=None):
+        calls = []
+        queue = [dict(e) for e in entries]
+
+        def fake_call(base, method, path, body=None, timeout=60):
+            calls.append((method, path, body))
+            if path == "/status":
+                row = queue.pop(0) if len(queue) > 1 else queue[0]
+                return 200, {"gpus": [row]}
+            if posts and path in posts:
+                return posts[path](body)
+            return 200, {"ok": True}
+
+        with mock.patch.object(self.mc, "broker_url", lambda force=False: "http://broker"), \
+                mock.patch.object(self.mc, "broker_call", fake_call):
+            ok, state, error = self.mc.broker_mode(
+                {"deploy": "peakminer-1000"}, target
+            )
+        return ok, state, error, calls
+
+    def test_mining_unloads_the_resident_and_keeps_the_miner_running(self):
+        ok, state, error, calls = self._run_mode("mining", [self._entry()])
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "mining")
+        self.assertEqual([c[1] for c in calls], ["/status", "/preempt", "/status"])
+        self.assertTrue(calls[1][2]["residentOnly"])
+        self.assertEqual(calls[1][2]["owner"], "test-panel:llm")
+
+    def test_model_loads_the_resident_and_holds_the_miner(self):
+        ok, state, error, calls = self._run_mode("model", [self._entry()])
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "model")
+        self.assertEqual([c[1] for c in calls], ["/status", "/status", "/hold"])
+        self.assertEqual(calls[2][2]["mode"], "hold")
+
+    def test_co_mining_starts_the_miner_with_the_model_kept(self):
+        entry = self._entry(paused=True, hold={"held": True, "mode": "hold"})
+        ok, state, error, calls = self._run_mode("co-mining", [entry])
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "co-mining")
+        self.assertEqual([c[1] for c in calls], ["/status", "/status", "/start"])
+
+    def test_co_mining_restores_an_evicted_resident(self):
+        entry = self._entry(resident_evicted=True)
+        ok, state, error, calls = self._run_mode("co-mining", [entry])
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "co-mining")
+        self.assertEqual([c[1] for c in calls], ["/status", "/release", "/status"])
+        self.assertEqual(calls[1][2]["owner"], "test-panel:llm")
+
+    def test_mining_from_a_hold_evicts_the_resident_then_resumes_the_miner(self):
+        entry = self._entry(paused=True, hold={"held": True, "mode": "hold"})
+        held = self._entry(paused=True, hold={"held": True, "mode": "evict"})
+        ok, state, error, calls = self._run_mode(
+            "mining", [entry, held],
+            posts={"/hold": lambda body: (200, {"ok": True})},
+        )
+        self.assertTrue(ok, error)
+        self.assertEqual(state, "mining")
+        self.assertEqual([c[1] for c in calls], ["/status", "/hold", "/status", "/start"])
+        self.assertEqual(calls[1][2]["mode"], "evict")
+
+    def test_mode_requires_a_resident_lane(self):
+        ok, state, error, calls = self._run_mode(
+            "co-mining", [self._entry(resident="")]
+        )
+        self.assertFalse(ok)
+        self.assertEqual(state, "unknown")
+        self.assertIn("no resident LLM lane", error)
+        self.assertEqual([c[1] for c in calls], ["/status"])
+
+    def test_unknown_mode_is_rejected_before_any_broker_call(self):
+        ok, state, error, calls = self._run_mode("turbo", [self._entry()])
+        self.assertFalse(ok)
+        self.assertEqual(state, "unknown")
+        self.assertIn("unsupported mode", error)
+        self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

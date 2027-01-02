@@ -1428,7 +1428,7 @@ class LaneAndVmUiWiring(unittest.TestCase):
         self.assertIn('"host": str(item.get("host") or "").strip()', mcp)
         self.assertIn('"host": str(item.get("host") or "").strip()', (ROOT / "ai-fleet.py").read_text(encoding="utf-8"))
         self.assertIn("collapse: root.selectedGpuKey", panel) if False else None
-        self.assertIn('"version": "2.16.3"', manifest)
+        self.assertIn('"version": "2.17.0"', manifest)
         self.assertIn('"clientTokenFile": str(section.get("clientTokenFile")', mcp)
         self.assertIn('"engineMetrics": [', mcp)
         self.assertIn("engineMetrics", desktop + engine_card + mcp)
